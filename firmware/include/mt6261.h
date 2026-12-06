@@ -40,9 +40,12 @@
 #define CLKGATE_CTL2_PWM      (1u << 0)
 #define CLKGATE_CTL2_GPT      (1u << 2)
 
-/* Watchdog */
-#define WDT_MODE      REG16(WDT_BASE + 0x0000u)
+/* Watchdog
+ * The BootROM disables the WDT with a 32-bit read-modify-write of
+ * (mode | 0x2200) & ~1 at 0x5730; always access it as a word. */
+#define WDT_MODE      REG32(WDT_BASE + 0x0000u)
 #define WDT_SWRST     REG32(WDT_BASE + 0x001Cu)
+#define WDT_SWRST_KEY 0x1209u
 
 /* GPIO (MT6261, offsets verified against fernvale-gpio.h and dump.bin) */
 #define GPIO_DIR(n)      REG32(GPIO_BASE + 0x0000u + 0x10u * ((n) >> 5))
@@ -54,6 +57,8 @@
 #define GPIO_DOUT_CLR(n) REG32(GPIO_BASE + 0x0308u + 0x10u * ((n) >> 5))
 #define GPIO_DIN(n)      REG32(GPIO_BASE + 0x0400u + 0x10u * ((n) >> 5))
 #define GPIO_PULLSEL(n)  REG32(GPIO_BASE + 0x0500u + 0x10u * ((n) >> 5))
+#define GPIO_PUPDEN(n)   REG32(GPIO_BASE + 0x0A00u + 0x10u * ((n) >> 5))
+#define GPIO_RESEN(n)    REG32(GPIO_BASE + 0x0B00u + 0x10u * ((n) >> 5))
 #define GPIO_DRV1        REG32(GPIO_BASE + 0x0810u)
 #define GPIO_MODE(n)     REG32(GPIO_BASE + 0x0C00u + 0x10u * ((n) >> 3))
 
@@ -131,6 +136,22 @@
 #define UART1_THR     REG32(UART1_BASE + 0x0000u)
 #define UART1_LSR     REG32(UART1_BASE + 0x0014u)
 
+/*
+ * Busy-wait calibration.
+ *
+ * The MT6261 ARM7EJ-S runs the MAUI/BROM image at ~260 MHz.  The compiled
+ * inner loop below costs about 9 cycles per iteration, so 1 ms is roughly
+ * 260e6 / 9 ~= 28900 iterations.  This matches xobs/fernly, whose _msleep()
+ * spins 73000 NOPs per millisecond (also ~260 MHz).
+ *
+ * Override with -DDELAY_LOOPS_PER_MS=... after measuring the real core clock.
+ * Deliberately err on the slow side: a too-long delay is harmless for panel
+ * reset/init, a too-short one breaks ST7735S/GC9106 power-up timing.
+ */
+#ifndef DELAY_LOOPS_PER_MS
+#define DELAY_LOOPS_PER_MS 29000u
+#endif
+
 static inline void delay_loops(volatile uint32_t count) {
     while (count--) {
         __asm__ volatile("nop");
@@ -138,9 +159,8 @@ static inline void delay_loops(volatile uint32_t count) {
 }
 
 static inline void delay_ms(uint32_t ms) {
-    /* Rough calibration at ~260 MHz; safe for reset & init delays */
     while (ms--) {
-        delay_loops(15000u);
+        delay_loops(DELAY_LOOPS_PER_MS);
     }
 }
 

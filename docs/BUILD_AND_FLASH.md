@@ -5,7 +5,7 @@
 Install the bare-metal ARM toolchain and `libusb`:
 
 ```bash
-sudo pacman -S arm-none-eabi-gcc arm-none-eabi-binutils libusb python-pyserial
+sudo pacman -S arm-none-eabi-gcc arm-none-eabi-binutils libusb
 ```
 
 Add the udev rule so MediaTek BootROM (`0e8d:0003`) is accessible without `root`:
@@ -16,17 +16,16 @@ echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="0e8d", ATTR{idProduct}=="0003", MODE="0
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
-## 2. Clone & Build `mediatek_flash`
+## 2. Build `mediatek_flash`
 
-From the repository root:
+The upstream tool is vendored under `mediatek_flash/` (tracked in this repository). To rebuild it:
 
 ```bash
-git clone https://github.com/ilyakurdyukov/mediatek_flash.git
 make -C mediatek_flash
-make -C mediatek_flash/payload EXTRA_CFLAGS="-fno-jump-tables"
+make -C mediatek_flash/payload TOOLCHAIN=arm-none-eabi EXTRA_CFLAGS="-fno-jump-tables"
 ```
 
-This produces `mediatek_flash/mtk_dump` and `mediatek_flash/payload/payload.bin`.
+This produces `mediatek_flash/mtk_dump` and `mediatek_flash/payload/payload.bin`. The `TOOLCHAIN=arm-none-eabi` argument is required; without it the Makefile falls back to the host `cc` and an empty `objcopy` command.
 
 ## 3. Build Custom Firmware
 
@@ -37,7 +36,7 @@ make -C firmware clean && make -C firmware
 Outputs in `firmware/build/`:
 - `fw_ram.bin` — SRAM executable linked at `0x70008800` (must stay within 10 KB / `0x70008800..0x7000B000`)
 - `fw_flash.bin` — XIP binary linked at `0x1000A5B0`
-- `fw_flash_gfh.bin` — XIP binary wrapped with the `0x5B0`-byte unsigned GFH header from `dump.bin` (requires `dump.bin` at the repo root)
+- `fw_flash_gfh.bin` — XIP binary wrapped with the `0x5B0`-byte unsigned GFH header from `dump.bin` (tracked at the repo root; `mk_gfh.py` validates the stock magic, load address, jump offset, and payload entry before writing)
 
 ## 4. Backup Stock Flash First
 
@@ -70,6 +69,10 @@ Sanity check without hardware:
 ```bash
 python3 lava_flasher.py --check
 ```
+
+This now verifies that `fw_ram.bin` was linked below the `0x7000B000` SYSRAM ceiling (`_stack_top` read from `fw_ram.elf`), that the build is newer than its sources/linker script, that `fw_flash_gfh.bin` has a valid GFH header and branch entry, and that `dump.bin` really is a Lava A3 4 MB dump.
+
+While a task is running, `x` cancels it (SIGTERM, then SIGKILL, of the whole `start_new_session` child group). Pressing `q` during a flash also cancels and joins the worker before exiting, so `mtk_dump` cannot keep erasing or writing in the background.
 
 ## 6. USB Debug Console (`serial_mon.py`)
 

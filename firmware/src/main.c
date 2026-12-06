@@ -48,6 +48,9 @@ static void dump_gpios(void) {
     }
     usb_printf("\nDIR0=0x%08X DIR1=0x%08X DIN0=0x%08X DIN1=0x%08X\n",
                GPIO_DIR(0u), GPIO_DIR(32u), GPIO_DIN(0u), GPIO_DIN(32u));
+    usb_printf("PUPDEN0=0x%08X PUPDEN1=0x%08X PULLSEL1=0x%08X PULLEN1=0x%08X\n",
+               GPIO_PUPDEN(0u), GPIO_PUPDEN(32u),
+               GPIO_PULLSEL(32u), GPIO_PULLEN(32u));
 }
 
 static uint32_t parse_hex32(const char *s) {
@@ -119,8 +122,11 @@ int main(void) {
 
     usb_serial_init();
 
-    uint8_t pin47 = lcd_read_gpio47();
+    /* lcd_init() applies the stock pin table (including the GPIO 47 strap
+     * pull-down) before detection, so sample the strap afterwards for the
+     * diagnostic display as well. */
     lcd_panel_t panel = lcd_init();
+    uint8_t pin47 = lcd_read_gpio47();
 
     lcd_clear(0x0000u);
     lcd_fill_rect(0, 0, LCD_WIDTH, 22, 0x001Fu);
@@ -182,7 +188,7 @@ int main(void) {
             }
         }
 
-        delay_ms(20);
+        delay_ms(5); /* keep the USB shell responsive even at the 26 MHz boot clock */
     }
 
     return 0;

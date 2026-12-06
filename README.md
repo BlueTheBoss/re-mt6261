@@ -44,12 +44,12 @@ Experimental bare-metal firmware, flash/RAM tooling, and hardware reverse-engine
     └── BUILD_AND_FLASH.md      # Toolchain setup, udev rules, safe RAM test & flash workflow
 ```
 
-## External Dependencies
+## Dependencies & Tracked Binaries
 
-This repository intentionally `.gitignore`s private flash/BROM dumps (`dump.bin`, `brom.bin`) and third-party source trees:
+The stock flash and BROM dumps (`dump.bin`, `brom.bin`) are **tracked in this repository** so that a fresh clone can build `fw_flash_gfh.bin`, restore stock, and validate images without a separate download. `dump.bin` contains the device-unique NVRAM (`NVD_IMEI`, `CALIBRAT`) — treat this repository as **private** and do not publish it.
 
-- **Flash / BROM tool:** [`ilyakurdyukov/mediatek_flash`](https://github.com/ilyakurdyukov/mediatek_flash) (`mtk_dump` + `payload/payload.bin` built with `EXTRA_CFLAGS="-fno-jump-tables"`)
-- **Reference codebases:**
+- **Flash / BROM tool:** [`ilyakurdyukov/mediatek_flash`](https://github.com/ilyakurdyukov/mediatek_flash) is vendored under `mediatek_flash/` (`mtk_dump` + `payload/payload.bin` built with `EXTRA_CFLAGS="-fno-jump-tables"`)
+- **Reference codebases** (ignored via `refs/`, clone separately):
   - [`xobs/fernly`](https://github.com/xobs/fernly) — MT6260/MT6261 register map, USB EP1 serial console, PMIC keep-alive (`PMIC_CTRL9/10`), and ISINK backlight bank layout
   - [`thepanoc95/GFP-105A-jailbreak`](https://github.com/thepanoc95/GFP-105A-jailbreak) — GFH packing reference (`tools/firm-switch/main.c`; note `tools/openphone/arch/arm/mt6261/mt6261.h` uses legacy `0x80xxxxxx` bases that do not match MT6261 `0xA0xxxxxx`)
 
@@ -59,8 +59,11 @@ See [docs/BUILD_AND_FLASH.md](docs/BUILD_AND_FLASH.md) for step-by-step setup in
 
 - [x] Full 4 MB flash (`dump.bin`) and 64 KB BROM (`brom.bin`) dumped and analyzed
 - [x] Verified byte-for-byte flash/restore workflow in [lava_flasher.py](lava_flasher.py)
-- [x] Identified LCD interface (`0xA0450F80`/`0xA0450F90`), `ST7735S`/`GC9106` init sequences, stock GPIO config table (`0x10083c14`), PMU ISINK banks, and unsigned GFH boot flow
+- [x] Identified LCD interface (`0xA0450F80`/`0xA0450F90`), `ST7735S`/`GC9106` init sequences, stock GPIO config struct (`0x10083c14`, MODE words at `0x10083c3c`), PMU ISINK banks, and unsigned GFH boot flow
 - [x] Fixed `GPIO_DIN` offset (`0x0400`), removed blocking `LCD_STA & 0x01` SIF stall, added PMIC keep-alive (`PMIC_CTRL9/10`), added bare-metal USB EP1 debug console, and corrected SYSRAM stack ceiling from `0x7000C000` to `0x7000B000` (matching `brom.bin` `0x0034`/`0x81ec`)
+- [x] Applied the stock board pin table (keypad pinmux + GPIO 47 pull-down strap), switched the WDT disable to the BootROM's 32-bit read-modify-write, calibrated `delay_ms()` for the ~260 MHz core, and made aborts trigger a WDT software reset
 - [ ] Verify SRAM boot with the fixed `0x7000B000` stack ceiling (`[2]` + `serial_mon.py`) so LCD, backlight, keypad matrix, and USB console stay online without resetting
 - [ ] Add `RTC_BBPU` (`0xA0710000 = 0x4308`) latch + verify cold battery boot from SPI NOR (`fw_flash_gfh.bin`)
 - [ ] Reverse engineer / bring up GSM baseband & audio peripherals
+
+> **USB console limitation:** the firmware has no USB device/control stack. It keeps the BROM handoff alive by reusing the address/endpoints set by `mtk_dump`, so the console only works after `[2]` RAM boot (or another BROM handoff). A cold boot from SPI NOR has `FADDR == 0` and is silent over USB; use the LCD, the keypad LED, or UART for cold-boot debugging.

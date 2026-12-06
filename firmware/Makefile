@@ -1,9 +1,14 @@
 CROSS   ?= arm-none-eabi-
 CC      := $(CROSS)gcc
+LD      := $(CROSS)ld
 OBJCOPY := $(CROSS)objcopy
 
+# The SRAM image intentionally puts code, data and stack in one RWX segment.
+# Suppress the cosmetic linker warning when the installed binutils supports it.
+LD_RWX_FLAG := $(shell $(LD) --help 2>/dev/null | grep -q -- '--no-warn-rwx-segments' && echo -Wl,--no-warn-rwx-segments)
+
 CFLAGS  := -march=armv5te -marm -Os -Wall -Wextra -ffreestanding -nostdlib -Iinclude
-LDFLAGS := -nostdlib -lgcc
+LDFLAGS := -nostdlib -lgcc $(LD_RWX_FLAG)
 
 SRCS    := src/start.S src/usb_serial.c src/lcd.c src/main.c
 

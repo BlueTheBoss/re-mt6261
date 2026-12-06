@@ -13,7 +13,7 @@ Physical flash maps into CPU XIP address space starting at `0x10000000`.
 | `0x002800` | `0x00A000` | `0x10002800` | `EXT_BOOTLOADER` (GFH `sig=1`) | Signed 2nd-stage bootloader; XIP at `0x10002800` |
 | `0x00A000` | `0x00A5B0` | `0x1000A000` | Main MAUI `GFH` Header (`sig=0`) | **Unsigned** (`sig_type=0`); `load_addr=0x1000A000`, `jump_off=0x5B0` |
 | `0x00A5B0` | `0x0C2FDC` | `0x1000A5B0` | Stock Primary MAUI ROM | ARM vector table entry at `0x1000A5B0` (`custom firmware entry`) |
-| `0x0C33DC` | `0x2B478C` | `0x100C33DC` | Secondary MAUI / ZIMAGE / ALICE | Contains `ZIMAGE` (`0x0C3428`), `DCMGBODY` (`0x16CC20`), `ALICE_2` (`0x17F5E0`) |
+| `0x0C33DC` | `0x2B478C` | `0x100C33DC` | Secondary MAUI / ALICE | Nested GFH at `0x0C33DC`; `DCMGBODY` (`0x16CC20`), `ALICE_2` (`0x17F5E0`). `0x0C3428` is a length-prefixed data-chunk header, **not** an ASCII `ZIMAGE` tag (that string is absent from the dump). |
 | `0x2B4800` | `0x2B5000` | `0x102B4800` | `LAVAMOD2` | Vendor data / jump stub |
 | `0x2B5000` | `0x300000` | `0x102B5000` | FTL / FAT12 / `NVRAM` | Contains `NVD_IMEI` (`0x2BDC40`), `CALIBRAT` (`0x2BDC60`), backup at `0x2FE000` |
 | `0x300000` | `0x400000` | `0x10300000` | Empty Tail (1 MB) | Erased (`0xFF`) in stock dump |

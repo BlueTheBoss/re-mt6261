@@ -13,15 +13,18 @@
     .extern main
 
 _start:
-    /* Exception vectors (matching MAUI layout at 0x1000a5b0) */
+    /* Exception vectors (matching MAUI layout at 0x1000a5b0).
+     * Any abort/undefined instruction triggers a watchdog software reset
+     * instead of a silent infinite loop, so a fault is recoverable without
+     * removing the battery. */
     b       reset_handler
-    b       hang
-    b       hang
-    b       hang
-    b       hang
-    b       hang
-    b       hang
-    b       hang
+    b       fault
+    b       fault
+    b       fault
+    b       fault
+    b       fault
+    b       fault
+    b       fault
 
 reset_handler:
     /* Enter SVC mode with IRQ and FIQ disabled */
@@ -30,10 +33,14 @@ reset_handler:
     orr     r0, r0, #0xd3
     msr     cpsr_fsxc, r0
 
-    /* Disable MT6261 Watchdog (0xA0030000 = 0x2200) */
+    /* Disable MT6261 Watchdog: 32-bit read-modify-write of
+     * (mode | 0x2200) & ~1, exactly like the BootROM at 0x5730.
+     * A 16-bit store leaves the upper half (and the enable bit) undefined. */
     ldr     r0, =0xA0030000
-    ldr     r1, =0x2200
-    strh    r1, [r0]
+    ldr     r1, [r0]
+    orr     r1, r1, #0x2200
+    bic     r1, r1, #1
+    str     r1, [r0]
 
     /* Set up stack pointer in on-chip SRAM */
     ldr     sp, =_stack_top
@@ -64,4 +71,12 @@ bss_loop:
     bl      main
 
 hang:
+    /* ARM7EJ-S is ARMv5TE: no WFI/WFE.  Spin with the watchdog disabled. */
     b       hang
+
+fault:
+    /* WDT software reset (same key and register the BootROM/fernly use). */
+    ldr     r0, =0xA003001C
+    ldr     r1, =0x1209
+    str     r1, [r0]
+    b       fault

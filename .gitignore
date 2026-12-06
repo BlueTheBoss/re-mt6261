@@ -3,9 +3,15 @@ firmware/build/
 __pycache__/
 *.pyc
 *.o
+*.d
 *.elf
 *.elf.map
 mediatek_flash/obj/
+
+# Flash-run artifacts. The canonical dumps (dump.bin, brom.bin) are tracked.
+dump_*.bin
+.verify_readback.bin
+.last_flash_len
 
 # Reference external codebases (cloned from upstream)
 # These are included as documentation/reference only

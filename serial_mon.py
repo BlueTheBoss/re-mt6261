@@ -275,6 +275,10 @@ def run_libusb(con):
             if r:
                 ch = os.read(fd, 64)
                 if b"\x1d" in ch:
+                    # Forward anything typed before Ctrl-] instead of dropping it.
+                    before = ch.split(b"\x1d", 1)[0]
+                    if before:
+                        con.write(before)
                     break
                 con.write(ch)
     finally:

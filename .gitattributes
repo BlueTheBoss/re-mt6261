@@ -1,0 +1,15 @@
+# Firmware dumps and binaries are tracked as regular blobs (no git-lfs needed).
+*.bin binary
+*.dump binary
+brom.bin binary
+dump.bin binary
+
+# Text sources
+*.c text
+*.h text
+*.md text
+*.py text
+*.S text
+*.s text
+*.ld text
+*.txt text

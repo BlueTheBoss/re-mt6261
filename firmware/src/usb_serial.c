@@ -226,7 +226,9 @@ void usb_printf(const char *fmt, ...) {
             int32_t v = va_arg(ap, int32_t);
             if (v < 0) {
                 usb_putc_raw('-', 0);
-                print_uint((uint32_t)(-v), 10u, width > 0 ? width - 1 : 0, pad, 0);
+                /* Avoid signed overflow for INT32_MIN. */
+                print_uint((uint32_t)(-(v + 1)) + 1u, 10u,
+                           width > 0 ? width - 1 : 0, pad, 0);
             } else {
                 print_uint((uint32_t)v, 10u, width, pad, 0);
             }

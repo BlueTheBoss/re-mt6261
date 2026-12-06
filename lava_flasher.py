@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import atexit
 import curses
 import datetime
 import hashlib
@@ -23,6 +24,7 @@ MTK_DUMP = ROOT / "mediatek_flash" / "mtk_dump"
 PAYLOAD_BIN = ROOT / "mediatek_flash" / "payload" / "payload.bin"
 FW_DIR = ROOT / "firmware"
 FW_RAM = FW_DIR / "build" / "fw_ram.bin"
+FW_RAM_ELF = FW_DIR / "build" / "fw_ram.elf"
 FW_FLASH = FW_DIR / "build" / "fw_flash_gfh.bin"
 STOCK_DUMP = ROOT / "dump.bin"
 VERIFY_BIN = ROOT / ".verify_readback.bin"
@@ -31,8 +33,14 @@ LAST_FLASH_META = ROOT / ".last_flash_len"
 FLASH_SLOT_START = 0x00A000
 FLASH_SLOT_END = 0x2B5000
 FLASH_SLOT_MAX_LEN = FLASH_SLOT_END - FLASH_SLOT_START  # 0x2AB000 (~2.67 MB)
+RAM_BASE = 0x70008800
+SYSRAM_TOP = 0x7000B000  # verified BROM SYSRAM ceiling (brom.bin 0x0034/0x81ec)
+RAM_SIZE = SYSRAM_TOP - RAM_BASE
 RAM_LOAD_ADDR = "0x70008800"
 DA_LOAD_ADDR = "0x70008000"
+
+# Populated by run_streaming_cmd so quit/atexit can stop an in-flight flash.
+_ACTIVE_PROC: Optional[subprocess.Popen] = None
 
 
 def detect_usb_state() -> tuple[str, str]:
@@ -81,13 +89,142 @@ def validate_flash_image(path: Path) -> tuple[bool, str]:
         return False, f"{path.name} lacks GFH FILE_INFO header."
     sig_type = data[0x17]
     load_addr, file_len = struct.unpack_from("<II", data, 0x1C)
+    jump_off = struct.unpack_from("<I", data, 0x28)[0]
     if sig_type != 0:
         return False, f"Unexpected sig_type={sig_type} (expected 0)."
     if load_addr != 0x1000A000:
         return False, f"Unexpected load_addr=0x{load_addr:08x} (expected 0x1000a000)."
+    if jump_off != 0x5B0:
+        return False, f"Unexpected jump_off=0x{jump_off:x} (expected 0x5b0)."
     if file_len != len(data):
         return False, f"Header file_len (0x{file_len:x}) != actual size (0x{len(data):x})."
-    return True, f"Valid GFH image ({len(data)} bytes @ 0x00a000)"
+    entry = struct.unpack_from("<I", data, 0x5B0)[0]
+    if (entry & 0x0E000000) != 0x0A000000:
+        return False, f"Payload entry 0x{entry:08x} at 0x5b0 is not an ARM branch."
+    return True, f"Valid GFH image ({len(data)} bytes @ 0x00a000, entry 0x{entry:08x})"
+
+
+def elf_symbols(path: Path) -> dict[str, int]:
+    """Minimal ELF32 little-endian symbol reader (avoids requiring arm-none-eabi-nm)."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return {}
+    if len(data) < 0x34 or data[:4] != b"\x7fELF" or data[4] != 1 or data[5] != 1:
+        return {}
+    shoff = struct.unpack_from("<I", data, 0x20)[0]
+    shentsize, shnum = struct.unpack_from("<HH", data, 0x2E)
+    if shoff == 0 or shentsize < 0x28 or shnum == 0:
+        return {}
+    sections = []
+    for i in range(shnum):
+        off = shoff + i * shentsize
+        if off + 0x28 > len(data):
+            return {}
+        sh_type = struct.unpack_from("<I", data, off + 0x04)[0]
+        sh_offset = struct.unpack_from("<I", data, off + 0x10)[0]
+        sh_size = struct.unpack_from("<I", data, off + 0x14)[0]
+        sh_link = struct.unpack_from("<I", data, off + 0x18)[0]
+        sh_entsize = struct.unpack_from("<I", data, off + 0x24)[0]
+        sections.append((sh_type, sh_offset, sh_size, sh_link, sh_entsize))
+
+    symbols: dict[str, int] = {}
+    for sh_type, sh_offset, sh_size, sh_link, sh_entsize in sections:
+        if sh_type != 2 or not (0 < sh_link < len(sections)):  # SHT_SYMTAB
+            continue
+        str_off, str_size = sections[sh_link][1], sections[sh_link][2]
+        strtab = data[str_off:str_off + str_size]
+        entsize = sh_entsize or 16
+        for off in range(sh_offset, sh_offset + sh_size, entsize):
+            if off + 16 > len(data):
+                break
+            st_name, st_value = struct.unpack_from("<II", data, off)
+            name_off = st_name
+            end = strtab.find(b"\0", name_off)
+            name = strtab[name_off:end].decode("ascii", errors="replace") if end > name_off else ""
+            if name:
+                symbols[name] = st_value
+    return symbols
+
+
+def validate_fw_ram() -> tuple[bool, str]:
+    """Check the RAM image fits SYSRAM and was linked with the verified stack top."""
+    if not FW_RAM.exists():
+        return False, "fw_ram.bin missing. Run [1] Build first."
+    size = FW_RAM.stat().st_size
+    if size > RAM_SIZE:
+        return False, f"fw_ram.bin (0x{size:x}) exceeds the 10 KB SYSRAM window."
+    if not FW_RAM_ELF.exists():
+        return False, "fw_ram.elf missing (cannot verify _stack_top). Rebuild with [1]."
+
+    syms = elf_symbols(FW_RAM_ELF)
+    if not syms:
+        return False, "fw_ram.elf is not a readable ELF32 file. Rebuild with [1]."
+    stack_top = syms.get("_stack_top")
+    bss_end = syms.get("_bss_end")
+    if stack_top is None:
+        return False, "fw_ram.elf has no _stack_top symbol. Rebuild with [1]."
+    if stack_top > SYSRAM_TOP:
+        return False, (f"_stack_top=0x{stack_top:08x} exceeds the verified "
+                       f"SYSRAM ceiling 0x{SYSRAM_TOP:08x}. Rebuild with [1].")
+    if stack_top < RAM_BASE or stack_top - RAM_BASE < size:
+        return False, f"Inconsistent fw_ram.bin size (0x{size:x}) vs _stack_top 0x{stack_top:08x}."
+    if bss_end is not None and bss_end > stack_top:
+        return False, f"_bss_end=0x{bss_end:08x} overlaps the stack top 0x{stack_top:08x}."
+
+    newest_src = 0.0
+    for path in FW_DIR.rglob("*"):
+        if "build" in path.parts or not path.is_file():
+            continue
+        if path.suffix.lower() in (".c", ".h", ".s", ".ld") or path.name == "Makefile":
+            newest_src = max(newest_src, path.stat().st_mtime)
+    if newest_src and FW_RAM.stat().st_mtime < newest_src:
+        return False, "fw_ram.bin is older than the firmware sources/linker script. Run [1] Build."
+
+    return True, f"fw_ram.bin OK (0x{size:x} B, _stack_top=0x{stack_top:08x})"
+
+
+def validate_stock_dump(path: Path = STOCK_DUMP) -> tuple[bool, str]:
+    """Confirm a 4 MB image is really a Lava A3 dump (boot header + NVRAM tags)."""
+    if not path.exists():
+        return False, f"{path.name} not found."
+    if path.stat().st_size != 0x400000:
+        return False, f"{path.name} is {path.stat().st_size} B, expected 4194304 B."
+    with path.open("rb") as f:
+        f.seek(0x00A000)
+        head = f.read(0x24)
+        if len(head) < 0x24 or head[:4] != b"MMM\x01" or head[8:17] != b"FILE_INFO":
+            return False, f"{path.name} has no main GFH header at 0x00a000."
+        load_addr = struct.unpack_from("<I", head, 0x1C)[0]
+        if load_addr != 0x1000A000:
+            return False, f"{path.name}: GFH load_addr=0x{load_addr:08x}, not this device."
+
+        f.seek(0x2B4800)
+        if f.read(8) != b"LAVAMOD2":
+            return False, f"{path.name}: missing LAVAMOD2 tag at 0x2b4800."
+        f.seek(0x2BDC40)
+        if f.read(8) != b"NVD_IMEI":
+            return False, f"{path.name}: missing NVD_IMEI tag at 0x2bdc40 (not a full NVRAM dump)."
+    return True, f"{path.name} is a Lava A3 4 MB dump"
+
+
+def kill_proc_tree(proc: Optional[subprocess.Popen]) -> None:
+    """Terminate a start_new_session child (and its group) with escalation."""
+    if proc is None or proc.poll() is not None:
+        return
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(os.getpgid(proc.pid), sig)
+        except ProcessLookupError:
+            return
+        try:
+            proc.wait(timeout=3.0)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+atexit.register(lambda: kill_proc_tree(_ACTIVE_PROC))
 
 
 def run_streaming_cmd(
@@ -97,6 +234,7 @@ def run_streaming_cmd(
     cancel_event: threading.Event,
 ) -> int:
     """Run a subprocess, streaming stdout/stderr lines to log_cb; supports cancellation."""
+    global _ACTIVE_PROC
     log_cb(f"$ {' '.join(cmd)}")
     proc = subprocess.Popen(
         cmd,
@@ -107,31 +245,36 @@ def run_streaming_cmd(
         bufsize=1,
         start_new_session=True,
     )
+    _ACTIVE_PROC = proc
     assert proc.stdout is not None
     fd = proc.stdout.fileno()
     buf = ""
-    while True:
-        if cancel_event.is_set():
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            log_cb("[!] Cancelled by user.")
-            return 130
-        rlist, _, _ = select.select([fd], [], [], 0.1)
-        if rlist:
-            chunk = os.read(fd, 4096).decode("utf-8", errors="replace")
-            if not chunk:
+    try:
+        while True:
+            if cancel_event.is_set():
+                kill_proc_tree(proc)
+                log_cb("[!] Cancelled by user.")
+                return 130
+            rlist, _, _ = select.select([fd], [], [], 0.1)
+            if rlist:
+                chunk = os.read(fd, 4096).decode("utf-8", errors="replace")
+                if not chunk:
+                    break
+                buf += chunk
+                while "\n" in buf:
+                    line, buf = buf.split("\n", 1)
+                    log_cb(line.rstrip("\r"))
+            elif proc.poll() is not None:
                 break
-            buf += chunk
-            while "\n" in buf:
-                line, buf = buf.split("\n", 1)
-                log_cb(line.rstrip("\r"))
-        elif proc.poll() is not None:
-            break
-    if buf.strip():
-        log_cb(buf.rstrip("\r\n"))
-    return proc.wait()
+        if buf.strip():
+            log_cb(buf.rstrip("\r\n"))
+        return proc.wait()
+    finally:
+        _ACTIVE_PROC = None
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
 
 
 class FlasherTUI:
@@ -280,9 +423,11 @@ class FlasherTUI:
         if not MTK_DUMP.exists():
             self.log("Missing mtk_dump. Run [1] Build first.")
             return
-        if not FW_RAM.exists():
-            self.log("Missing fw_ram.bin. Run [1] Build first.")
+        ok, msg = validate_fw_ram()
+        if not ok:
+            self.log(f"BLOCKED: {msg}")
             return
+        self.log(msg)
 
         def job() -> None:
             self.log("Plug phone in (with battery: power off + hold 0 or * while plugging USB)...")
@@ -359,17 +504,29 @@ class FlasherTUI:
                 self.cancel_event,
             )
             if rc == 0 and out_path.exists():
-                self.log(f"Saved {out_path.name} ({out_path.stat().st_size} B) SHA256={sha256_file(out_path)[:16]}...")
+                size = out_path.stat().st_size
+                if size != 0x400000:
+                    self.log(f"ERROR: {out_path.name} is {size} B, expected 4194304. "
+                             "The transfer was truncated; do NOT use this as a restore image.")
+                else:
+                    ok, msg = validate_stock_dump(out_path)
+                    digest = sha256_file(out_path)
+                    self.log(f"Saved {out_path.name} (4194304 B) SHA256={digest}")
+                    self.log(f"Backup check: {msg}" if ok else f"WARNING: {msg}")
             else:
                 self.log(f"Backup failed (rc={rc}).")
 
         self.start_task("Full 4 MB Flash Backup", job)
 
     def act_flash_custom(self) -> None:
+        if self.is_busy():
+            self.log("Task already running. Press 'x' to cancel it first.")
+            return
         if not self.check_tools():
             return
-        if not STOCK_DUMP.exists():
-            self.log("BLOCKED: Stock dump.bin not found! Back up stock flash [4] first.")
+        dump_ok, dump_msg = validate_stock_dump()
+        if not dump_ok:
+            self.log(f"BLOCKED: {dump_msg} Keep a valid 4 MB dump.bin before flashing.")
             return
         ok, msg = validate_flash_image(FW_FLASH)
         if not ok:
@@ -380,9 +537,11 @@ class FlasherTUI:
             return
 
         size = FW_FLASH.stat().st_size
-        LAST_FLASH_META.write_text(str(size))
 
         def job() -> None:
+            # Record the attempted length so [6] restores the right slot even
+            # if this write is interrupted partway through.
+            LAST_FLASH_META.write_text(str(size))
             VERIFY_BIN.unlink(missing_ok=True)
             self.log("Connect phone in BROM mode (0e8d:0003) to flash & verify...")
             rc = run_streaming_cmd(
@@ -420,18 +579,24 @@ class FlasherTUI:
         self.start_task("Flash Custom Bare-Metal (0x00A000)", job)
 
     def _restore_range(self, addr: int, size: int, label: str) -> None:
+        if self.is_busy():
+            self.log("Task already running. Press 'x' to cancel it first.")
+            return
         if not self.check_tools():
             return
-        if not STOCK_DUMP.exists() or STOCK_DUMP.stat().st_size != 0x400000:
-            self.log("BLOCKED: Valid 4 MB dump.bin not found.")
+        ok, msg = validate_stock_dump()
+        if not ok:
+            self.log(f"BLOCKED: {msg}")
             return
-        if not self.prompt_confirm(f"Restore {label} from dump.bin?", "RESTORE"):
+        if not self.prompt_confirm(f"Restore {label} from dump.bin? ({msg})", "RESTORE"):
             self.log("Restore aborted.")
             return
 
         def job() -> None:
             VERIFY_BIN.unlink(missing_ok=True)
             self.log("Connect phone in BROM mode (0e8d:0003) to restore stock...")
+            # dump.bin is a full 4 MB image starting at flash address 0, so the
+            # desired flash address is also the correct file offset.
             rc = run_streaming_cmd(
                 [
                     str(MTK_DUMP),
@@ -487,8 +652,19 @@ class FlasherTUI:
         self.scroll_offset = 0
 
     def act_quit(self) -> None:
-        if self.is_busy():
+        worker = self.worker
+        if worker is not None and worker.is_alive():
+            self.log("Cancelling the running task before exit...")
             self.cancel_event.set()
+            worker.join(timeout=12.0)
+            if worker.is_alive():
+                # Last resort: make sure the BROM/DA child cannot keep writing.
+                kill_proc_tree(_ACTIVE_PROC)
+                worker.join(timeout=3.0)
+            if worker.is_alive():
+                self.log("WARNING: task did not stop cleanly; forcing exit.")
+            else:
+                self.log("Task stopped.")
         self.should_quit = True
 
     def draw(self) -> None:
@@ -595,9 +771,15 @@ class FlasherTUI:
 
 def main() -> int:
     if "--check" in sys.argv:
-        ok, msg = validate_flash_image(FW_FLASH)
-        print(f"mtk_dump={MTK_DUMP.exists()} payload={PAYLOAD_BIN.exists()} fw_ram={FW_RAM.exists()} fw_flash={ok} ({msg})")
-        return 0 if (MTK_DUMP.exists() and PAYLOAD_BIN.exists() and FW_RAM.exists() and ok) else 1
+        dump_ok, dump_msg = validate_stock_dump()
+        ram_ok, ram_msg = validate_fw_ram()
+        flash_ok, flash_msg = validate_flash_image(FW_FLASH)
+        tools_ok = MTK_DUMP.exists() and PAYLOAD_BIN.exists()
+        print(f"mtk_dump={MTK_DUMP.exists()} payload={PAYLOAD_BIN.exists()}")
+        print(f"fw_ram={ram_ok} ({ram_msg})")
+        print(f"fw_flash={flash_ok} ({flash_msg})")
+        print(f"dump.bin={dump_ok} ({dump_msg})")
+        return 0 if (tools_ok and ram_ok and flash_ok and dump_ok) else 1
     curses.wrapper(lambda stdscr: FlasherTUI(stdscr).run())
     return 0
 

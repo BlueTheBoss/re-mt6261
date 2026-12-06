@@ -28,17 +28,45 @@ static inline void gpio_set_mode_nibble(uint32_t pin, uint32_t mode) {
     GPIO_MODE(pin) = reg;
 }
 
+/*
+ * Apply the board pin configuration that stock MAUI uses.  The table lives at
+ * 0x10083c14 in dump.bin and is applied by 0x1001024c (MODE), 0x10010280
+ * (DOUT), 0x100102b0 (PULLEN), 0x100102e0 (PULLSEL), 0x10010310 (PUPDEN) and
+ * 0x10010340/0x10010368 (RESEN).  Reproducing it is what routes the keypad
+ * matrix to the KPD block and gives GPIO 47 its pull-down panel strap.
+ */
 static void lcd_setup_gpio(void) {
-    /* Match dump.bin GPIO_init (0x10083c50 / 0x10083c54) LCD-related pins,
-     * leaving GPIO 45 (PWRHOLD, Mode 0 OUT LOW) and SPI Flash pins untouched. */
-    gpio_set_mode_nibble(41u, 1u);
-    gpio_set_mode_nibble(42u, 1u);
-    gpio_set_mode_nibble(43u, 1u); /* LSRSTB */
-    gpio_set_mode_nibble(46u, 1u);
-    gpio_set_mode_nibble(48u, 1u);
-    gpio_set_mode_nibble(49u, 1u);
-    gpio_set_mode_nibble(50u, 1u);
-    gpio_set_mode_nibble(51u, 1u);
+    /* DOUT0/1: +0x18/+0x1C.  DOUT1 bit 11 = GPIO 43 (LSRSTB) high. */
+    GPIO_DOUT(0u) = 0x04000800u;
+    GPIO_DOUT(32u) = 0x00000800u;
+
+    /* PULLEN0/1: +0x10/+0x14 */
+    GPIO_PULLEN(0u) = 0x0001F7E9u;
+    GPIO_PULLEN(32u) = 0x00E0113Fu;
+
+    /* PULLSEL0/1: +0x08/+0x0C.  GPIO 47 (bit 15) selects pull-down. */
+    GPIO_PULLSEL(0u) = 0x0001F400u;
+    GPIO_PULLSEL(32u) = 0x0020113Fu;
+
+    /* PUPDEN0/1: +0x20/+0x24.  GPIO 47 (bit 15) pull enabled. */
+    GPIO_PUPDEN(0u) = 0xBC3E0000u;
+    GPIO_PUPDEN(32u) = 0x000FE6C0u;
+
+    /* RESEN banks 0..3 are cleared by stock init. */
+    GPIO_RESEN(0u) = 0u;
+    GPIO_RESEN(32u) = 0u;
+    GPIO_RESEN(64u) = 0u;
+    GPIO_RESEN(96u) = 0u;
+
+    /* MODE0..6: +0x28..+0x40.  GPIO 45 = mode 0 output low (PWRHOLD);
+     * GPIO 41/42/43/46/48..51 = mode 1 (serial LCD); 52/53 = mode 2. */
+    GPIO_MODE(0u)  = 0x00000000u;
+    GPIO_MODE(8u)  = 0x11111100u;
+    GPIO_MODE(16u) = 0x11111111u;
+    GPIO_MODE(24u) = 0x11111111u;
+    GPIO_MODE(32u) = 0x11111111u;
+    GPIO_MODE(40u) = 0x11011111u;
+    GPIO_MODE(48u) = 0x00221111u;
 
     /* Match 0x10028298(3): LCD pad driving control in GPIO_DRV1[10:8] */
     GPIO_DRV1 = (GPIO_DRV1 & ~(0x7u << 8)) | (3u << 8);
@@ -57,8 +85,10 @@ static void lcd_hw_reset(void) {
 uint8_t lcd_read_gpio47(void) {
     gpio_set_mode_nibble(47u, 0u);
     GPIO_DIR_CLR(47u) = (1u << (47u & 31u));
-    delay_loops(100);
-    return (GPIO_DIN(47u) & (1u << (47u & 31u))) ? 1u : 0u;
+    delay_ms(1); /* let the pull-down settle before sampling the strap */
+    uint8_t value = (GPIO_DIN(47u) & (1u << (47u & 31u))) ? 1u : 0u;
+    gpio_set_mode_nibble(47u, 1u); /* restore the stock panel-strap mux */
+    return value;
 }
 
 uint16_t lcd_read_id(void) {
@@ -77,9 +107,7 @@ uint16_t lcd_read_id(void) {
 }
 
 static lcd_panel_t lcd_detect_panel(void) {
-    uint8_t pin47 = lcd_read_gpio47();
-    gpio_set_mode_nibble(47u, 1u);
-    return pin47 ? LCD_PANEL_GC9106 : LCD_PANEL_ST7735S;
+    return lcd_read_gpio47() ? LCD_PANEL_GC9106 : LCD_PANEL_ST7735S;
 }
 
 static void lcd_init_interface(lcd_panel_t panel) {
