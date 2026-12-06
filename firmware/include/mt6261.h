@@ -19,6 +19,7 @@
 #define PWM_BASE      0xA0120000u
 #define LCD_BASE      0xA0450000u
 #define SFI_REMAP     0xA0510000u
+#define CACHE_BASE    0xA0530000u
 #define PLL_BASE      0xA0170000u
 #define PMU_BASE      0xA0700000u
 #define RTC_BASE      0xA0710000u
@@ -121,6 +122,7 @@
 
 /* RTC (MT6261) */
 #define RTC_BBPU        REG16(RTC_BASE + 0x0000u)
+#define RTC_WRTGR       REG16(RTC_BASE + 0x0074u)
 
 /* USB 2.0 OTG / CDC Controller (MT6261, matching fernvale-usb.h) */
 #define USB_CTRL_FADDR          REG8(USB_BASE + 0x00u)
@@ -157,6 +159,10 @@
 #define UART1_RBR     REG32(UART1_BASE + 0x0000u)
 #define UART1_THR     REG32(UART1_BASE + 0x0000u)
 #define UART1_LSR     REG32(UART1_BASE + 0x0014u)
+
+/* AHB Cache & MPU controller (BL1 enables it; disable for coherent LCD DMA) */
+#define CACHE_CON     REG16(CACHE_BASE + 0x0000u)
+#define CACHE_OP      REG32(CACHE_BASE + 0x0004u)
 
 /*
  * Busy-wait calibration.

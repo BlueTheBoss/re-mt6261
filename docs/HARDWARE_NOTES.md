@@ -165,7 +165,8 @@ Verified on hardware via `[2]` RAM boot:
 | LCD backlight | Working | Enabled by driving all three stock ISINK channels (`0xC00/0xC10/0xC20`); `0xC00` was the missing LCD channel |
 | Keypad matrix | Present | KPD MEM registers read non-`0xFFFF`; key values still to be mapped |
 | USB console | Working after RAM boot | Silent on cold SPI-NOR boot (`FADDR == 0`) |
-| LCD panel content | **Working (`ST7735S` / `GC9106`)** | Verified in `[2]` SRAM boot: displays `LAVA A3 BAREOS` UI, colors, and keypad live (`CLK_CONDH[6:4] = 5` + `GPIO 45` mode 1) |
+| LCD panel content | **Working (`ST7735S` / `GC9106`)** | Verified in `[2]` SRAM boot (`26 MHz` XTAL) and `[5]` cold SPI-NOR battery boot (`260 MHz` MPLL): displays `LAVA A3 BAREOS` loading bar -> dashboard UI and live keypad |
+| Cold SPI-NOR battery boot | **Working** | `BL1` -> `fw_flash_gfh.bin` (`0x00A000` -> `0x1000A5B0`): `RTC_BBPU`/`RTC_WRTGR` power hold, `USB_CTRL_FADDR` guard on `PMIC_CTRL10`, AHB cache disable, and `GPT4`-paced LCD SIF |
 
 ### Resolved issue: white panel
 
@@ -183,3 +184,12 @@ Diagnostics available on the USB shell: `i` (state incl. `ISINK C00/C10/C20`, `D
 `delay_ms()` (`firmware/src/main.c`) uses the `GPT4` free-running `26 MHz` hardware counter (`GPT_BASE = 0xA00C0000`, `GPT4_CON = +0x28`, `GPT4_DAT = +0x2C`, `26,041` ticks/ms verified in `brom.bin @ 0x7470`) bounded by a guard counter (`DELAY_LOOPS_PER_MS = 29000` per ms), giving accurate `SLPOUT`/reset timing independent of CPU PLL/cache state. Firmware C sources compile with `-mthumb -mthumb-interwork` (`firmware/Makefile`), leaving >1.6 KB SYSRAM stack headroom below `0x7000B000`.
 
 The reset path disables the watchdog with the BootROM's 32-bit read-modify-write (`(mode | 0x2200) & ~1`) and any exception vector branches to `fault`, which writes `0x1209` to `WDT_SWRST` (`0xA003001C`) to reboot rather than spinning forever.
+
+### Resolved issue: cold SPI-NOR battery boot (`BL1` `260 MHz` handoff)
+
+Running `fw_flash_gfh.bin` from SPI NOR (`0x00A000` -> `0x1000A5B0`) via stock `BL1` differed from `[2]` BROM SRAM boot in four ways, all verified on hardware:
+
+1. **Battery power hold & USBDL guard (`firmware/src/main.c`):** `rtc_latch_power()` sets `RTC_BBPU |= 0x430C` (`0xA0710000`) and triggers `RTC_WRTGR = 1` (`0xA0710074`) polling `CBUSY` (`0x0040`), while `PMIC_CTRL10 = 0x8000` (`USBDL`) is only written when `USB_CTRL_FADDR != 0`.
+2. **Pre-init white flash (`firmware/src/main.c`):** `backlight_set(0u)` runs at the start of `main()` before `lcd_init()`, and `delay_ms(16)` follows `lcd_display_on()` before enabling ISINK (`4u`).
+3. **AHB Cache/MPU & DMA (`firmware/src/start.S`):** `BL1` configures the MT6261 AHB cache/MPU (`0xA0530000`); `reset_handler` writes `CACHE_OP = 3` and clears `CACHE_CON[1:0]` before `.data`/`.bss`, and `lcd_init()` / `lcd_init_forced()` default to paced PIO rendering (`dma_dead = 1u`).
+4. **`260 MHz` CPU vs `LCD_SIF` timing (`firmware/src/lcd.c`):** `lcd_init_interface()` uses stock `132 MHz` `MPLL` SIF (`CLK_CONDH[6:4] = 0`, `0xCC34` / `0x9910`) when `MPLL` is active, and `lcd_sif_wait()` waits `32` `GPT4` ticks (`~1.23 us`) *before* toggling `LCD_SIF_CS` (and `lcd_write_rgb565()` / `lcd_read_reg()` apply it per byte).

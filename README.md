@@ -65,7 +65,7 @@ See [docs/BUILD_AND_FLASH.md](docs/BUILD_AND_FLASH.md) for step-by-step setup in
 - [x] Verified SRAM boot with the fixed `0x7000B000` stack ceiling (`[2]` + `serial_mon.py`): firmware stays online, and the USB console and keypad matrix work
 - [x] Brought up the LCD backlight: stock drives three ISINK channels `0xC00/0xC10/0xC20`, and the missing `0xC00` (ISINK0) was the LCD channel
 - [x] Fix the white panel: `CLK_CONDH[6:4] = 5` (26 MHz XTAL for LCD SIF when MPLL is off) and `GPIO 45` mode 1 in `lcd_hw_reset()` (`0x10034d70`) bring up the display cleanly with working `LAVA A3 BAREOS` UI, colors, and keypad
-- [ ] Add `RTC_BBPU` (`0xA0710000 = 0x4308`) latch + verify cold battery boot from SPI NOR (`fw_flash_gfh.bin`)
+- [x] Add `RTC_BBPU` / `RTC_WRTGR` (`0xA0710000` / `0xA0710074`) battery power latch, disable BL1 AHB cache (`0xA0530000`), pace `LCD_SIF` via `GPT4` at `260 MHz` (`132 MHz` MPLL SIF), and verify cold battery boot from SPI NOR (`fw_flash_gfh.bin`)
 - [ ] Reverse engineer / bring up GSM baseband & audio peripherals
 
 > **USB console limitation:** the firmware has no USB device/control stack. It keeps the BROM handoff alive by reusing the address/endpoints set by `mtk_dump`, so the console only works after `[2]` RAM boot (or another BROM handoff). A cold boot from SPI NOR has `FADDR == 0` and is silent over USB; use the LCD, the keypad LED, or UART for cold-boot debugging.

@@ -110,7 +110,6 @@ static void draw_status_screen(lcd_panel_t panel) {
         { 41,  35, 0, 0, "MT6261 ARM7" },
         { 13,  49, 1, 0, "LCD" },
         { 13,  63, 1, 0, "CLK" },
-        { 41,  63, 2, 0, "26M XTAL" },
         { 13, 100, 1, 0, "KEYPAD" },
         { 93, 100, 3, 0, "LIVE" },
         { 34, 149, 1, 1, "BY" },
@@ -131,6 +130,8 @@ static void draw_status_screen(lcd_panel_t panel) {
     }
     lcd_draw_string(41, 49, panel == LCD_PANEL_GC9106 ? "GC9106" : "ST7735S",
                     COL_TEAL, COL_CARD, 1);
+    lcd_draw_string(41, 63, (REG32(IOCFG_BASE + 0x08u) & 0x0200u) ? "260M MPLL" : "26M XTAL",
+                    COL_AMBER, COL_CARD, 1);
     for (uint8_t i = 0; i < 5u; i++) {
         draw_kpd_word(i, 0xFFFFu);
     }
@@ -152,9 +153,9 @@ static void print_diag(lcd_panel_t panel, uint8_t pin47, uint16_t rdid) {
     usb_printf("LCD STA=0x%04X CON=0x%04X TIM=0x%08X CS=0x%08X RD=0x%08X ROI=0x%08X\n",
                (uint32_t)LCD_STA, (uint32_t)LCD_SIF_CON, LCD_SIF_TIM,
                LCD_SIF_CS, LCD_SIF_RDCTL, LCD_ROI_CTRL);
-    usb_printf("IOCFG1C=0x%08X CONDC=0x%08X MPLL=0x%04X DRV1=0x%08X\n",
+    usb_printf("IOCFG1C=0x%08X CONDC=0x%08X MPLL=0x%04X BBPU=0x%04X\n",
                REG32(IOCFG_BASE + 0x1Cu), REG32(IOCFG_BASE + 0x08u),
-               (uint32_t)REG16(PLL_BASE + 0x0100u), GPIO_DRV1);
+               (uint32_t)REG16(PLL_BASE + 0x0100u), (uint32_t)RTC_BBPU);
     usb_printf("BOOT_MS init=%u ui=%u\n", boot_init_ms, boot_ui_ms);
     usb_printf("ISINK C00=0x%04X C10=0x%04X C20=0x%04X\n",
                (uint32_t)PMU_ISINK_CON0(0u), (uint32_t)PMU_ISINK_CON0(1u),
@@ -275,10 +276,32 @@ static void handle_serial_cmd(const char *cmd, lcd_panel_t panel, uint8_t pin47)
     }
 }
 
+static void rtc_latch_power(void) {
+    /* Latch battery power hold (BL1 0x100065f8 / ROM 0x100264c4): write
+     * 0x4300 key + BBPU latch bits (0x0C), trigger RTC_WRTGR, wait CBUSY. */
+    for (uint32_t t = 0; t < 16u; t++) {
+        RTC_BBPU |= 0x430Cu;
+        RTC_WRTGR = 1u;
+        uint32_t guard = 50000u;
+        while ((RTC_BBPU & 0x0040u) && guard--) {
+        }
+        if (RTC_BBPU & 0x0004u) {
+            break;
+        }
+    }
+}
+
 int main(void) {
-    /* Keep power & USB alive without battery / after BROM handoff (fernly/main.c) */
-    PMIC_CTRL10 = 0x8000u; /* USBDL mode */
-    PMIC_CTRL9  = 0x0002u; /* Disable battery watchdog */
+    /* Turn off ISINK backlight immediately (BL1/PMIC may light it on POR) */
+    backlight_set(0u);
+    rtc_latch_power();
+
+    /* Keep power & USB alive when booted via BROM/USB (fernly/main.c);
+     * avoid forcing USBDL on standalone battery boot. */
+    if (USB_CTRL_FADDR != 0u) {
+        PMIC_CTRL10 = 0x8000u; /* USBDL mode */
+    }
+    PMIC_CTRL9 = 0x0002u; /* Disable battery watchdog */
 
     /* Un-gate only required clocks (LCD, SLCD, DMA, USB, PWM, GPT) */
     CLKGATE_CTL0_CLR = CLKGATE_CTL0_LCD | CLKGATE_CTL0_SLCD;
@@ -287,8 +310,7 @@ int main(void) {
     GPT4_CON = 1u;
     uint32_t t0 = gpt4_now();
 
-    /* Visual hardware heartbeat BEFORE LCD init (proves entry into main);
-     * keep the LCD backlight off until the initial frame is rendered. */
+    /* Illuminate KPLED early as hardware heartbeat (backlight stays off). */
     kpled_on = 1u;
     PMU_KPLED_CON0 = 3u;
 
@@ -303,21 +325,22 @@ int main(void) {
     /* Show minimalist lofi boot loader immediately once panel GRAM is clear. */
     boot_loader_init();
     lcd_display_on();
+    delay_ms(16);
     backlight_set(4u);
     boot_loader_step(0u);
 
     (void)lcd_read_id();
     boot_loader_step(1u);
-    delay_ms(45);
+    delay_ms(65);
 
     uint8_t pin47 = lcd_read_gpio47();
     boot_loader_step(2u);
-    delay_ms(45);
+    delay_ms(65);
 
     boot_loader_step(3u);
-    delay_ms(60);
+    delay_ms(75);
 
-    lcd_fill_rect(20, 77, 88, 16, COL_BG);
+    lcd_fill_rect(20, 50, 88, 42, COL_BG);
     draw_status_screen(panel);
     uint32_t t2 = gpt4_now();
     boot_init_ms = (uint32_t)(t1 - t0) / GPT4_TICKS_MS;

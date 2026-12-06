@@ -42,6 +42,15 @@ reset_handler:
     bic     r1, r1, #1
     str     r1, [r0]
 
+    /* Invalidate and disable MT6261 AHB cache/MPU (0xA0530000) if left active
+     * by BL1, keeping SRAM DMA buffers coherent on cold flash boot. */
+    ldr     r0, =0xA0530000
+    mov     r1, #3
+    str     r1, [r0, #4]
+    ldrh    r1, [r0]
+    bic     r1, r1, #3
+    strh    r1, [r0]
+
     /* Set up stack pointer in on-chip SRAM */
     ldr     sp, =_stack_top
 
