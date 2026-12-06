@@ -10,23 +10,54 @@ static uint32_t sif_wait_ticks = 22u;
 /* Pace consecutive SIF transfers BEFORE touching LCD_SIF_CS, then apply stock
  * serial wait barrier (0x100255c4 / 0x10029302) so a 260-364+ MHz CPU never
  * glitches a byte in flight. */
-static inline void lcd_sif_wait(void) {
+static inline void lcd_sif_pace(void) {
     uint32_t t0 = GPT4_DAT;
     uint32_t target = sif_wait_ticks;
     uint32_t guard = 256u;
     while ((uint32_t)(GPT4_DAT - t0) < target && guard--) {
     }
+}
+
+static inline void lcd_sif_wait(void) {
+    lcd_sif_pace();
     uint32_t cs = LCD_SIF_CS & ~0x07u;
     LCD_SIF_CS = cs;
     cs = LCD_SIF_CS;
     LCD_SIF_CS = cs;
 }
 
-static inline void lcd_write_rgb565(uint8_t hi, uint8_t lo) {
+void lcd_write_rgb565(uint8_t hi, uint8_t lo) {
     lcd_sif_wait();
     LCD_SIF_DATA = hi;
     lcd_sif_wait();
     LCD_SIF_DATA = lo;
+}
+
+__attribute__((section(".ramfunc")))
+void lcd_push_pixels(const uint16_t *px, uint32_t count) {
+    if (count == 0u) return;
+    lcd_sif_wait();
+    while (count--) {
+        uint16_t c = *px++;
+        lcd_sif_pace();
+        LCD_SIF_DATA = (uint8_t)(c >> 8);
+        lcd_sif_pace();
+        LCD_SIF_DATA = (uint8_t)(c & 0xFFu);
+    }
+}
+
+__attribute__((section(".ramfunc")))
+void lcd_push_solid(uint16_t col, uint32_t count) {
+    if (count == 0u) return;
+    uint8_t hi = (uint8_t)(col >> 8);
+    uint8_t lo = (uint8_t)(col & 0xFFu);
+    lcd_sif_wait();
+    while (count--) {
+        lcd_sif_pace();
+        LCD_SIF_DATA = hi;
+        lcd_sif_pace();
+        LCD_SIF_DATA = lo;
+    }
 }
 
 __attribute__((noinline))
@@ -296,6 +327,10 @@ void lcd_display_on(void) {
     lcd_cmd(0x29u);
 }
 
+void lcd_display_off(void) {
+    lcd_cmd(0x28u);
+}
+
 lcd_panel_t lcd_init_forced(lcd_panel_t panel) {
     dma_dead = 1u;
     lcd_setup_gpio();
@@ -367,9 +402,10 @@ static int lcd_dma_blit(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint32
      * Without this wait at 260 MHz CPU, LCD_STA & 1 reads 0 immediately and
      * the next blit aborts the active DMA transfer mid-flight. */
     uint32_t t_start = gpt4_now();
-    uint32_t guard = 200000u;
+    uint32_t guard = 4096u;
     while ((uint32_t)(gpt4_now() - t_start) < 8u && guard--) {
     }
+    guard = 1000000u;
     while ((LCD_STA & 1u) &&
            (uint32_t)(gpt4_now() - t_start) < (10u * GPT4_TICKS_MS) &&
            guard--) {
@@ -520,11 +556,15 @@ static const uint8_t font5x7[][5] = {
     {0x61,0x51,0x49,0x45,0x43}  /* 'Z' */
 };
 
-void lcd_draw_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg, uint8_t scale) {
-    if (scale == 0) scale = 1;
+const uint8_t *lcd_font5x7_glyph(char c) {
     if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
     if (c < ' ' || c > 'Z') c = '?';
-    const uint8_t *glyph = font5x7[c - ' '];
+    return font5x7[c - ' '];
+}
+
+void lcd_draw_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg, uint8_t scale) {
+    if (scale == 0) scale = 1;
+    const uint8_t *glyph = lcd_font5x7_glyph(c);
     uint16_t w = (uint16_t)(5u * scale);
     uint16_t h = (uint16_t)(7u * scale);
     if (x + w > LCD_WIDTH || y + h > LCD_HEIGHT) return;

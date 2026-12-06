@@ -42,10 +42,11 @@ void usb_flush(void) {
 
     /* Mentor MUSB INTRIN is clear-on-read; wait with bounded timeout */
     uint32_t timeout = 400000u;
-    while (timeout--) {
-        if (USB_CTRL_INTRIN & (USB_INTRINE_EP1_IN | USB_INTRINE_EP0)) {
+    while (timeout > 0u) {
+        if (USB_CTRL_INTRIN & USB_INTRINE_EP1_IN) {
             break;
         }
+        timeout--;
     }
     if (timeout == 0u) {
         /* Host isn't draining EP1 IN yet; drop wait until next active RX */

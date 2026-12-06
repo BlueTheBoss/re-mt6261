@@ -29,11 +29,24 @@ _start:
     b       fault_entry                   /* 0x20 FIQ */
 
 reset_handler:
-    /* Enter SVC mode with IRQ and FIQ disabled */
+    /* Set up exception stacks (UND, ABT, IRQ, FIQ) before entering SVC
+     * so fault_entry never dereferences an uninitialized banked r13. */
     mrs     r0, cpsr
     bic     r0, r0, #0x1f
-    orr     r0, r0, #0xd3
-    msr     cpsr_fsxc, r0
+    orr     r1, r0, #0xdb                   /* UND */
+    msr     cpsr_fsxc, r1
+    ldr     r13, =_stack_top
+    orr     r1, r0, #0xd7                   /* ABT */
+    msr     cpsr_fsxc, r1
+    ldr     r13, =_stack_top
+    orr     r1, r0, #0xd2                   /* IRQ */
+    msr     cpsr_fsxc, r1
+    ldr     r13, =_stack_top
+    orr     r1, r0, #0xd1                   /* FIQ */
+    msr     cpsr_fsxc, r1
+    ldr     r13, =_stack_top
+    orr     r1, r0, #0xd3                   /* SVC with IRQ/FIQ disabled */
+    msr     cpsr_fsxc, r1
 
     /* Disable MT6261 Watchdog: 32-bit read-modify-write of
      * (mode | 0x2200) & ~1, exactly like the BootROM at 0x5730. */
@@ -43,14 +56,14 @@ reset_handler:
     bic     r1, r1, #1
     str     r1, [r0]
 
-    /* Invalidate and disable MT6261 AHB cache/MPU (0xA0530000) if left active
+    /* Disable and invalidate MT6261 AHB cache/MPU (0xA0530000) if left active
      * by BL1, keeping SRAM DMA buffers coherent on cold flash boot. */
     ldr     r0, =0xA0530000
-    mov     r1, #3
-    str     r1, [r0, #4]
     ldrh    r1, [r0]
     bic     r1, r1, #3
     strh    r1, [r0]
+    mov     r1, #3
+    str     r1, [r0, #4]
 
     /* Set up stack pointer in on-chip SRAM */
     ldr     r13, =_stack_top
@@ -80,9 +93,9 @@ bss_loop:
     /* Clear .noinit only on cold POR.  Read RTC_BBPU[bit2]: BL1's power-latch
      * sets it when waking from battery hold; cold POR clears it, so preserve
      * the retained crash record / stack watermark across warm resets only. */
-    ldr     r0, =0xA0710000u
+    ldr     r0, =0xA0710000
     ldrh    r1, [r0]
-    tst     r1, #0x0004u
+    tst     r1, #0x0004
     bne     keep_noinit
     ldr     r0, =_noinit_start
     ldr     r1, =_noinit_end

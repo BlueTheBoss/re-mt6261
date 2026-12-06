@@ -7,7 +7,7 @@ MEMORY
 {
     FLASH (rx) : ORIGIN = 0x1000A5B0, LENGTH = 0x002AA250
     /* MT6261 BROM SYSRAM ceiling is 0x7000B000 */
-    SRAM  (rw) : ORIGIN = 0x70008000, LENGTH = 0x00003000
+    SRAM  (rwx) : ORIGIN = 0x70008000, LENGTH = 0x00003000
 }
 
 SECTIONS
@@ -48,3 +48,4 @@ SECTIONS
 
     _stack_top = ORIGIN(SRAM) + LENGTH(SRAM);
 }
+ASSERT((_stack_top - _noinit_end) >= 200, "Insufficient SRAM for stack");

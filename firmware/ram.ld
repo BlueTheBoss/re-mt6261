@@ -46,3 +46,4 @@ SECTIONS
 
     _stack_top = ORIGIN(SRAM) + LENGTH(SRAM);
 }
+ASSERT((_stack_top - _noinit_end) >= 200, "Insufficient SRAM for stack");

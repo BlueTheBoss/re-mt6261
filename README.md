@@ -27,13 +27,25 @@ Experimental bare-metal firmware, flash/RAM tooling, and hardware reverse-engine
 │   ├── flash.ld                # SPI NOR XIP link script (0x1000A5B0 + SRAM 0x70008000..0x7000B000)
 │   ├── include/
 │   │   ├── mt6261.h            # MT6261 MMIO registers (clocks, WDT, GPIO, KPD, PMU, RTC, LCD, USB)
-│   │   ├── lcd.h               # Serial LCD driver API (ST7735S / GC9106)
+│   │   ├── lcd.h               # Serial LCD driver API (ST7735S / GC9106) & DMA/PIO blits
+│   │   ├── renderer.h          # 16-color lofi palette, 2 KB band compositor, Bayer wipe, telemetry
+│   │   ├── fonts.h             # 6x8, 3x5, and 10x16 clock bitmap fonts
+│   │   ├── keypad.h            # Verified Lava A3 keypad matrix mapping
+│   │   ├── sd.h                # MSDC0 SD/MMC + FAT32 driver API (WIP)
+│   │   ├── audio.h             # AFE + PMU_SPK driver API (WIP)
 │   │   └── usb_serial.h        # Bare-metal USB EP1 console & usb_printf API
 │   ├── src/
-│   │   ├── start.S             # ARMv5TE reset vector, WDT disable, stack/.data/.bss setup
-│   │   ├── main.c              # Hardware keep-alive, LCD test UI, keypad matrix, USB debug shell
-│   │   ├── lcd.c               # Serial LCD interface, panel init sequences, 5x7 font & primitives
-│   │   └── usb_serial.c        # Polled Mentor MUSB EP1 console (adapted from xobs/fernly)
+│   │   ├── start.S             # ARMv5TE reset & exception stacks, WDT disable, .data/.bss/.noinit setup
+│   │   ├── main.c              # Hardware keep-alive, OS loop, backlight/sleep, USB debug shell
+│   │   ├── lcd.c               # Serial LCD interface, panel init sequences, .ramfunc blits
+│   │   ├── usb_serial.c        # Polled Mentor MUSB EP1 console (adapted from xobs/fernly)
+│   │   ├── renderer.c, fonts.c # Band-composited UI renderer & bitmap fonts
+│   │   ├── keypad.c            # Lava A3 keypad scanner
+│   │   ├── ui_frame.c, ui_home.c, ui_tree.c, ui_settings.c
+│   │   ├── ui_apps.c, ui_time.c, ui_math.c, ui_notes.c, ui_phone.c
+│   │   ├── ui_games.c, ui_misc.c, ui_eng.c, ui_tools.c
+│   │   ├── sd.c                # MSDC0 SD card + FAT32 reader (CMD0..CMD17 ok; data read WIP)
+│   │   └── audio.c             # AFE + PMU_SPK audio init/beep (requires MD2GSYS DSP for PCM)
 │   └── tools/
 │       └── mk_gfh.py           # Prepends unsigned 0x5B0-byte GFH header from dump.bin
 ├── lava_flasher.py             # Interactive curses TUI (build, RAM boot, backup, flash, restore)
@@ -67,6 +79,11 @@ See [docs/BUILD_AND_FLASH.md](docs/BUILD_AND_FLASH.md) for step-by-step setup in
 - [x] Fix the white panel: `CLK_CONDH[6:4] = 5` (26 MHz XTAL for LCD SIF when MPLL is off) and `GPIO 45` mode 1 in `lcd_hw_reset()` (`0x10034d70`) bring up the display cleanly with working `LAVA A3 BAREOS` UI, colors, and keypad
 - [x] Add `RTC_BBPU` / `RTC_WRTGR` (`0xA0710000` / `0xA0710074`) battery power latch, disable BL1 AHB cache (`0xA0530000`) and re-enable it for SPI NOR only, pace `LCD_SIF` via `GPT4` at `260 MHz` (`132 MHz` MPLL SIF), and verify cold battery boot from SPI NOR (`fw_flash_gfh.bin`)
 - [x] Overclock the core: MPLL multiplier 8 (`o4`) validated on hardware and now applied at boot (measured against the stock multiplier, with automatic stock/XTAL fallback); live `o0..o4` switching (`o0` = 26 MHz XTAL, `o2` = stock BL1 clock, `o4` = max)
-- [ ] Reverse engineer / bring up GSM baseband & audio peripherals
+- [x] Full bare-metal UI/OS (`fw_flash_gfh.bin`): lofi idle home scene, scrollable tree launcher, categorized settings (`g_cfg` in `.noinit`), time tools (`clock`, `stopwatch`, `timer`, `pomodoro`, `worldclk`, `cal`), math/converters (`calc`, `baseconv`, `unitconv`, `tip_split`, `bmi`, `discount`), T9 notes/todo/habits/PIN notes, RFC 6238 `2fa.app`, `files.app`, `storage.app`, 9 games + high scores, randomisers/screensavers, and engineer tools (`kpd_test`, `lcd_test`, `neofetch`, `gpioview`, `hexview`, `ascii`, `colpick`, `selftest`)
+- [x] USB charger detection (`PMU_CHR_CON5[10]` `CHRDET` verified on hardware)
+- [ ] SD card (`MSDC0` @ `0xA0130000`): `CMD0..CMD17` card detection works (`RO`), sector-0 PIO read currently returns `err 11 0300` (`MSDC_STA=0x00008002`) — needs `MSDC0` DMA bring-up
+- [ ] Battery `VBAT` (`AUXADC` @ `0xA0790000`): `AUXADC_CON0` stays at `0x0001` (`DAT(0)=0`) — needs missing `ABBSYS`/analog power init from `dump.bin`
+- [ ] Rear torch LED: `ISINK3` (`0xA0700C30`) is not used in `dump.bin`; needs board GPIO mapping
+- [ ] Sound (`AFE` @ `0x82200000` / `PMU_SPK` @ `0xA0700D00`) & GSM baseband / Bluetooth / Camera: requires `MD2GSYS` DSP firmware boot and subsystem bring-up
 
 > **USB console limitation:** the firmware has no USB device/control stack. It keeps the BROM handoff alive by reusing the address/endpoints set by `mtk_dump`, so the console only works after `[2]` RAM boot (or another BROM handoff). A cold boot from SPI NOR has `FADDR == 0` and is silent over USB; use the LCD, the keypad LED, or UART for cold-boot debugging.

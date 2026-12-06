@@ -15,6 +15,7 @@ typedef enum {
 lcd_panel_t lcd_init(void);
 lcd_panel_t lcd_init_forced(lcd_panel_t panel);
 void lcd_display_on(void);
+void lcd_display_off(void);
 uint16_t lcd_read_id(void);
 uint8_t lcd_read_gpio47(void);
 void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1);
@@ -29,5 +30,9 @@ uint32_t lcd_dma_timeouts(void);
 void lcd_read_reg(uint8_t cmd, uint8_t *out, uint8_t n);
 void lcd_draw_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg, uint8_t scale);
 void lcd_draw_string(uint16_t x, uint16_t y, const char *s, uint16_t fg, uint16_t bg, uint8_t scale);
+void lcd_write_rgb565(uint8_t hi, uint8_t lo);
+void lcd_push_pixels(const uint16_t *px, uint32_t count);
+void lcd_push_solid(uint16_t col, uint32_t count);
+const uint8_t *lcd_font5x7_glyph(char c);
 
 #endif /* LCD_H */

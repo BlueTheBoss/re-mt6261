@@ -43,6 +43,10 @@
 #define CLKGATE_CTL1_USB      (1u << 2)
 #define CLKGATE_CTL2_PWM      (1u << 0)
 #define CLKGATE_CTL2_GPT      (1u << 2)
+#define CLKGATE_CTL2_AUXADC   (1u << 3)
+#define ANALOG_CG_CLR0        REG16(0xA0730010u)
+#define ANALOG_CG_AUXADC_BCLK (1u << 2)
+#define ANALOG_CG_PMU_F26M    (1u << 4)
 
 /* Watchdog
  * The BootROM disables the WDT with a 32-bit read-modify-write of
@@ -116,13 +120,33 @@
  * LCD then looked blank even though the keypad LED worked). */
 #define PMIC_CTRL9         REG16(PMU_BASE + 0x0A24u)
 #define PMIC_CTRL10        REG16(PMU_BASE + 0x0A28u)
+#define PMU_CHR_CON0       REG16(PMU_BASE + 0x0A00u)
+#define PMU_CHR_CON1       REG16(PMU_BASE + 0x0A04u)
+#define PMU_CHR_CON5       REG16(PMU_BASE + 0x0A14u)
+#define PMU_AUXADC_CON     REG16(PMU_BASE + 0x0094u)
 #define PMU_ISINK_CON0(n)  REG16(PMU_BASE + 0x0C00u + (((uint32_t)(n) & 3u) << 4))
 #define PMU_ISINK_CON1(n)  REG16(PMU_BASE + 0x0C04u + (((uint32_t)(n) & 3u) << 4))
 #define PMU_ISINK_CHANNELS 3u  /* 0xC00, 0xC10, 0xC20 */
 #define PMU_KPLED_CON0     REG32(PMU_BASE + 0x0C80u)
 
+/* AUXADC (MT6261, verified in dump.bin @ 0x1002bd7c / 0x1002bdd8) */
+#define AUXADC_BASE        0xA0790000u
+#define AUXADC_CON0        REG16(AUXADC_BASE + 0x0000u)
+#define AUXADC_CON1        REG16(AUXADC_BASE + 0x0004u)
+#define AUXADC_CON3        REG16(AUXADC_BASE + 0x000Cu)
+#define AUXADC_DAT(ch)     REG16(AUXADC_BASE + 0x0010u + (((uint32_t)(ch) & 0x0Fu) << 2))
+#define AUXADC_CH_VBAT     0u
+uint16_t auxadc_read(uint8_t ch);
+
 /* RTC (MT6261) */
 #define RTC_BBPU        REG16(RTC_BASE + 0x0000u)
+#define RTC_TC_SEC      REG16(RTC_BASE + 0x0014u)
+#define RTC_TC_MIN      REG16(RTC_BASE + 0x0018u)
+#define RTC_TC_HOU      REG16(RTC_BASE + 0x001Cu)
+#define RTC_TC_DOM      REG16(RTC_BASE + 0x0020u)
+#define RTC_TC_DOW      REG16(RTC_BASE + 0x0024u)
+#define RTC_TC_MTH      REG16(RTC_BASE + 0x0028u)
+#define RTC_TC_YEA      REG16(RTC_BASE + 0x002Cu)
 #define RTC_WRTGR       REG16(RTC_BASE + 0x0074u)
 
 /* USB 2.0 OTG / CDC Controller (MT6261, matching fernvale-usb.h) */
