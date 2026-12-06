@@ -58,7 +58,66 @@ This table is what routes the keypad matrix pins to the KPD block and gives **GP
 2. **Pad Drive Current:**
    Both `init_lcd_interface_GC9106` (`0x10022d70`) and `init_lcd_interface_ST7735S` (`0x10022e58`) call `0x10028298(3)` to set `GPIO_DRV1` (`0xA0020810`) bits `[10:8] = 3`.
 3. **Panel ID Read (`0x10029714`, `LCM_ID_Validation`):**
-   Clears bit 24 of `LCD_SIF_CS`, clears bit 0 of `0xA045002C`, writes `0x04` to `LCD_SIF_CMD`, sets `LCD_SIF_CS |= 1`, performs a dummy 16-bit read from `0xA0450F90`, reads 2 ID bytes (`0x89F0` check for `ST7735S`, vs `GC9106`), and restores bit 24 / bit 0.
+   Clears bit 24 of `LCD_SIF_CS`, clears bit 0 of `0xA045002C`, writes `0x04` to `LCD_SIF_CMD`, sets `LCD_SIF_CS |= 1`, performs a dummy 16-bit read from `0xA0450F90`, reads 2 ID bytes, and restores bit 24 / bit 0.
+   It returns `1` only when the combined ID equals **`0x89F0`** (literal at `0x100297EC`); anything else returns `0`.
+
+4. **Stock ST7735S init (`0x1002D38C`)** — reconstructed from the disassembly:
+   ```
+   11 (delay 120 ms)
+   B1 0A 3C 01
+   B2 01 08 05
+   B3 01 08 05 05 08 05
+   B4 03
+   C0 28 08 04
+   C1 C0
+   C2 0D 00
+   C3 8D 2A
+   C4 8D EE
+   C5 14
+   36 D0
+   E0 04 22 07 0A 2E 30 25 2A 28 26 2E 3A 00 01 03 13
+   E1 04 16 06 0D 2D 26 23 27 27 25 2D 3B 00 01 04 13
+   35 00
+   3A 05
+   29
+   ```
+   The firmware now matches this byte-for-byte (earlier it had `B3` byte 4 = `01` and was missing the second `2D` in `E1`).
+
+5. **Stock GC9106 init (`0x1002D010`)** — includes the hardware reset, then:
+   ```
+   (RSTB=1, 5 ms; RSTB=0, 10 ms; RSTB=1, 120 ms)
+   FE
+   FE
+   EF
+   B3 03
+   21
+   36 D8
+   3A 05
+   B4 21
+   B6 11
+   A3 1B
+   AC 0B
+   F0 20 60 0B 72 6F 3A 3A 00 17 10 1D 0E 1F 0F
+   F1 0A 24 3F 2F C9 00 01 00 03 12 09 1C 13 0F
+   35 00
+   FE
+   FF
+   11 (delay 120 ms)
+   29
+   ```
+   The firmware now matches this too (earlier `F0` bytes 6–7 were `03 03`).
+
+6. **Stock RAMWR / transfer start (`0x10029368`):** stock sets the window with
+   `2A`, `2B`, `2C`, then:
+   ```
+   LCD_INTEN (0xA0450004) |= 1
+   (0xA0450080)          &= ~(1 << 15)
+   LCD_START (0xA045000C) = 0
+   LCD_START (0xA045000C) = 0x8000
+   ```
+   The firmware currently sends `2A/2B/2C` and then pushes pixel bytes through
+   `LCD_SIF_DATA` without ever programming `LCD_INTEN`, `0xA0450080` or
+   `LCD_START`. This is the leading suspect for the white panel.
 
 ---
 
@@ -83,6 +142,13 @@ This table is what routes the keypad matrix pins to the KPD block and gives **GP
     though the keypad LED (a separate `KPLED` block) worked.
   - Write value `((level & 7) << 4) | 0x03`: bit0 = `EN`, bit1 = `MODE` (set by the
     fernly driver), bits `[6:4]` = brightness step.
+  - **Hardware readback note:** after `backlight_set(4)` the A3 returns
+    `C00=0x0081`, `C10=0x8041`, `C20=0x8041`. Bit 15 is a status bit and bit1
+    does not stick, so `0xC00` behaves like the gang/status register described in
+    fernly rather than a plain bank. The old 32-bit bank writes also cleared
+    `CON1` (`0xC14`/`0xC24`/…); switching to 16-bit read-modify-write on `CON0`
+    (and preserving `CON1`) is what actually brought the backlight up. The exact
+    channel→LED mapping is not yet confirmed by a per-channel hardware sweep.
 - **Keypad Backlight LED (`fernly/include/fernvale-kbd.h`):**
   - `PMU_KPLED_CON0` (`0xA0700C80`) = `0x0003` (ON) / `0x0000` (OFF).
 

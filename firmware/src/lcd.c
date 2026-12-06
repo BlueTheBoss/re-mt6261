@@ -158,7 +158,7 @@ static void lcd_init_st7735s(void) {
     lcd_cmd(0xB1); lcd_data(0x0A); lcd_data(0x3C); lcd_data(0x01);
     lcd_cmd(0xB2); lcd_data(0x01); lcd_data(0x08); lcd_data(0x05);
     lcd_cmd(0xB3); lcd_data(0x01); lcd_data(0x08); lcd_data(0x05);
-                   lcd_data(0x01); lcd_data(0x08); lcd_data(0x05);
+                   lcd_data(0x05); lcd_data(0x08); lcd_data(0x05);
     lcd_cmd(0xB4); lcd_data(0x03);
 
     lcd_cmd(0xC0); lcd_data(0x28); lcd_data(0x08); lcd_data(0x04);
@@ -179,8 +179,8 @@ static void lcd_init_st7735s(void) {
     lcd_cmd(0xE1);
     lcd_data(0x04); lcd_data(0x16); lcd_data(0x06); lcd_data(0x0D);
     lcd_data(0x2D); lcd_data(0x26); lcd_data(0x23); lcd_data(0x27);
-    lcd_data(0x27); lcd_data(0x25); lcd_data(0x3B); lcd_data(0x00);
-    lcd_data(0x01); lcd_data(0x04); lcd_data(0x13);
+    lcd_data(0x27); lcd_data(0x25); lcd_data(0x2D); lcd_data(0x3B);
+    lcd_data(0x00); lcd_data(0x01); lcd_data(0x04); lcd_data(0x13);
 
     lcd_cmd(0x35); lcd_data(0x00); /* TEON */
     lcd_cmd(0x3A); lcd_data(0x05); /* RGB565 */
@@ -203,7 +203,7 @@ static void lcd_init_gc9106(void) {
 
     lcd_cmd(0xF0);
     lcd_data(0x20); lcd_data(0x60); lcd_data(0x0B); lcd_data(0x72);
-    lcd_data(0x6F); lcd_data(0x03); lcd_data(0x03); lcd_data(0x00);
+    lcd_data(0x6F); lcd_data(0x3A); lcd_data(0x3A); lcd_data(0x00);
     lcd_data(0x17); lcd_data(0x10); lcd_data(0x1D); lcd_data(0x0E);
     lcd_data(0x1F); lcd_data(0x0F);
 
