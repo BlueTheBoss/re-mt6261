@@ -36,7 +36,7 @@ static void draw_hex16(uint16_t x, uint16_t y, uint16_t val, uint16_t fg, uint16
 }
 
 static void draw_status_screen(lcd_panel_t panel) {
-    lcd_clear(0x0000u);
+    /* lcd_init() / lcd_init_forced() already clear GRAM to 0x0000 before 0x29. */
     lcd_fill_rect(0, 0, LCD_WIDTH, 22, 0x001Fu);
     lcd_draw_string(6, 7, "LAVA A3 BAREOS", 0xFFFFu, 0x001Fu, 1);
 

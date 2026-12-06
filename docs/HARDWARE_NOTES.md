@@ -180,6 +180,6 @@ Diagnostics available on the USB shell: `i` (state incl. `ISINK C00/C10/C20`, `D
 
 ## 6. Timing (`delay_ms`)
 
-`delay_ms()` (`firmware/include/mt6261.h`) is a busy loop (~9 cycles per iteration). It checks `MPLL_CON0` (`PLL_BASE + 0x0100` bit 0): when MPLL is active (~260 MHz in BL1/MAUI), it uses `DELAY_LOOPS_PER_MS = 29000` (~1 ms); when MPLL is off (~26 MHz in BootROM `[2]` SRAM boot), it scales down to `DELAY_LOOPS_PER_MS / 9` (~1.1 ms) so `SLPOUT`/reset delays stay accurate without stalling USB enumeration. Override with `-DDELAY_LOOPS_PER_MS=...` if needed.
+`delay_ms()` (`firmware/include/mt6261.h`) is a busy loop (~9 cycles per iteration). It checks `MPLL_CON0` (`PLL_BASE + 0x0100` bit 0): when MPLL is active (~260 MHz in BL1/MAUI), it uses `DELAY_LOOPS_PER_MS = 29000` (~1 ms); when MPLL is off (~26 MHz in BootROM `[2]` SRAM boot), it scales down to `DELAY_LOOPS_PER_MS / 10` (~1 ms) so `SLPOUT`/reset delays stay accurate without stalling USB enumeration. Override with `-DDELAY_LOOPS_PER_MS=...` if needed.
 
 The reset path disables the watchdog with the BootROM's 32-bit read-modify-write (`(mode | 0x2200) & ~1`) and any exception vector branches to `fault`, which writes `0x1209` to `WDT_SWRST` (`0xA003001C`) to reboot rather than spinning forever.

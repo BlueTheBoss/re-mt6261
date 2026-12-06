@@ -184,7 +184,7 @@ static inline void delay_ms(uint32_t ms) {
      * at 26 MHz XTAL instead of ~260 MHz, so scale down the busy-wait. */
     uint32_t loops = (REG16(PLL_BASE + 0x0100u) & 1u)
         ? DELAY_LOOPS_PER_MS
-        : (DELAY_LOOPS_PER_MS / 9u);
+        : (DELAY_LOOPS_PER_MS / 10u);
     while (ms--) {
         delay_loops(loops);
     }

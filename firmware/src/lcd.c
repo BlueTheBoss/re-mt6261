@@ -92,7 +92,7 @@ static void lcd_hw_reset(void) {
     LCD_RSTB = 0u;
     delay_ms(10);
     LCD_RSTB = 1u;
-    delay_ms(120);
+    delay_ms(50);
 }
 
 uint8_t lcd_read_gpio47(void) {
@@ -170,13 +170,14 @@ static void lcd_init_interface(lcd_panel_t panel) {
     tim &= ~(0xFu << 16);
     if (panel == LCD_PANEL_GC9106) {
         tim |= (1u << 16);
-        tim = (tim & ~0xFFu) | 0x10u;
-        tim = (tim & ~(0xFu << 12)) | (9u << 12);
-        tim = (tim & ~(0xFu << 8)) | (9u << 8);
+        /* Stock 132 MHz used CSH=9, CSS=9, WR_2ND=1, WR_1ST=0; at 26 MHz XTAL
+         * CSH=2, CSS=2 (115 ns > stock 76 ns) keeps margin while 3x faster. */
+        tim = (tim & ~0xFFFFu) | 0x2210u;
     } else {
-        tim = (tim & ~0xFFu) | 0x34u;
-        tim = (tim & ~(0xFu << 12)) | (0xCu << 12);
-        tim = (tim & ~(0xFu << 8)) | (0xCu << 8);
+        /* Stock 132 MHz used CSH=C, CSS=C, WR_2ND=3, WR_1ST=4; at 26 MHz XTAL
+         * CSH=2, CSS=2, WR_2ND=1, WR_1ST=1 (115 ns CS, 77 ns WR) preserves
+         * margin above stock's 98 ns / 30-38 ns while ~2.5x faster. */
+        tim = (tim & ~0xFFFFu) | 0x2211u;
     }
     LCD_SIF_TIM = tim;
     LCD_SIF_CS &= ~0x07u;
