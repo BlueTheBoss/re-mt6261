@@ -62,7 +62,9 @@ See [docs/BUILD_AND_FLASH.md](docs/BUILD_AND_FLASH.md) for step-by-step setup in
 - [x] Identified LCD interface (`0xA0450F80`/`0xA0450F90`), `ST7735S`/`GC9106` init sequences, stock GPIO config struct (`0x10083c14`, MODE words at `0x10083c3c`), PMU ISINK banks, and unsigned GFH boot flow
 - [x] Fixed `GPIO_DIN` offset (`0x0400`), removed blocking `LCD_STA & 0x01` SIF stall, added PMIC keep-alive (`PMIC_CTRL9/10`), added bare-metal USB EP1 debug console, and corrected SYSRAM stack ceiling from `0x7000C000` to `0x7000B000` (matching `brom.bin` `0x0034`/`0x81ec`)
 - [x] Applied the stock board pin table (keypad pinmux + GPIO 47 pull-down strap), switched the WDT disable to the BootROM's 32-bit read-modify-write, calibrated `delay_ms()` for the ~260 MHz core, and made aborts trigger a WDT software reset
-- [ ] Verify SRAM boot with the fixed `0x7000B000` stack ceiling (`[2]` + `serial_mon.py`) so LCD, backlight, keypad matrix, and USB console stay online without resetting
+- [x] Verified SRAM boot with the fixed `0x7000B000` stack ceiling (`[2]` + `serial_mon.py`): firmware stays online, and the USB console and keypad matrix work
+- [x] Brought up the LCD backlight: stock drives three ISINK channels `0xC00/0xC10/0xC20`, and the missing `0xC00` (ISINK0) was the LCD channel
+- [ ] Fix the white panel: identify the controller (`s`/`c` force-test, `I` ID read) and get a valid image through the serial interface / stock `LCD_START` data path
 - [ ] Add `RTC_BBPU` (`0xA0710000 = 0x4308`) latch + verify cold battery boot from SPI NOR (`fw_flash_gfh.bin`)
 - [ ] Reverse engineer / bring up GSM baseband & audio peripherals
 

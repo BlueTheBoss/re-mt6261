@@ -86,15 +86,20 @@
 #define KPD_DEBOUNCE  REG16(KPD_BASE + 0x0018u)
 #define KPD_ENABLE    REG16(KPD_BASE + 0x0024u)
 
-/* PMU / PMIC Keep-Alive, ISINK & KPLED (verified against fernly PMIC_CTRL + dump.bin) */
+/* PMU / PMIC Keep-Alive, ISINK & KPLED (verified against fernly PMIC_CTRL + dump.bin)
+ *
+ * The stock A3 firmware indexes its PMU "resource" table at 0x10008204 with
+ * three backlight channels: 0xC00, 0xC10 and 0xC20.  Each channel exposes a
+ * 16-bit CON0 whose bit0 is the enable and bits[6:4] hold the brightness step
+ * (stock field map at 0x10008048: ids 0x10/0x11 = EN, id 0x12 = STEP).  The
+ * driver must drive all three; 0xC00 is ISINK0 = the LCD backlight, so the
+ * older driver that started at 0xC10 left the main backlight dark (the
+ * LCD then looked blank even though the keypad LED worked). */
 #define PMIC_CTRL9         REG16(PMU_BASE + 0x0A24u)
 #define PMIC_CTRL10        REG16(PMU_BASE + 0x0A28u)
-#define PMU_ISINK0_CON0    REG16(PMU_BASE + 0x0C00u)
-#define PMU_ISINK0_CON1    REG16(PMU_BASE + 0x0C04u)
-#define PMU_ISINK_BANK(n)  REG32(PMU_BASE + 0x0C10u + (((uint32_t)(n) & 3u) << 4))
-#define PMU_ISINK1_CON0    REG16(PMU_BASE + 0x0C10u)
-#define PMU_ISINK1_CON1    REG16(PMU_BASE + 0x0C14u)
-#define PMU_ISINK_EN       REG16(PMU_BASE + 0x0C20u)
+#define PMU_ISINK_CON0(n)  REG16(PMU_BASE + 0x0C00u + (((uint32_t)(n) & 3u) << 4))
+#define PMU_ISINK_CON1(n)  REG16(PMU_BASE + 0x0C04u + (((uint32_t)(n) & 3u) << 4))
+#define PMU_ISINK_CHANNELS 3u  /* 0xC00, 0xC10, 0xC20 */
 #define PMU_KPLED_CON0     REG32(PMU_BASE + 0x0C80u)
 
 /* RTC (MT6261) */

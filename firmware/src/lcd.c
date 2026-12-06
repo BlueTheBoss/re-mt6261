@@ -106,8 +106,21 @@ uint16_t lcd_read_id(void) {
     return (uint16_t)(((uint16_t)b1 << 8) | b2);
 }
 
+/*
+ * Match stock LCM_ID_Validation (0x10029714): the panel answers its ID over
+ * the serial interface, and 0x89F0 identifies the ST7735S.  Any other ID is
+ * the GC9106.  GPIO 47 is only a board strap, so use it as a fallback when
+ * the bus returns an implausible value (no panel response).
+ */
 static lcd_panel_t lcd_detect_panel(void) {
-    return lcd_read_gpio47() ? LCD_PANEL_GC9106 : LCD_PANEL_ST7735S;
+    uint16_t id = lcd_read_id();
+    if (id == 0x89F0u) {
+        return LCD_PANEL_ST7735S;
+    }
+    if (id == 0x0000u || id == 0xFFFFu) {
+        return lcd_read_gpio47() ? LCD_PANEL_GC9106 : LCD_PANEL_ST7735S;
+    }
+    return LCD_PANEL_GC9106;
 }
 
 static void lcd_init_interface(lcd_panel_t panel) {
@@ -208,12 +221,32 @@ static void lcd_init_gc9106(void) {
     lcd_cmd(0x29); /* DISPON */
 }
 
-lcd_panel_t lcd_init(void) {
+lcd_panel_t lcd_init_forced(lcd_panel_t panel) {
     lcd_setup_gpio();
-    lcd_panel_t panel = lcd_detect_panel();
-    lcd_init_interface(panel);
+    /* Configure the bus with generic timing before probing the ID. */
+    lcd_init_interface(LCD_PANEL_ST7735S);
     lcd_hw_reset();
     if (panel == LCD_PANEL_GC9106) {
+        lcd_init_interface(LCD_PANEL_GC9106);
+        lcd_hw_reset();
+        lcd_init_gc9106();
+    } else {
+        lcd_init_st7735s();
+    }
+    return panel;
+}
+
+lcd_panel_t lcd_init(void) {
+    lcd_setup_gpio();
+    /* Probe the panel ID the same way stock does: bus configured, panel out
+     * of reset, then read the two ID bytes. */
+    lcd_init_interface(LCD_PANEL_ST7735S);
+    lcd_hw_reset();
+    lcd_panel_t panel = lcd_detect_panel();
+
+    if (panel == LCD_PANEL_GC9106) {
+        lcd_init_interface(LCD_PANEL_GC9106);
+        lcd_hw_reset();
         lcd_init_gc9106();
     } else {
         lcd_init_st7735s();

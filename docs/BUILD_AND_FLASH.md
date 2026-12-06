@@ -86,9 +86,11 @@ python3 serial_mon.py
 Terminal 2: launch `python3 lava_flasher.py` and press `[2]`.
 
 Interactive commands over USB (`Ctrl-]` to exit monitor):
-- `i` — print clocks, GPIO `MODE4..6`/`DIR1`/`DIN1`, detected panel, keypad state
+- `i` — print clocks, GPIO `MODE4..6`/`DIR1`/`DIN1`, detected panel, ISINK `C00/C10/C20`, keypad state
 - `I` — read LCD panel ID (`0x04` command)
-- `b` — toggle LCD backlight ISINK banks
+- `b` — toggle LCD backlight (all three stock ISINK channels)
+- `B` — light `C00`, `C10`, `C20` one at a time (identifies the LCD channel)
+- `s` / `c` — force re-init as ST7735S / GC9106
 - `l` — toggle keypad backlight LED
 - `k` — print keypad controller registers (`KPD_STATUS`, `KPD_MEM1..5`)
 - `d` — dump all `GPIO_MODE0..6`, `DIR0..1`, `DIN0..1`

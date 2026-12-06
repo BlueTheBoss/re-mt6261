@@ -15,7 +15,7 @@ Every MMIO base and sequence below was verified by disassembling `dump.bin` / `b
 | `PWM` | `0xA0120000` | PWM channels |
 | `LCD` (Serial I/F) | `0xA0450000` | `STA=+0x00`, `RSTB=+0x10`, `SIF_CON=+0x18`, `SIF_TIM=+0x1C`, `SIF_CS=+0x28`, `RDCTL=+0x2C`, `CMD=+0xF80`, `DATA=+0xF90` |
 | `SFI_REMAP` | `0xA0510000` | NOR/PSRAM remapping |
-| `PMU` / `PMIC` | `0xA0700000` | `PMIC_CTRL9=+0xA24`, `PMIC_CTRL10=+0xA28`, `ISINK_BANK(0..3)=+0xC10..+0xC40`, `KPLED_CON0=+0xC80` |
+| `PMU` / `PMIC` | `0xA0700000` | `PMIC_CTRL9=+0xA24`, `PMIC_CTRL10=+0xA28`, `ISINK_CON0(0..2)=+0xC00/+0xC10/+0xC20`, `KPLED_CON0=+0xC80` |
 | `RTC` | `0xA0710000` | `RTC_BBPU=+0x00` (unlock key `0x4300`; `EXT_BOOTLOADER` writes `0x4308` at `0x10004822`) |
 | `USB` | `0xA0900000` | Mentor MUSB HDRC (`FADDR=+0x00`, `INTRIN=+0x02`, `INTROUT=+0x04`, `INDEX=+0x0E`, `EP1_FIFO=+0x24`, `CON=+0x240`) |
 
@@ -67,15 +67,62 @@ This table is what routes the keypad matrix pins to the KPD block and gives **GP
 - **No-Battery / USB Keep-Alive (`fernly/main.c`):**
   - `PMIC_CTRL10` (`0xA0700A28`) = `0x8000` (USBDL mode)
   - `PMIC_CTRL9` (`0xA0700A24`) = `0x0002` (disable battery watchdog)
-- **LCD Backlight ISINK Banks (`fernly/include/fernvale-bl.h`):**
-  - Banks 0..3 live at `0xA0700C10`, `0xA0700C20`, `0xA0700C30`, `0xA0700C40`.
-  - Writing `((level & 0x7) << 4) | 0x03` enables current sink (`0x03` = `MODE` + `EN`, bits `[6:4]` = brightness step).
+- **Backlight channels (stock A3, verified from `dump.bin`):**
+  - The stock resource table at `0x10008204` holds three 12-byte entries with the
+    register address at `+4`: `{0, 0xA0700C00}`, `{1, 0xA0700C10}`, `{2, 0xA0700C20}`.
+    So the stock firmware drives **`0xC00`, `0xC10`, `0xC20`** (not `0xC10..0xC40`).
+  - `0x10004dc4(channel, field_id, value)` reads the entry address and applies a
+    16-bit read-modify-write via the generic field helper `0x10005ad8`.
+  - The field table at `0x10008048` has **6-byte entries** `{id, offset, mask16, shift}`.
+    For the backlight registers: id `0x10`/`0x11` = `EN` (offset `0`, mask `0x0001`,
+    shift `0`), id `0x12` = `STEP` (offset `0`, mask `0x0070`, shift `4`). The
+    dispatcher at `0x10003fa0` selects these ids.
+  - **`0xC00` is ISINK0 and drives the LCD backlight** (matches the MT6261/SIM800L
+    pinout: ISINK0 = LCD backlight, ISINK1 = keypad backlight). The earlier driver
+    started at `0xC10` and never enabled `0xC00`, so the panel stayed dark even
+    though the keypad LED (a separate `KPLED` block) worked.
+  - Write value `((level & 7) << 4) | 0x03`: bit0 = `EN`, bit1 = `MODE` (set by the
+    fernly driver), bits `[6:4]` = brightness step.
 - **Keypad Backlight LED (`fernly/include/fernvale-kbd.h`):**
   - `PMU_KPLED_CON0` (`0xA0700C80`) = `0x0003` (ON) / `0x0000` (OFF).
 
 ---
 
-## 5. Timing (`delay_ms`)
+## 5. Bring-Up Progress (Lava A3)
+
+Verified on hardware via `[2]` RAM boot:
+
+| Subsystem | State | Notes |
+|---|---|---|
+| BROM handoff / SRAM boot | Working | Firmware runs from `0x70008800`, stack top `0x7000B000` |
+| Keypad LED | Working | `PMU_KPLED_CON0` (`0xA0700C80`) = `3` |
+| LCD backlight | Working | Enabled by driving all three stock ISINK channels (`0xC00/0xC10/0xC20`); `0xC00` was the missing LCD channel |
+| Keypad matrix | Present | KPD MEM registers read non-`0xFFFF`; key values still to be mapped |
+| USB console | Working after RAM boot | Silent on cold SPI-NOR boot (`FADDR == 0`) |
+| LCD panel content | **Open: white screen** | Backlight and panel power are on, but the controller shows no image; see below |
+
+### Open issue: white panel
+
+The panel is lit but displays a uniform white field. Backlight is no longer the
+problem, so the remaining suspects are:
+
+1. **Panel detection** — the ID read (`0x10029714`) may return something other
+   than `0x89F0`, selecting the wrong controller init. Force-test with the shell
+   commands `s` (ST7735S) and `c` (GC9106), and read the ID with `I`.
+2. **Command/data path** — commands appear to reach the panel (it responds), but
+   CPU-PIO pixel writes may not land. Stock uses the `LCD_START = 0x8000` DMA
+   path after `0x2A/0x2B/0x2C`; the firmware currently pushes bytes through
+   `LCD_SIF_DATA` (`0xA0450F90`).
+3. **Interface timing** — `LCD_SIF_TIM` / `LCD_SIF_CON` / `IOCFG` settings may
+   not match the panel's serial mode.
+
+Diagnostics available on the USB shell: `i` (state incl. `ISINK C00/C10/C20` and
+`LCD_RDID`), `I` (ID only), `b`/`B` (backlight toggle / per-channel sweep),
+`s`/`c` (forced ST7735S/GC9106 init), `r`/`g`/`w` (solid fills).
+
+---
+
+## 6. Timing (`delay_ms`)
 
 `delay_ms()` (`firmware/include/mt6261.h`) is a busy loop. The compiler emits ~9 cycles per iteration, and the MAUI/BROM run state is ~260 MHz, so `DELAY_LOOPS_PER_MS = 29000` gives ~1 ms (the same order as `xobs/fernly`'s `_msleep`, which spins 73000 NOPs per ms). Delays are intentionally biased long: at the 26 MHz boot clock they become ~10 ms per requested ms, which is safe for the ST7735S/GC9106 120 ms `SLPOUT` and reset requirements. Re-measure and override with `-DDELAY_LOOPS_PER_MS=...` if a board runs at a different core clock.
 

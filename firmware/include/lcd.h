@@ -12,6 +12,7 @@ typedef enum {
 } lcd_panel_t;
 
 lcd_panel_t lcd_init(void);
+lcd_panel_t lcd_init_forced(lcd_panel_t panel);
 uint16_t lcd_read_id(void);
 uint8_t lcd_read_gpio47(void);
 void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1);

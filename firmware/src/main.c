@@ -7,9 +7,20 @@ static uint8_t kpled_on = 0u;
 
 static void backlight_set(uint8_t level) {
     bl_level = level;
-    uint32_t val = level ? ((((uint32_t)level & 0x7u) << 4) | 0x03u) : 0u;
-    for (uint32_t i = 0; i < 4u; i++) {
-        PMU_ISINK_BANK(i) = val;
+    /* Stock A3 drives the three ISINK channels at 0xC00/0xC10/0xC20
+     * (resource table 0x10008204).  ISINK0 is the LCD backlight; the old
+     * code started at 0xC10 and never enabled it.
+     *
+     * Use the same field definitions as stock (0x10008048): EN = bit0,
+     * STEP = bits[6:4].  MODE (bit1) is also set, as the fernly driver
+     * does.  Read-modify-write so default mode/CHOP bits are preserved. */
+    for (uint32_t i = 0; i < PMU_ISINK_CHANNELS; i++) {
+        uint16_t v = PMU_ISINK_CON0(i);
+        v &= (uint16_t)~0x0071u; /* clear EN and STEP, keep MODE/CHOP */
+        if (level) {
+            v |= (uint16_t)((((uint32_t)level & 0x7u) << 4) | 0x03u);
+        }
+        PMU_ISINK_CON0(i) = v;
     }
 }
 
@@ -24,6 +35,23 @@ static void draw_hex16(uint16_t x, uint16_t y, uint16_t val, uint16_t fg, uint16
     lcd_draw_string(x, y, buf, fg, bg, 1);
 }
 
+static void draw_status_screen(lcd_panel_t panel) {
+    lcd_clear(0x0000u);
+    lcd_fill_rect(0, 0, LCD_WIDTH, 22, 0x001Fu);
+    lcd_draw_string(6, 7, "LAVA A3 BAREOS", 0xFFFFu, 0x001Fu, 1);
+
+    lcd_draw_string(6, 30, "CPU: MT6261 ARM7", 0x07E0u, 0x0000u, 1);
+    lcd_draw_string(6, 42, panel == LCD_PANEL_GC9106 ? "LCD: GC9106" : "LCD: ST7735S",
+                    0xFFE0u, 0x0000u, 1);
+
+    lcd_fill_rect(6,  58, 28, 18, 0xF800u);
+    lcd_fill_rect(36, 58, 28, 18, 0x07E0u);
+    lcd_fill_rect(66, 58, 28, 18, 0x001Fu);
+    lcd_fill_rect(96, 58, 26, 18, 0xFFFFu);
+
+    lcd_draw_string(6, 86, "KEYPAD MATRIX:", 0x07FFu, 0x0000u, 1);
+}
+
 static void print_diag(lcd_panel_t panel, uint8_t pin47, uint16_t rdid) {
     usb_printf("\n=== LAVA A3 BAREOS (MT6261) ===\n");
     usb_printf("SP~SRAM CLK0=0x%08X CLK1=0x%08X CLK2=0x%08X\n",
@@ -36,10 +64,13 @@ static void print_diag(lcd_panel_t panel, uint8_t pin47, uint16_t rdid) {
                (uint32_t)rdid,
                panel == LCD_PANEL_GC9106 ? "GC9106" : "ST7735S",
                (uint32_t)bl_level);
+    usb_printf("ISINK C00=0x%04X C10=0x%04X C20=0x%04X\n",
+               (uint32_t)PMU_ISINK_CON0(0u), (uint32_t)PMU_ISINK_CON0(1u),
+               (uint32_t)PMU_ISINK_CON0(2u));
     usb_printf("KPD: %04X %04X %04X %04X %04X\n",
                (uint32_t)KPD_MEM1, (uint32_t)KPD_MEM2,
                (uint32_t)KPD_MEM3, (uint32_t)KPD_MEM4, (uint32_t)KPD_MEM5);
-    usb_printf("Cmds: [i]nfo [b]acklight [l]ed [k]pd [d]ump_gpio [r/g/w]fill [pADDR]peek\n");
+    usb_printf("Cmds: [i]nfo [b]acklight [B]l-sweep [l]ed [k]pd [d]ump_gpio [s]t7735 [c]9106 [r/g/w]fill [pADDR]peek\n");
 }
 
 static void dump_gpios(void) {
@@ -69,14 +100,29 @@ static uint32_t parse_hex32(const char *s) {
 static void handle_serial_cmd(const char *cmd, lcd_panel_t panel, uint8_t pin47) {
     char c = cmd[0];
     if (c == '\0' || c == 'i' || c == 'h' || c == '?') {
-        print_diag(panel, pin47, 0u);
+        print_diag(panel, pin47, lcd_read_id());
     } else if (c == 'I') {
         uint16_t id = lcd_read_id();
         usb_printf("LCD_RDID=0x%04X\n", (uint32_t)id);
     } else if (c == 'b') {
         backlight_set(bl_level ? 0u : 5u);
-        usb_printf("Backlight -> %u (ISINK0=0x%04X)\n",
-                   (uint32_t)bl_level, PMU_ISINK_BANK(0u));
+        usb_printf("Backlight -> %u (C00=0x%04X C10=0x%04X C20=0x%04X)\n",
+                   (uint32_t)bl_level, (uint32_t)PMU_ISINK_CON0(0u),
+                   (uint32_t)PMU_ISINK_CON0(1u), (uint32_t)PMU_ISINK_CON0(2u));
+    } else if (c == 'B') {
+        /* Light one channel at a time so the wiring can be identified. */
+        for (uint32_t on = 0; on < PMU_ISINK_CHANNELS; on++) {
+            for (uint32_t i = 0; i < PMU_ISINK_CHANNELS; i++) {
+                PMU_ISINK_CON0(i) = (i == on) ? 0x43u : 0u;
+            }
+            delay_ms(800);
+            usb_printf("only C%02X: C00=0x%04X C10=0x%04X C20=0x%04X\n",
+                       0xC00u + on * 0x10u,
+                       (uint32_t)PMU_ISINK_CON0(0u),
+                       (uint32_t)PMU_ISINK_CON0(1u),
+                       (uint32_t)PMU_ISINK_CON0(2u));
+        }
+        backlight_set(bl_level ? bl_level : 4u);
     } else if (c == 'l') {
         kpled_on ^= 1u;
         PMU_KPLED_CON0 = kpled_on ? 3u : 0u;
@@ -128,19 +174,7 @@ int main(void) {
     lcd_panel_t panel = lcd_init();
     uint8_t pin47 = lcd_read_gpio47();
 
-    lcd_clear(0x0000u);
-    lcd_fill_rect(0, 0, LCD_WIDTH, 22, 0x001Fu);
-    lcd_draw_string(6, 7, "LAVA A3 BAREOS", 0xFFFFu, 0x001Fu, 1);
-
-    lcd_draw_string(6, 30, "CPU: MT6261 ARM7", 0x07E0u, 0x0000u, 1);
-    lcd_draw_string(6, 42, panel == LCD_PANEL_GC9106 ? "LCD: GC9106" : "LCD: ST7735S", 0xFFE0u, 0x0000u, 1);
-
-    lcd_fill_rect(6,  58, 28, 18, 0xF800u);
-    lcd_fill_rect(36, 58, 28, 18, 0x07E0u);
-    lcd_fill_rect(66, 58, 28, 18, 0x001Fu);
-    lcd_fill_rect(96, 58, 26, 18, 0xFFFFu);
-
-    lcd_draw_string(6, 86, "KEYPAD MATRIX:", 0x07FFu, 0x0000u, 1);
+    draw_status_screen(panel);
 
     uint16_t last_kpd[5];
     for (int i = 0; i < 5; i++) {
@@ -176,7 +210,19 @@ int main(void) {
             if (ch == '\r' || ch == '\n') {
                 usb_puts("\n");
                 line[lpos] = '\0';
-                handle_serial_cmd(line, panel, pin47);
+                if (line[0] == 's' && line[1] == '\0') {
+                    panel = lcd_init_forced(LCD_PANEL_ST7735S);
+                    draw_status_screen(panel);
+                    usb_printf("Forced ST7735S init (RDID=0x%04X)\n",
+                               (uint32_t)lcd_read_id());
+                } else if (line[0] == 'c' && line[1] == '\0') {
+                    panel = lcd_init_forced(LCD_PANEL_GC9106);
+                    draw_status_screen(panel);
+                    usb_printf("Forced GC9106 init (RDID=0x%04X)\n",
+                               (uint32_t)lcd_read_id());
+                } else {
+                    handle_serial_cmd(line, panel, pin47);
+                }
                 usb_puts("mt6261> ");
                 lpos = 0;
             } else if ((ch == 0x7f || ch == '\b') && lpos > 0) {
