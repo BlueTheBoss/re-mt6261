@@ -1,0 +1,38 @@
+OUTPUT_FORMAT("elf32-littlearm")
+OUTPUT_ARCH(arm)
+
+ENTRY(_start)
+
+MEMORY
+{
+    /* MT6261 BROM SYSRAM ceiling is 0x7000B000 (verified in brom.bin 0x0034/0x81ec) */
+    SRAM (rwx) : ORIGIN = 0x70008800, LENGTH = 0x00002800
+}
+
+SECTIONS
+{
+    .text : {
+        KEEP(*(.text.boot))
+        *(.text .text.*)
+        *(.rodata .rodata.*)
+        . = ALIGN(4);
+    } > SRAM
+
+    _data_load = LOADADDR(.data);
+    .data : {
+        _data_start = .;
+        *(.data .data.*)
+        . = ALIGN(4);
+        _data_end = .;
+    } > SRAM
+
+    .bss : {
+        _bss_start = .;
+        *(.bss .bss.*)
+        *(COMMON)
+        . = ALIGN(4);
+        _bss_end = .;
+    } > SRAM
+
+    _stack_top = ORIGIN(SRAM) + LENGTH(SRAM);
+}

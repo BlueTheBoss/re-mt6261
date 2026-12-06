@@ -1,0 +1,23 @@
+#ifndef LCD_H
+#define LCD_H
+
+#include <stdint.h>
+
+#define LCD_WIDTH   128u
+#define LCD_HEIGHT  160u
+
+typedef enum {
+    LCD_PANEL_ST7735S = 0,
+    LCD_PANEL_GC9106  = 1
+} lcd_panel_t;
+
+lcd_panel_t lcd_init(void);
+uint16_t lcd_read_id(void);
+uint8_t lcd_read_gpio47(void);
+void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1);
+void lcd_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t rgb565);
+void lcd_clear(uint16_t rgb565);
+void lcd_draw_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg, uint8_t scale);
+void lcd_draw_string(uint16_t x, uint16_t y, const char *s, uint16_t fg, uint16_t bg, uint8_t scale);
+
+#endif /* LCD_H */

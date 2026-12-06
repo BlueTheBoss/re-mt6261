@@ -1,0 +1,147 @@
+#ifndef MT6261_H
+#define MT6261_H
+
+#include <stdint.h>
+
+#define REG8(addr)  (*(volatile uint8_t *)(addr))
+#define REG16(addr) (*(volatile uint16_t *)(addr))
+#define REG32(addr) (*(volatile uint32_t *)(addr))
+
+/* Peripheral base addresses verified from Lava A3 MT6261 stock ROM */
+#define CONFIG_BASE   0xA0010000u
+#define IOCFG_BASE    0xA0010100u
+#define GPIO_BASE     0xA0020000u
+#define WDT_BASE      0xA0030000u
+#define UART1_BASE    0xA0080000u
+#define UART2_BASE    0xA0090000u
+#define KPD_BASE      0xA00D0000u
+#define PWM_BASE      0xA0120000u
+#define LCD_BASE      0xA0450000u
+#define SFI_REMAP     0xA0510000u
+#define PMU_BASE      0xA0700000u
+#define RTC_BASE      0xA0710000u
+#define USB_BASE      0xA0900000u
+
+/* System Clock Gating (write 1 to _CLR to enable peripheral clocks) */
+#define CLKGATE_CTL0      REG32(CONFIG_BASE + 0x0300u)
+#define CLKGATE_CTL1      REG32(CONFIG_BASE + 0x0304u)
+#define CLKGATE_CTL2      REG32(CONFIG_BASE + 0x0308u)
+#define CLKGATE_CTL0_SET  REG32(CONFIG_BASE + 0x0310u)
+#define CLKGATE_CTL1_SET  REG32(CONFIG_BASE + 0x0314u)
+#define CLKGATE_CTL2_SET  REG32(CONFIG_BASE + 0x0318u)
+#define CLKGATE_CTL0_CLR  REG32(CONFIG_BASE + 0x0320u)
+#define CLKGATE_CTL1_CLR  REG32(CONFIG_BASE + 0x0324u)
+#define CLKGATE_CTL2_CLR  REG32(CONFIG_BASE + 0x0328u)
+
+#define CLKGATE_CTL0_LCD      (1u << 0)
+#define CLKGATE_CTL0_SLCD     (1u << 7)
+#define CLKGATE_CTL1_DMA      (1u << 1)
+#define CLKGATE_CTL1_USB      (1u << 2)
+#define CLKGATE_CTL2_PWM      (1u << 0)
+#define CLKGATE_CTL2_GPT      (1u << 2)
+
+/* Watchdog */
+#define WDT_MODE      REG16(WDT_BASE + 0x0000u)
+#define WDT_SWRST     REG32(WDT_BASE + 0x001Cu)
+
+/* GPIO (MT6261, offsets verified against fernvale-gpio.h and dump.bin) */
+#define GPIO_DIR(n)      REG32(GPIO_BASE + 0x0000u + 0x10u * ((n) >> 5))
+#define GPIO_DIR_SET(n)  REG32(GPIO_BASE + 0x0004u + 0x10u * ((n) >> 5))
+#define GPIO_DIR_CLR(n)  REG32(GPIO_BASE + 0x0008u + 0x10u * ((n) >> 5))
+#define GPIO_PULLEN(n)   REG32(GPIO_BASE + 0x0100u + 0x10u * ((n) >> 5))
+#define GPIO_DOUT(n)     REG32(GPIO_BASE + 0x0300u + 0x10u * ((n) >> 5))
+#define GPIO_DOUT_SET(n) REG32(GPIO_BASE + 0x0304u + 0x10u * ((n) >> 5))
+#define GPIO_DOUT_CLR(n) REG32(GPIO_BASE + 0x0308u + 0x10u * ((n) >> 5))
+#define GPIO_DIN(n)      REG32(GPIO_BASE + 0x0400u + 0x10u * ((n) >> 5))
+#define GPIO_PULLSEL(n)  REG32(GPIO_BASE + 0x0500u + 0x10u * ((n) >> 5))
+#define GPIO_DRV1        REG32(GPIO_BASE + 0x0810u)
+#define GPIO_MODE(n)     REG32(GPIO_BASE + 0x0C00u + 0x10u * ((n) >> 3))
+
+/* LCD Serial Interface (MT6261) */
+#define LCD_STA       REG16(LCD_BASE + 0x0000u)
+#define LCD_INTEN     REG16(LCD_BASE + 0x0004u)
+#define LCD_START     REG16(LCD_BASE + 0x000Cu)
+#define LCD_RSTB      REG16(LCD_BASE + 0x0010u)
+#define LCD_SIF_CON   REG16(LCD_BASE + 0x0018u)
+#define LCD_SIF_TIM   REG32(LCD_BASE + 0x001Cu)
+#define LCD_SIF_CS    REG32(LCD_BASE + 0x0028u)
+#define LCD_SIF_RDCTL REG32(LCD_BASE + 0x002Cu)
+#define LCD_SIF_CMD   REG8(LCD_BASE  + 0x0F80u)
+#define LCD_SIF_DATA  REG8(LCD_BASE  + 0x0F90u)
+#define LCD_SIF_DATA16 REG16(LCD_BASE + 0x0F90u)
+#define LCD_SIF_DATA32 REG32(LCD_BASE + 0x0F90u)
+
+/* Keypad Controller (MT6261) */
+#define KPD_STATUS    REG16(KPD_BASE + 0x0000u)
+#define KPD_MEM1      REG16(KPD_BASE + 0x0004u)
+#define KPD_MEM2      REG16(KPD_BASE + 0x0008u)
+#define KPD_MEM3      REG16(KPD_BASE + 0x000Cu)
+#define KPD_MEM4      REG16(KPD_BASE + 0x0010u)
+#define KPD_MEM5      REG16(KPD_BASE + 0x0014u)
+#define KPD_DEBOUNCE  REG16(KPD_BASE + 0x0018u)
+#define KPD_ENABLE    REG16(KPD_BASE + 0x0024u)
+
+/* PMU / PMIC Keep-Alive, ISINK & KPLED (verified against fernly PMIC_CTRL + dump.bin) */
+#define PMIC_CTRL9         REG16(PMU_BASE + 0x0A24u)
+#define PMIC_CTRL10        REG16(PMU_BASE + 0x0A28u)
+#define PMU_ISINK0_CON0    REG16(PMU_BASE + 0x0C00u)
+#define PMU_ISINK0_CON1    REG16(PMU_BASE + 0x0C04u)
+#define PMU_ISINK_BANK(n)  REG32(PMU_BASE + 0x0C10u + (((uint32_t)(n) & 3u) << 4))
+#define PMU_ISINK1_CON0    REG16(PMU_BASE + 0x0C10u)
+#define PMU_ISINK1_CON1    REG16(PMU_BASE + 0x0C14u)
+#define PMU_ISINK_EN       REG16(PMU_BASE + 0x0C20u)
+#define PMU_KPLED_CON0     REG32(PMU_BASE + 0x0C80u)
+
+/* RTC (MT6261) */
+#define RTC_BBPU        REG16(RTC_BASE + 0x0000u)
+
+/* USB 2.0 OTG / CDC Controller (MT6261, matching fernvale-usb.h) */
+#define USB_CTRL_FADDR          REG8(USB_BASE + 0x00u)
+#define USB_CTRL_POWER          REG8(USB_BASE + 0x01u)
+#define USB_CTRL_INTRIN         REG8(USB_BASE + 0x02u)
+#define USB_CTRL_INTROUT        REG8(USB_BASE + 0x04u)
+#define USB_CTRL_INTRUSB        REG8(USB_BASE + 0x06u)
+#define USB_CTRL_INTRINE        REG8(USB_BASE + 0x07u)
+#define USB_CTRL_INTROUTE       REG8(USB_BASE + 0x09u)
+#define USB_CTRL_INTRUSBE       REG8(USB_BASE + 0x0Bu)
+#define USB_CTRL_INDEX          REG8(USB_BASE + 0x0Eu)
+#define USB_CTRL_EP_INMAXP      REG8(USB_BASE + 0x10u)
+#define USB_CTRL_EP_INCSR1      REG8(USB_BASE + 0x11u)
+#define USB_CTRL_EP_INCSR2      REG8(USB_BASE + 0x12u)
+#define USB_CTRL_EP_OUTMAXP     REG8(USB_BASE + 0x13u)
+#define USB_CTRL_EP_OUTCSR1     REG8(USB_BASE + 0x14u)
+#define USB_CTRL_EP_OUTCSR2     REG8(USB_BASE + 0x15u)
+#define USB_CTRL_EP_COUNT1      REG8(USB_BASE + 0x16u)
+#define USB_CTRL_EP_COUNT2      REG8(USB_BASE + 0x17u)
+#define USB_CTRL_EP0_FIFO_DB0   (USB_BASE + 0x20u)
+#define USB_CTRL_EP1_FIFO_DB0   (USB_BASE + 0x24u)
+#define USB_CTRL_CON            REG32(USB_BASE + 0x240u)
+
+#define USB_EP_INCSR1_INPKTRDY     (1u << 0)
+#define USB_EP_INCSR1_FLUSHFIFO    (1u << 3)
+#define USB_EP_INCSR2_MODE         (1u << 5)
+#define USB_EP_OUTCSR1_RXPKTRDY    (1u << 0)
+#define USB_INTRINE_EP0            (1u << 0)
+#define USB_INTRINE_EP1_IN         (1u << 1)
+#define USB_INTROUTE_EP1_OUT       (1u << 1)
+#define USB_CTRL_CON_NULLPKT_FIX   (1u << 5)
+
+/* UART1 */
+#define UART1_RBR     REG32(UART1_BASE + 0x0000u)
+#define UART1_THR     REG32(UART1_BASE + 0x0000u)
+#define UART1_LSR     REG32(UART1_BASE + 0x0014u)
+
+static inline void delay_loops(volatile uint32_t count) {
+    while (count--) {
+        __asm__ volatile("nop");
+    }
+}
+
+static inline void delay_ms(uint32_t ms) {
+    /* Rough calibration at ~260 MHz; safe for reset & init delays */
+    while (ms--) {
+        delay_loops(15000u);
+    }
+}
+
+#endif /* MT6261_H */

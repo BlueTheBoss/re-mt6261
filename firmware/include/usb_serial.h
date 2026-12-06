@@ -1,0 +1,14 @@
+#ifndef USB_SERIAL_H
+#define USB_SERIAL_H
+
+#include <stdint.h>
+
+void usb_serial_init(void);
+void usb_flush(void);
+void usb_putc(char c);
+void usb_puts(const char *s);
+int  usb_available(void);
+int  usb_getc(void);
+void usb_printf(const char *fmt, ...);
+
+#endif /* USB_SERIAL_H */

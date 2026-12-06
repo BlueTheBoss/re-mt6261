@@ -1,0 +1,189 @@
+#include "mt6261.h"
+#include "lcd.h"
+#include "usb_serial.h"
+
+static uint8_t bl_level = 4u;
+static uint8_t kpled_on = 0u;
+
+static void backlight_set(uint8_t level) {
+    bl_level = level;
+    uint32_t val = level ? ((((uint32_t)level & 0x7u) << 4) | 0x03u) : 0u;
+    for (uint32_t i = 0; i < 4u; i++) {
+        PMU_ISINK_BANK(i) = val;
+    }
+}
+
+static void draw_hex16(uint16_t x, uint16_t y, uint16_t val, uint16_t fg, uint16_t bg) {
+    char buf[5];
+    const char *hex = "0123456789ABCDEF";
+    buf[0] = hex[(val >> 12) & 0xFu];
+    buf[1] = hex[(val >> 8)  & 0xFu];
+    buf[2] = hex[(val >> 4)  & 0xFu];
+    buf[3] = hex[val & 0xFu];
+    buf[4] = '\0';
+    lcd_draw_string(x, y, buf, fg, bg, 1);
+}
+
+static void print_diag(lcd_panel_t panel, uint8_t pin47, uint16_t rdid) {
+    usb_printf("\n=== LAVA A3 BAREOS (MT6261) ===\n");
+    usb_printf("SP~SRAM CLK0=0x%08X CLK1=0x%08X CLK2=0x%08X\n",
+               CLKGATE_CTL0, CLKGATE_CTL1, CLKGATE_CTL2);
+    usb_printf("GPIO_MODE4=0x%08X MODE5=0x%08X MODE6=0x%08X\n",
+               GPIO_MODE(32u), GPIO_MODE(40u), GPIO_MODE(48u));
+    usb_printf("GPIO_DIR1=0x%08X GPIO_DIN1=0x%08X GPIO47=%u\n",
+               GPIO_DIR(32u), GPIO_DIN(32u), (uint32_t)pin47);
+    usb_printf("LCD_RDID=0x%04X PANEL=%s BL=%u\n",
+               (uint32_t)rdid,
+               panel == LCD_PANEL_GC9106 ? "GC9106" : "ST7735S",
+               (uint32_t)bl_level);
+    usb_printf("KPD: %04X %04X %04X %04X %04X\n",
+               (uint32_t)KPD_MEM1, (uint32_t)KPD_MEM2,
+               (uint32_t)KPD_MEM3, (uint32_t)KPD_MEM4, (uint32_t)KPD_MEM5);
+    usb_printf("Cmds: [i]nfo [b]acklight [l]ed [k]pd [d]ump_gpio [r/g/w]fill [pADDR]peek\n");
+}
+
+static void dump_gpios(void) {
+    for (uint32_t g = 0; g < 7u; g++) {
+        usb_printf("MODE%u=0x%08X ", g, GPIO_MODE(g * 8u));
+    }
+    usb_printf("\nDIR0=0x%08X DIR1=0x%08X DIN0=0x%08X DIN1=0x%08X\n",
+               GPIO_DIR(0u), GPIO_DIR(32u), GPIO_DIN(0u), GPIO_DIN(32u));
+}
+
+static uint32_t parse_hex32(const char *s) {
+    uint32_t v = 0;
+    while (*s) {
+        char c = *s++;
+        v <<= 4;
+        if (c >= '0' && c <= '9') v |= (uint32_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') v |= (uint32_t)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') v |= (uint32_t)(c - 'A' + 10);
+        else return v >> 4;
+    }
+    return v;
+}
+
+static void handle_serial_cmd(const char *cmd, lcd_panel_t panel, uint8_t pin47) {
+    char c = cmd[0];
+    if (c == '\0' || c == 'i' || c == 'h' || c == '?') {
+        print_diag(panel, pin47, 0u);
+    } else if (c == 'I') {
+        uint16_t id = lcd_read_id();
+        usb_printf("LCD_RDID=0x%04X\n", (uint32_t)id);
+    } else if (c == 'b') {
+        backlight_set(bl_level ? 0u : 5u);
+        usb_printf("Backlight -> %u (ISINK0=0x%04X)\n",
+                   (uint32_t)bl_level, PMU_ISINK_BANK(0u));
+    } else if (c == 'l') {
+        kpled_on ^= 1u;
+        PMU_KPLED_CON0 = kpled_on ? 3u : 0u;
+        usb_printf("KPLED -> %u\n", (uint32_t)kpled_on);
+    } else if (c == 'k') {
+        usb_printf("KPD STA=%04X MEM=%04X %04X %04X %04X %04X\n",
+                   (uint32_t)KPD_STATUS, (uint32_t)KPD_MEM1, (uint32_t)KPD_MEM2,
+                   (uint32_t)KPD_MEM3, (uint32_t)KPD_MEM4, (uint32_t)KPD_MEM5);
+    } else if (c == 'd') {
+        dump_gpios();
+    } else if (c == 'r') {
+        lcd_clear(0xF800u);
+        usb_printf("LCD fill RED\n");
+    } else if (c == 'g') {
+        lcd_clear(0x07E0u);
+        usb_printf("LCD fill GREEN\n");
+    } else if (c == 'w') {
+        lcd_clear(0xFFFFu);
+        usb_printf("LCD fill WHITE\n");
+    } else if (c == 'p' && cmd[1] != '\0') {
+        const char *hex = (cmd[1] == '0' && (cmd[2] == 'x' || cmd[2] == 'X')) ? &cmd[3] : &cmd[1];
+        uint32_t addr = parse_hex32(hex) & ~3u;
+        usb_printf("[0x%08X] = 0x%08X\n", addr, REG32(addr));
+    } else {
+        usb_printf("Unknown '%s' (try i/I/b/l/k/d/r/g/w/pA0020C40)\n", cmd);
+    }
+}
+
+int main(void) {
+    /* Keep power & USB alive without battery / after BROM handoff (fernly/main.c) */
+    PMIC_CTRL10 = 0x8000u; /* USBDL mode */
+    PMIC_CTRL9  = 0x0002u; /* Disable battery watchdog */
+
+    /* Un-gate only required clocks (LCD, SLCD, DMA, USB, PWM, GPT) */
+    CLKGATE_CTL0_CLR = CLKGATE_CTL0_LCD | CLKGATE_CTL0_SLCD;
+    CLKGATE_CTL1_CLR = CLKGATE_CTL1_DMA | CLKGATE_CTL1_USB;
+    CLKGATE_CTL2_CLR = CLKGATE_CTL2_PWM | CLKGATE_CTL2_GPT;
+
+    /* Visual hardware heartbeat BEFORE LCD init (proves entry into main) */
+    kpled_on = 1u;
+    PMU_KPLED_CON0 = 3u;
+    backlight_set(4u);
+
+    usb_serial_init();
+
+    uint8_t pin47 = lcd_read_gpio47();
+    lcd_panel_t panel = lcd_init();
+
+    lcd_clear(0x0000u);
+    lcd_fill_rect(0, 0, LCD_WIDTH, 22, 0x001Fu);
+    lcd_draw_string(6, 7, "LAVA A3 BAREOS", 0xFFFFu, 0x001Fu, 1);
+
+    lcd_draw_string(6, 30, "CPU: MT6261 ARM7", 0x07E0u, 0x0000u, 1);
+    lcd_draw_string(6, 42, panel == LCD_PANEL_GC9106 ? "LCD: GC9106" : "LCD: ST7735S", 0xFFE0u, 0x0000u, 1);
+
+    lcd_fill_rect(6,  58, 28, 18, 0xF800u);
+    lcd_fill_rect(36, 58, 28, 18, 0x07E0u);
+    lcd_fill_rect(66, 58, 28, 18, 0x001Fu);
+    lcd_fill_rect(96, 58, 26, 18, 0xFFFFu);
+
+    lcd_draw_string(6, 86, "KEYPAD MATRIX:", 0x07FFu, 0x0000u, 1);
+
+    uint16_t last_kpd[5];
+    for (int i = 0; i < 5; i++) {
+        last_kpd[i] = 0xFFFFu;
+    }
+    char line[32];
+    int lpos = 0;
+
+    for (;;) {
+        uint16_t k[5];
+        k[0] = KPD_MEM1;
+        k[1] = KPD_MEM2;
+        k[2] = KPD_MEM3;
+        k[3] = KPD_MEM4;
+        k[4] = KPD_MEM5;
+        int changed = 0;
+        for (int i = 0; i < 5; i++) {
+            if (k[i] != last_kpd[i]) {
+                last_kpd[i] = k[i];
+                changed = 1;
+            }
+        }
+        if (changed) {
+            draw_hex16(6,  100, k[0], 0xFFFFu, 0x0000u);
+            draw_hex16(38, 100, k[1], 0xFFFFu, 0x0000u);
+            draw_hex16(70, 100, k[2], 0xFFFFu, 0x0000u);
+            draw_hex16(6,  112, k[3], 0xFFFFu, 0x0000u);
+            draw_hex16(38, 112, k[4], 0xFFFFu, 0x0000u);
+        }
+
+        while (usb_available()) {
+            char ch = (char)usb_getc();
+            if (ch == '\r' || ch == '\n') {
+                usb_puts("\n");
+                line[lpos] = '\0';
+                handle_serial_cmd(line, panel, pin47);
+                usb_puts("mt6261> ");
+                lpos = 0;
+            } else if ((ch == 0x7f || ch == '\b') && lpos > 0) {
+                lpos--;
+                usb_puts("\b \b");
+            } else if (lpos < (int)sizeof(line) - 1 && ch >= ' ' && ch < 0x7f) {
+                line[lpos++] = ch;
+                usb_putc(ch);
+            }
+        }
+
+        delay_ms(20);
+    }
+
+    return 0;
+}

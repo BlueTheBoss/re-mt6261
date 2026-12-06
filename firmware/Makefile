@@ -1,0 +1,33 @@
+CROSS   ?= arm-none-eabi-
+CC      := $(CROSS)gcc
+OBJCOPY := $(CROSS)objcopy
+
+CFLAGS  := -march=armv5te -marm -Os -Wall -Wextra -ffreestanding -nostdlib -Iinclude
+LDFLAGS := -nostdlib -lgcc
+
+SRCS    := src/start.S src/usb_serial.c src/lcd.c src/main.c
+
+.PHONY: all clean
+
+all: build/fw_ram.bin build/fw_flash_gfh.bin
+
+build:
+	mkdir -p build
+
+build/fw_ram.elf: $(SRCS) ram.ld | build
+	$(CC) $(CFLAGS) -T ram.ld $(SRCS) -o $@ $(LDFLAGS)
+
+build/fw_ram.bin: build/fw_ram.elf
+	$(OBJCOPY) -O binary $< $@
+
+build/fw_flash.elf: $(SRCS) flash.ld | build
+	$(CC) $(CFLAGS) -T flash.ld $(SRCS) -o $@ $(LDFLAGS)
+
+build/fw_flash.bin: build/fw_flash.elf
+	$(OBJCOPY) -O binary $< $@
+
+build/fw_flash_gfh.bin: build/fw_flash.bin ../dump.bin tools/mk_gfh.py
+	python3 tools/mk_gfh.py ../dump.bin $< $@
+
+clean:
+	rm -rf build

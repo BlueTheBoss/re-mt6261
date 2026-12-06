@@ -1,0 +1,13 @@
+# Build artifacts & caches
+firmware/build/
+__pycache__/
+*.pyc
+*.o
+*.elf
+*.elf.map
+mediatek_flash/obj/
+
+# Reference external codebases (cloned from upstream)
+# These are included as documentation/reference only
+refs/fernly/
+refs/GFP-105A-jailbreak/
