@@ -167,6 +167,7 @@ Verified on hardware via `[2]` RAM boot:
 | USB console | Working after RAM boot | Silent on cold SPI-NOR boot (`FADDR == 0`) |
 | LCD panel content | **Working (`ST7735S` / `GC9106`)** | Verified in `[2]` SRAM boot (`26 MHz` XTAL) and `[5]` cold SPI-NOR battery boot (`260 MHz` MPLL): displays `LAVA A3 BAREOS` loading bar -> dashboard UI and live keypad |
 | Cold SPI-NOR battery boot | **Working** | `BL1` -> `fw_flash_gfh.bin` (`0x00A000` -> `0x1000A5B0`): `RTC_BBPU`/`RTC_WRTGR` power hold, `USB_CTRL_FADDR` guard on `PMIC_CTRL10`, AHB cache disable, and `GPT4`-paced LCD SIF |
+| Core clock / overclock | **Working** | MPLL multiplier 8 (`o4`) probed at boot against the stock multiplier and kept only if it measures faster; live `o0..o4` switching, stock/XTAL fallback |
 
 ### Resolved issue: white panel
 
@@ -184,6 +185,14 @@ Diagnostics available on the USB shell: `i` (state incl. `ISINK C00/C10/C20`, `D
 `delay_ms()` (`firmware/src/main.c`) uses the `GPT4` free-running `26 MHz` hardware counter (`GPT_BASE = 0xA00C0000`, `GPT4_CON = +0x28`, `GPT4_DAT = +0x2C`, `26,041` ticks/ms verified in `brom.bin @ 0x7470`) bounded by a guard counter (`DELAY_LOOPS_PER_MS = 29000` per ms), giving accurate `SLPOUT`/reset timing independent of CPU PLL/cache state. Firmware C sources compile with `-mthumb -mthumb-interwork` (`firmware/Makefile`), leaving >1.6 KB SYSRAM stack headroom below `0x7000B000`.
 
 The reset path disables the watchdog with the BootROM's 32-bit read-modify-write (`(mode | 0x2200) & ~1`) and any exception vector branches to `fault`, which writes `0x1209` to `WDT_SWRST` (`0xA003001C`) to reboot rather than spinning forever.
+
+### Core MPLL / overclocking (`main.c`)
+
+- BL1's clock routine (`dump.bin @ 0x10001cf0`) programs `MPLL_CON0 = (mult << 10) | 1`; the stock high-bin boot uses multiplier 6 (~260 MHz) with `CLK_CONDA |= 0x9100`, `CLK_CONDH = 0xDA12`, `CLK_CONDC = 0xB621`. The low-bin path (multiplier 5) ends at the same `0xB621` bus divider.
+- `cpu_apply_mpll()` drops `CLK_CONDC` to `0x8008` (26 MHz XTAL) before relocking the PLL, then restores the divider. It must execute from SRAM: `gpt4_wait_ticks()`, `cpu_apply_mpll()` and `cpu_measure_mhz()` are `.ramfunc`, so no SPI-NOR/XIP fetch happens while the bus clock changes (the previous out-of-line `gpt4_wait_ticks` was reached through a veneer into flash).
+- Boot default is multiplier **8** (`o4`), validated on hardware. Because `8 << 10` uses bit 13 (outside the `[12:10]` field BL1 drives), `cpu_boot_clock()` proves the setting at every boot: it measures the candidate, then the stock multiplier, and keeps whichever is faster, so a board whose PLL ignores the extra bit falls back to the stock clock automatically. If even that does not come up (PLL disable bit set or < 100 MHz), it falls back to `o0` (26 MHz XTAL). Build with `-DCPU_BOOT_MPLL_MULT=0` or `=6` to skip the OC probe.
+- Live USB commands: `o0` = XTAL, `o1..o4` = multipliers 5..8. `o2` reproduces the stock BL1 clock; `o4` is the validated maximum. The status screen shows the measured MHz and an `OC`/`MP`/`MX` tag.
+- The firmware is linked with `-flto` so the 10 KB `fw_ram.bin` window (`0x70008800..0x7000B000`) still leaves ~640 B of stack after `.data`/`.bss`.
 
 ### Resolved issue: cold SPI-NOR battery boot (`BL1` `260 MHz` handoff)
 

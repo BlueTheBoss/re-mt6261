@@ -14,6 +14,7 @@ SECTIONS
     .text : {
         KEEP(*(.text.boot))
         *(.text .text.*)
+        *(.ramfunc .ramfunc.*)
         *(.rodata .rodata.*)
         . = ALIGN(4);
     } > SRAM

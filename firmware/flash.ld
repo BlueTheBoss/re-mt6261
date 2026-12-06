@@ -22,6 +22,7 @@ SECTIONS
     _data_load = LOADADDR(.data);
     .data : {
         _data_start = .;
+        *(.ramfunc .ramfunc.*)
         *(.data .data.*)
         . = ALIGN(4);
         _data_end = .;

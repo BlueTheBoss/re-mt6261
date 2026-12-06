@@ -1,17 +1,20 @@
 #include "lcd.h"
 #include "mt6261.h"
 
-static uint16_t dma_buf[64] __attribute__((aligned(4)));
+static uint16_t dma_buf[36] __attribute__((aligned(4)));
 static uint32_t dma_timeout_cnt = 0u;
 static uint8_t dma_dead = 0u;
+static lcd_panel_t active_panel = LCD_PANEL_ST7735S;
+static uint32_t sif_wait_ticks = 22u;
 
-/* Pace consecutive SIF transfers to >= 32 GPT4 ticks (~1.23 us at 26 MHz
- * timer) BEFORE touching LCD_SIF_CS, then apply stock serial wait barrier
- * (0x100255c4 / 0x10029302) so a 260 MHz CPU never glitches a byte in flight. */
+/* Pace consecutive SIF transfers BEFORE touching LCD_SIF_CS, then apply stock
+ * serial wait barrier (0x100255c4 / 0x10029302) so a 260-364+ MHz CPU never
+ * glitches a byte in flight. */
 static inline void lcd_sif_wait(void) {
     uint32_t t0 = GPT4_DAT;
+    uint32_t target = sif_wait_ticks;
     uint32_t guard = 256u;
-    while ((uint32_t)(GPT4_DAT - t0) < 32u && guard--) {
+    while ((uint32_t)(GPT4_DAT - t0) < target && guard--) {
     }
     uint32_t cs = LCD_SIF_CS & ~0x07u;
     LCD_SIF_CS = cs;
@@ -159,6 +162,7 @@ static lcd_panel_t lcd_detect_panel(void) {
 }
 
 static void lcd_init_interface(lcd_panel_t panel) {
+    active_panel = panel;
     /* Reset ROI/DMA engine before configuring SIF (matches 0x1001ca72) */
     LCD_START = 1u;
     LCD_START = 0u;
@@ -169,10 +173,9 @@ static void lcd_init_interface(lcd_panel_t panel) {
     LCD_ROI_CTRL = 0u;
 
     /* Use stock 132 MHz MPLL SIF clock (CLK_CONDH[6:4] = 0) and panel timing
-     * when MPLL is active (BL1 flash boot), or 26 MHz XTAL (5) under BROM. */
-    uint32_t mpll_active = (REG32(IOCFG_BASE + 0x08u) & 0x0200u) ? 1u : 0u;
-    REG32(IOCFG_BASE + 0x1Cu) = (REG32(IOCFG_BASE + 0x1Cu) & ~0x70u) |
-                                (mpll_active ? 0x00u : 0x50u);
+     * when MPLL is active (BL1 flash boot or OC), or 26 MHz XTAL (5) under BROM. */
+    uint32_t mpll_active = (CLK_CONDC & 0x0200u) ? 1u : 0u;
+    CLK_CONDH = (CLK_CONDH & ~0x70u) | (mpll_active ? 0x00u : 0x50u);
     LCD_SIF_CON &= ~(0x40u | 0x80u);
 
     uint32_t cs = LCD_SIF_CS;
@@ -190,12 +193,26 @@ static void lcd_init_interface(lcd_panel_t panel) {
     if (mpll_active) {
         /* Exact stock 132 MHz timings from dump.bin (0x10022d70 / 0x10022e58) */
         tim = (tim & ~0xFFFFu) | (panel == LCD_PANEL_GC9106 ? 0x9910u : 0xCC34u);
+        sif_wait_ticks = (panel == LCD_PANEL_GC9106) ? 10u : 24u;
     } else {
         /* 26 MHz XTAL timing (~770 ns/byte, faster PIO under BROM SRAM boot) */
         tim = (tim & ~0xFFFFu) | 0x2210u;
+        sif_wait_ticks = 22u;
     }
     LCD_SIF_TIM = tim;
     LCD_SIF_CS &= ~0x07u;
+}
+
+void lcd_refresh_bus(void) {
+    lcd_init_interface(active_panel);
+}
+
+void lcd_set_dma(uint8_t enable) {
+    dma_dead = enable ? 0u : 1u;
+}
+
+uint8_t lcd_dma_enabled(void) {
+    return dma_dead ? 0u : 1u;
 }
 
 #define LCD_SEQ_DELAY 0xFEu
@@ -371,10 +388,10 @@ static int lcd_dma_blit(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint32
 
 int lcd_probe_dma(uint32_t src_addr) {
     dma_dead = 0u;
-    for (uint16_t i = 0; i < 64u; i++) {
+    for (uint16_t i = 0; i < 16u; i++) {
         dma_buf[i] = 0x07E0u;
     }
-    return lcd_dma_blit(0u, 0u, 8u, 8u, src_addr ? src_addr : (uint32_t)dma_buf);
+    return lcd_dma_blit(0u, 0u, 4u, 4u, src_addr ? src_addr : (uint32_t)dma_buf);
 }
 
 uint32_t lcd_dma_timeouts(void) {

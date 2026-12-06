@@ -70,7 +70,7 @@ Sanity check without hardware:
 python3 lava_flasher.py --check
 ```
 
-This now verifies that `fw_ram.bin` was linked below the `0x7000B000` SYSRAM ceiling (`_stack_top` read from `fw_ram.elf`), that the build is newer than its sources/linker script, that `fw_flash_gfh.bin` has a valid GFH header and branch entry, and that `dump.bin` really is a Lava A3 4 MB dump.
+This now verifies that `fw_ram.bin` was linked below the `0x7000B000` SYSRAM ceiling (`_stack_top` read from `fw_ram.elf`), that at least 512 bytes remain between `_bss_end` and the stack top, that the build is newer than its sources/linker script, that `fw_flash_gfh.bin` has a valid GFH header and branch entry, and that `dump.bin` really is a Lava A3 4 MB dump.
 
 While a task is running, `x` cancels it (SIGTERM, then SIGKILL, of the whole `start_new_session` child group). Pressing `q` during a flash also cancels and joins the worker before exiting, so `mtk_dump` cannot keep erasing or writing in the background.
 
@@ -86,7 +86,11 @@ python3 serial_mon.py
 Terminal 2: launch `python3 lava_flasher.py` and press `[2]`.
 
 Interactive commands over USB (`Ctrl-]` to exit monitor):
-- `i` — print clocks, GPIO `MODE4..6`/`DIR1`/`DIN1`, detected panel, `DMA_TO`, LCD controller/IOCFG/DRV1 regs, ISINK `C00/C10/C20`, keypad state
+- `i` — print clocks, GPIO `MODE4..6`/`DIR1`/`DIN1`, detected panel, `DMA_TO`, LCD controller/IOCFG/DRV1 regs, ISINK `C00/C10/C20`, keypad state, measured CPU MHz and MPLL multiplier
+- `o0..o4` — live MPLL/CPU clock: `o0` = 26 MHz XTAL, `o1` = ×5, `o2` = ×6 (stock BL1), `o3` = ×7, `o4` = ×8 (validated max, boot default)
+- `t` — benchmark (re-measure MHz, time a PIO clear and a full UI repaint)
+- `C` — toggle the SPI-NOR AHB cache
+- `D0` / `D1` — disable / enable the LCD DMA blitter
 - `I` — read LCD panel registers (`0x04` 4 bytes, `0x0A` 2 bytes, `0x09` 4 bytes)
 - `b` — toggle LCD backlight (all three stock ISINK channels)
 - `B` — light `C00`, `C10`, `C20` one at a time (identifies the LCD channel)

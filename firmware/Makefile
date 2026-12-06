@@ -7,8 +7,10 @@ OBJCOPY := $(CROSS)objcopy
 # Suppress the cosmetic linker warning when the installed binutils supports it.
 LD_RWX_FLAG := $(shell $(LD) --help 2>/dev/null | grep -q -- '--no-warn-rwx-segments' && echo -Wl,--no-warn-rwx-segments)
 
-CFLAGS  := -march=armv5te -mthumb -mthumb-interwork -Os -Wall -Wextra -ffreestanding -nostdlib -Iinclude
-LDFLAGS := -nostdlib -lgcc $(LD_RWX_FLAG)
+# -flto keeps the 10 KB SRAM image (code + .data + .bss + stack) well clear of
+# the verified 0x7000B000 ceiling while still allowing .ramfunc attributes.
+CFLAGS  := -march=armv5te -mthumb -mthumb-interwork -Os -flto -Wall -Wextra -ffreestanding -nostdlib -Iinclude
+LDFLAGS := -nostdlib -lgcc -flto $(LD_RWX_FLAG)
 
 SRCS    := src/start.S src/usb_serial.c src/lcd.c src/main.c
 

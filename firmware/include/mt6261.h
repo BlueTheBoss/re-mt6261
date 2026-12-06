@@ -20,6 +20,7 @@
 #define LCD_BASE      0xA0450000u
 #define SFI_REMAP     0xA0510000u
 #define CACHE_BASE    0xA0530000u
+#define MPU_BASE      0xA0540000u
 #define PLL_BASE      0xA0170000u
 #define PMU_BASE      0xA0700000u
 #define RTC_BASE      0xA0710000u
@@ -160,9 +161,25 @@
 #define UART1_THR     REG32(UART1_BASE + 0x0000u)
 #define UART1_LSR     REG32(UART1_BASE + 0x0014u)
 
-/* AHB Cache & MPU controller (BL1 enables it; disable for coherent LCD DMA) */
+/* AHB Cache & MPU controller (BL1 enables it; keep Flash cached & SRAM uncached) */
 #define CACHE_CON     REG16(CACHE_BASE + 0x0000u)
 #define CACHE_OP      REG32(CACHE_BASE + 0x0004u)
+#define CACHE_EN      REG32(CACHE_BASE + 0x002Cu)
+#define MPU_RSTART(n) REG32(MPU_BASE + 0x0000u + (((uint32_t)(n) & 15u) << 2))
+#define MPU_REND(n)   REG32(MPU_BASE + 0x0040u + (((uint32_t)(n) & 15u) << 2))
+
+/* Clock mux / dividers & PLL control (verified in brom.bin & dump.bin 0x10001cf0) */
+#define CLK_CONDA     REG32(IOCFG_BASE + 0x0000u)
+#define CLK_CONDC     REG32(IOCFG_BASE + 0x0008u)
+#define CLK_CONDH     REG32(IOCFG_BASE + 0x001Cu)
+#define PLL_CON_48    REG16(PLL_BASE + 0x0048u)
+#define PLL_CON_4C    REG16(PLL_BASE + 0x004Cu)
+#define PLL_CON_50    REG16(PLL_BASE + 0x0050u)
+#define MPLL_CON0     REG16(PLL_BASE + 0x0100u)
+#define MPLL_CON1     REG16(PLL_BASE + 0x0104u)
+#define UPLL_CON0     REG16(PLL_BASE + 0x0140u)
+#define PLL_CON_640   REG16(PLL_BASE + 0x0640u)
+#define PLL_CON_700   REG16(PLL_BASE + 0x0700u)
 
 /*
  * Busy-wait calibration.

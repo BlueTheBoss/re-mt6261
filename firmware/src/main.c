@@ -2,6 +2,26 @@
 #include "lcd.h"
 #include "usb_serial.h"
 
+/*
+ * MPLL / overclock configuration.
+ *
+ * BL1 runs the stock high-bin setup at multiplier 6 (~260 MHz).  The live
+ * 'o4' command programs multiplier 8 and has been validated on hardware, so
+ * it is now the default boot clock.  Build with -DCPU_BOOT_MPLL_MULT=0 for a
+ * 26 MHz XTAL boot, or =6 for the stock BL1 clock, if a board is unstable.
+ *
+ * The MPLL lessons learned from BL1 (dump.bin @ 0x10001cf0) are:
+ *   MPLL_CON0 = (multiplier << 10) | enable(bit0)
+ *   CLK_CONDA = bus clock keep-alive bits
+ *   CLK_CONDH[6:4] = LCD SIF mux (0 = MPLL, 5 = 26 MHz XTAL)
+ *   CLK_CONDC[9]   = MPLL bus clock active
+ */
+#ifndef CPU_BOOT_MPLL_MULT
+#define CPU_BOOT_MPLL_MULT 8u
+#endif
+#define CPU_MPLL_STOCK_MULT 6u
+#define CPU_MPLL_MAX_MULT   8u
+
 void delay_ms(uint32_t ms) {
     if ((GPT4_CON & 1u) == 0u) {
         GPT4_CON = 1u;
@@ -17,6 +37,136 @@ static uint8_t bl_level = 4u;
 static uint8_t kpled_on = 0u;
 static uint32_t boot_init_ms = 0u;
 static uint32_t boot_ui_ms = 0u;
+static uint32_t cpu_mhz = 26u;
+static uint8_t cpu_mpll_mult = 0u;
+
+/* Must run from SRAM: during a PLL re-lock the core cannot fetch SPI NOR
+ * instruction bytes.  Keeping one .ramfunc copy (instead of an out-of-line
+ * .text copy plus a veneer, or three inlined copies) is both safe and small. */
+__attribute__((noinline, long_call, section(".ramfunc")))
+static void gpt4_wait_ticks(uint32_t ticks) {
+    uint32_t t0 = GPT4_DAT;
+    uint32_t guard = ticks * 16u + 1024u;
+    while ((uint32_t)(GPT4_DAT - t0) < ticks && guard--) {
+    }
+}
+
+/* Cache ONLY SPI NOR Flash (0x10000000..0x10400000) in the 32 KB AHB cache
+ * so XIP code/.rodata runs zero-wait-state while SRAM stays DMA-coherent. */
+static void cache_enable_flash(void) {
+    CACHE_OP = 3u;
+    CACHE_CON = 0u;
+    MPU_RSTART(0u) = 0x10000100u;
+    MPU_REND(0u)   = 0x10400000u;
+    CACHE_EN = 1u;
+    CACHE_CON = 0x0303u;
+}
+
+/* Executed from SRAM (.ramfunc) so switching MPLL/CLK_CONDC never fetches
+ * from SPI NOR flash while the PLL is relocking. */
+__attribute__((noinline, long_call, section(".ramfunc")))
+static void cpu_apply_mpll(uint8_t mult) {
+    if (mult > CPU_MPLL_MAX_MULT) {
+        mult = CPU_MPLL_MAX_MULT; /* only the validated range is exposed */
+    }
+    cpu_mpll_mult = mult;
+
+    if (mult == 0u) {
+        CLK_CONDC = 0x9010u;
+        CLK_CONDH = (CLK_CONDH & ~0x70u) | 0x50u;
+        return;
+    }
+
+    CLK_CONDC = 0x8008u; /* drop to 26 MHz XTAL while relocking MPLL */
+    if ((MPLL_CON0 & 1u) == 0u) {
+        /* Cold MPLL bring-up matching BL1 @ 0x10001cf6 */
+        PLL_CON_48 = 0u;
+        PLL_CON_4C = 0u;
+        PLL_CON_700 = 0u;
+        gpt4_wait_ticks(GPT4_TICKS_MS);
+        UPLL_CON0 |= 1u;
+    } else {
+        MPLL_CON0 &= (uint16_t)~1u;
+        gpt4_wait_ticks(130u); /* 5 us settle */
+    }
+
+    MPLL_CON0 = (uint16_t)((uint32_t)mult << 10);
+    MPLL_CON1 = 0u;
+    PLL_CON_640 = 1u;
+    MPLL_CON0 |= 1u;
+    gpt4_wait_ticks(1560u); /* 60 us lock */
+    PLL_CON_50 &= (uint16_t)~4u;
+
+    if (mult <= 5u) {
+        /* Stock low-bin path (BL1 r4 == 2/5): same final CONDC as high-bin */
+        CLK_CONDA |= 0x0100u;
+        CLK_CONDH = 0xD001u;
+        CLK_CONDC = 0xB621u;
+    } else {
+        /* BL1 high-bin / OC bus dividers (0x10001d62) */
+        CLK_CONDA |= 0x9100u;
+        CLK_CONDH = 0xDA12u;
+        CLK_CONDC = 0xB621u;
+    }
+}
+
+/* Measure empirical core clock against the 26.041 MHz GPT4 timer from SRAM. */
+__attribute__((noinline, long_call, section(".ramfunc")))
+static uint32_t cpu_measure_mhz(void) {
+    uint32_t t0 = GPT4_DAT;
+    uint32_t n = 65000u;
+    __asm__ volatile(
+        ".syntax unified\n"
+        "1:\n"
+        "subs %0, %0, #1\n"
+        "bne 1b\n"
+        ".syntax divided\n"
+        : "+l"(n)
+        :
+        : "cc"
+    );
+    uint32_t ticks = (uint32_t)(GPT4_DAT - t0);
+    if (ticks == 0u) {
+        return 0u;
+    }
+    /* Thumb subs+bne = 4 cycles/iter -> 260,000 cycles * 26.041 MHz */
+    return 6770660u / ticks;
+}
+
+static uint32_t cpu_clock_try(uint8_t mult) {
+    cpu_apply_mpll(mult);
+    return cpu_measure_mhz();
+}
+
+/*
+ * Apply the validated boot clock.  This runs after GPT4 is ticking and before
+ * lcd_init(), so lcd_init_interface() can pick the right SIF timing from the
+ * final CLK_CONDC state.
+ *
+ * MPLL_CON0 is documented as a [12:10] multiplier, but the 'o4' encoding
+ * (8 << 10) uses a bit BL1 never drives, so the OC setting is proved on the
+ * spot: measure the candidate and the stock multiplier, and only keep the
+ * faster one.  A board whose PLL ignores the extra bit boots at the stock
+ * clock instead of an unknown frequency.  If even that does not come up,
+ * fall back to the 26 MHz XTAL.
+ */
+static void cpu_boot_clock(void) {
+    uint32_t mhz = cpu_clock_try((uint8_t)CPU_BOOT_MPLL_MULT);
+#if CPU_BOOT_MPLL_MULT > CPU_MPLL_STOCK_MULT
+    uint32_t stock_mhz = cpu_clock_try(CPU_MPLL_STOCK_MULT);
+    if (stock_mhz >= mhz) {
+        mhz = stock_mhz; /* OC encoding had no effect; stay at stock */
+    } else {
+        cpu_apply_mpll((uint8_t)CPU_BOOT_MPLL_MULT);
+    }
+#endif
+#if CPU_BOOT_MPLL_MULT != 0
+    if ((MPLL_CON0 & 1u) == 0u || mhz < 100u) {
+        mhz = cpu_clock_try(0u);
+    }
+#endif
+    cpu_mhz = mhz ? mhz : 26u;
+}
 
 static void backlight_set(uint8_t level) {
     bl_level = level;
@@ -49,14 +199,26 @@ static void backlight_set(uint8_t level) {
 #define COL_TEAL   0x5C54u     /* #5888A0 deep slate teal */
 #define COL_PLUM   0x8B75u     /* #886EA8 dark dusty plum */
 
-static void draw_hex16(uint16_t x, uint16_t y, uint16_t val, uint16_t fg, uint16_t bg) {
-    char buf[5];
-    const char *hex = "0123456789ABCDEF";
-    buf[0] = hex[(val >> 12) & 0xFu];
-    buf[1] = hex[(val >> 8)  & 0xFu];
-    buf[2] = hex[(val >> 4)  & 0xFu];
-    buf[3] = hex[val & 0xFu];
-    buf[4] = '\0';
+static void draw_dec(uint16_t x, uint16_t y, uint32_t val, const char *suffix, uint16_t fg, uint16_t bg) {
+    char buf[16];
+    char tmp[10];
+    int n = 0;
+    if (val == 0u) {
+        tmp[n++] = '0';
+    } else {
+        while (val > 0u && n < 10) {
+            tmp[n++] = (char)('0' + (val % 10u));
+            val /= 10u;
+        }
+    }
+    int pos = 0;
+    while (n > 0) {
+        buf[pos++] = tmp[--n];
+    }
+    while (*suffix && pos < 15) {
+        buf[pos++] = *suffix++;
+    }
+    buf[pos] = '\0';
     lcd_draw_string(x, y, buf, fg, bg, 1);
 }
 
@@ -72,6 +234,17 @@ static void boot_loader_init(void) {
 static void boot_loader_step(uint8_t step) {
     static const uint16_t cols[4] = { COL_ROSE, COL_AMBER, COL_SAGE, COL_TEAL };
     lcd_fill_rect((uint16_t)(26u + (uint16_t)step * 19u), 70u, 19u, 2u, cols[step & 3u]);
+}
+
+static void draw_hex16(uint16_t x, uint16_t y, uint16_t val, uint16_t fg, uint16_t bg) {
+    char buf[5];
+    const char *hex = "0123456789ABCDEF";
+    buf[0] = hex[(val >> 12) & 0xFu];
+    buf[1] = hex[(val >> 8)  & 0xFu];
+    buf[2] = hex[(val >> 4)  & 0xFu];
+    buf[3] = hex[val & 0xFu];
+    buf[4] = '\0';
+    lcd_draw_string(x, y, buf, fg, bg, 1);
 }
 
 static void draw_kpd_word(uint8_t idx, uint16_t val) {
@@ -130,8 +303,12 @@ static void draw_status_screen(lcd_panel_t panel) {
     }
     lcd_draw_string(41, 49, panel == LCD_PANEL_GC9106 ? "GC9106" : "ST7735S",
                     COL_TEAL, COL_CARD, 1);
-    lcd_draw_string(41, 63, (REG32(IOCFG_BASE + 0x08u) & 0x0200u) ? "260M MPLL" : "26M XTAL",
-                    COL_AMBER, COL_CARD, 1);
+    const char *clk_tag = (cpu_mpll_mult == 0u) ? "MX" :
+                          (cpu_mpll_mult > CPU_MPLL_STOCK_MULT) ? "OC" : "MP";
+    uint16_t clk_col = (cpu_mpll_mult == 0u) ? COL_MUTE :
+                       (cpu_mpll_mult > CPU_MPLL_STOCK_MULT) ? COL_SAGE : COL_TEAL;
+    draw_dec(41, 63, cpu_mhz, "M", COL_AMBER, COL_CARD);
+    lcd_draw_string(71, 63, clk_tag, clk_col, COL_CARD, 1);
     for (uint8_t i = 0; i < 5u; i++) {
         draw_kpd_word(i, 0xFFFFu);
     }
@@ -153,17 +330,18 @@ static void print_diag(lcd_panel_t panel, uint8_t pin47, uint16_t rdid) {
     usb_printf("LCD STA=0x%04X CON=0x%04X TIM=0x%08X CS=0x%08X RD=0x%08X ROI=0x%08X\n",
                (uint32_t)LCD_STA, (uint32_t)LCD_SIF_CON, LCD_SIF_TIM,
                LCD_SIF_CS, LCD_SIF_RDCTL, LCD_ROI_CTRL);
-    usb_printf("IOCFG1C=0x%08X CONDC=0x%08X MPLL=0x%04X BBPU=0x%04X\n",
-               REG32(IOCFG_BASE + 0x1Cu), REG32(IOCFG_BASE + 0x08u),
-               (uint32_t)REG16(PLL_BASE + 0x0100u), (uint32_t)RTC_BBPU);
-    usb_printf("BOOT_MS init=%u ui=%u\n", boot_init_ms, boot_ui_ms);
-    usb_printf("ISINK C00=0x%04X C10=0x%04X C20=0x%04X\n",
+    usb_printf("IOCFG1C=%08X CONDC=%08X MPLL=%04X BBPU=%04X\n",
+               CLK_CONDH, CLK_CONDC, (uint32_t)MPLL_CON0, (uint32_t)RTC_BBPU);
+    usb_printf("CPU=%uM MULT=%u CACHE=%04X EN=%08X DMA=%u INIT=%ums UI=%ums\n",
+               cpu_mhz, (uint32_t)cpu_mpll_mult, (uint32_t)CACHE_CON, CACHE_EN,
+               (uint32_t)lcd_dma_enabled(), boot_init_ms, boot_ui_ms);
+    usb_printf("ISINK C00=%04X C10=%04X C20=%04X\n",
                (uint32_t)PMU_ISINK_CON0(0u), (uint32_t)PMU_ISINK_CON0(1u),
                (uint32_t)PMU_ISINK_CON0(2u));
     usb_printf("KPD: %04X %04X %04X %04X %04X\n",
                (uint32_t)KPD_MEM1, (uint32_t)KPD_MEM2,
                (uint32_t)KPD_MEM3, (uint32_t)KPD_MEM4, (uint32_t)KPD_MEM5);
-    usb_printf("Cmds: [i]nfo [I]d [b]l [B]sweep [l]ed [k]pd [d]gpio [s]t7735 [c]9106 [r/g/w]fill [P]io [D]ma [M]ode [pADDR]\n");
+    usb_printf("Cmds: i I o0..4 t C D0/1 b B l k d s c r g w P pADDR\n");
 }
 
 static void dump_gpios(void) {
@@ -203,6 +381,41 @@ static void handle_serial_cmd(const char *cmd, lcd_panel_t panel, uint8_t pin47)
                    id4[0], id4[1], id4[2], id4[3],
                    pm[0], pm[1],
                    st[0], st[1], st[2], st[3]);
+    } else if (c == 'o' && cmd[1] >= '0' && cmd[1] <= '4' && cmd[2] == '\0') {
+        uint8_t idx = (uint8_t)(cmd[1] - '0');
+        uint8_t m = idx ? (uint8_t)(idx + 4u) : 0u;
+        cpu_apply_mpll(m);
+        lcd_refresh_bus();
+        cpu_mhz = cpu_measure_mhz();
+        draw_status_screen(panel);
+        usb_printf("OC o%u MULT=%u CPU=%uM MPLL=%04X CONDC=%08X\n",
+                   (uint32_t)idx, (uint32_t)cpu_mpll_mult, cpu_mhz,
+                   (uint32_t)MPLL_CON0, CLK_CONDC);
+    } else if (c == 'C' && cmd[1] == '\0') {
+        if (CACHE_CON & 1u) {
+            CACHE_OP = 3u;
+            CACHE_CON = 0u;
+        } else {
+            cache_enable_flash();
+        }
+        draw_status_screen(panel);
+        usb_printf("CACHE=%04X\n", (uint32_t)CACHE_CON);
+    } else if (c == 't' && cmd[1] == '\0') {
+        cpu_mhz = cpu_measure_mhz();
+        uint32_t b0 = gpt4_now();
+        lcd_clear_pio(COL_BG);
+        uint32_t b1 = gpt4_now();
+        draw_status_screen(panel);
+        uint32_t b2 = gpt4_now();
+        usb_printf("BENCH %uM clr=%ums ui=%ums DMA=%u C=%04X\n",
+                   cpu_mhz,
+                   (uint32_t)(b1 - b0) / GPT4_TICKS_MS,
+                   (uint32_t)(b2 - b1) / GPT4_TICKS_MS,
+                   (uint32_t)lcd_dma_enabled(),
+                   (uint32_t)CACHE_CON);
+    } else if (c == 'D' && (cmd[1] == '0' || cmd[1] == '1') && cmd[2] == '\0') {
+        lcd_set_dma(cmd[1] == '1');
+        usb_printf("DMA=%u\n", (uint32_t)lcd_dma_enabled());
     } else if (c == 'D') {
         int rc_sram = lcd_probe_dma(0u);
         uint16_t sta1 = LCD_STA;
@@ -272,7 +485,7 @@ static void handle_serial_cmd(const char *cmd, lcd_panel_t panel, uint8_t pin47)
         uint32_t addr = parse_hex32(hex) & ~3u;
         usb_printf("[0x%08X] = 0x%08X\n", addr, REG32(addr));
     } else {
-        usb_printf("Unknown '%s' (try i/I/b/l/k/d/r/g/w/pA0020C40)\n", cmd);
+        usb_printf("Unknown '%s' (? for help)\n", cmd);
     }
 }
 
@@ -308,6 +521,10 @@ int main(void) {
     CLKGATE_CTL1_CLR = CLKGATE_CTL1_DMA | CLKGATE_CTL1_USB;
     CLKGATE_CTL2_CLR = CLKGATE_CTL2_PWM | CLKGATE_CTL2_GPT;
     GPT4_CON = 1u;
+    /* Bring the core up on the validated MPLL setting before touching the
+     * LCD bus; lcd_init_interface() then picks the 132 MHz SIF timing. */
+    cpu_boot_clock();
+    cache_enable_flash();
     uint32_t t0 = gpt4_now();
 
     /* Illuminate KPLED early as hardware heartbeat (backlight stays off). */
@@ -331,14 +548,14 @@ int main(void) {
 
     (void)lcd_read_id();
     boot_loader_step(1u);
-    delay_ms(65);
+    delay_ms(35);
 
     uint8_t pin47 = lcd_read_gpio47();
     boot_loader_step(2u);
-    delay_ms(65);
+    delay_ms(35);
 
     boot_loader_step(3u);
-    delay_ms(75);
+    delay_ms(45);
 
     lcd_fill_rect(20, 50, 88, 42, COL_BG);
     draw_status_screen(panel);

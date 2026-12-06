@@ -36,6 +36,7 @@ FLASH_SLOT_MAX_LEN = FLASH_SLOT_END - FLASH_SLOT_START  # 0x2AB000 (~2.67 MB)
 RAM_BASE = 0x70008800
 SYSRAM_TOP = 0x7000B000  # verified BROM SYSRAM ceiling (brom.bin 0x0034/0x81ec)
 RAM_SIZE = SYSRAM_TOP - RAM_BASE
+MIN_STACK_BYTES = 512  # measured worst-case call chain is ~380 B; keep margin
 RAM_LOAD_ADDR = "0x70008800"
 DA_LOAD_ADDR = "0x70008000"
 
@@ -171,6 +172,10 @@ def validate_fw_ram() -> tuple[bool, str]:
         return False, f"Inconsistent fw_ram.bin size (0x{size:x}) vs _stack_top 0x{stack_top:08x}."
     if bss_end is not None and bss_end > stack_top:
         return False, f"_bss_end=0x{bss_end:08x} overlaps the stack top 0x{stack_top:08x}."
+    if bss_end is not None and stack_top - bss_end < MIN_STACK_BYTES:
+        return False, (f"Only {stack_top - bss_end} B of stack between "
+                       f"_bss_end=0x{bss_end:08x} and 0x{stack_top:08x} "
+                       f"(need >= {MIN_STACK_BYTES}).")
 
     newest_src = 0.0
     for path in FW_DIR.rglob("*"):
