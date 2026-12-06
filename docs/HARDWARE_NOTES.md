@@ -40,14 +40,14 @@ Mode words:
 - `MODE2 = 0x11111111`
 - `MODE3 = 0x11111111`
 - `MODE4 = 0x11111111`
-- `MODE5 = 0x11011111` (`IO45` = Mode 0 GPIO OUT LOW = `PWRHOLD`; `IO40..44`, `IO46..47` = Mode 1)
+- `MODE5 = 0x11011111` (`IO45` starts as Mode 0 GPIO OUT LOW in the static table `0x10083c14`, then `LCD_Reset` at `0x10034d70` switches `IO45` to Mode 1 via `GPIO_ModeSetup(45, 1)` before pulsing `LCD_RSTB`; `IO40..44`, `IO46..47` = Mode 1)
 - `MODE6 = 0x00221111` (`IO48..51` = Mode 1; `IO52..53` = Mode 2)
 
 `0x10010340` / `0x10010368` also zero the four `RESEN` words at `0xA0020B00`, `0xB10`, `0xB20`, `0xB30`.
 
 This table is what routes the keypad matrix pins to the KPD block and gives **GPIO 47** (panel strap) its pull-down: `PUPDEN1` bit 15 = 1, `PULLSEL1` bit 15 = 0. Without it the pin floats and panel detection is random. The KPD controller itself needs no explicit init (confirmed by `refs/fernly/scriptic/keypad.S`).
 
-> **Critical Pin Warning (`GPIO 45`):** Both `EXT_BOOTLOADER` (`0x100045a4`, `0x100047d0`) and main ROM (`0x1000e122`, `0x10026440`) configure `GPIO 45` as **Mode 0 output LOW** right next to `RTC_BBPU` power control — it is **NOT** LCD reset (`LCD_RSTB` register `0xA0450010` handles reset, as seen at `0x1002d014`).
+> **Critical Pin Note (`GPIO 45`):** Both `EXT_BOOTLOADER` (`0x100045a4`, `0x100047d0`) and main ROM (`0x1000e122`, `0x10026440`) leave `GPIO 45` as **Mode 0 output LOW** in early boot (`0x10083c14`), which holds the panel signal low; stock `LCD_Reset` (`0x10034d70`, called at `0x1002f884`) explicitly calls `GPIO_ModeSetup(45, 1)` (`0x10040538`) right before toggling `LCD_RSTB` (`0xA0450010`).
 
 ---
 
@@ -165,31 +165,21 @@ Verified on hardware via `[2]` RAM boot:
 | LCD backlight | Working | Enabled by driving all three stock ISINK channels (`0xC00/0xC10/0xC20`); `0xC00` was the missing LCD channel |
 | Keypad matrix | Present | KPD MEM registers read non-`0xFFFF`; key values still to be mapped |
 | USB console | Working after RAM boot | Silent on cold SPI-NOR boot (`FADDR == 0`) |
-| LCD panel content | **Open: white screen** | Backlight and panel power are on, but the controller shows no image; see below |
+| LCD panel content | **Working (`ST7735S` / `GC9106`)** | Verified in `[2]` SRAM boot: displays `LAVA A3 BAREOS` UI, colors, and keypad live (`CLK_CONDH[6:4] = 5` + `GPIO 45` mode 1) |
 
-### Open issue: white panel
+### Resolved issue: white panel
 
-The panel is lit but displays a uniform white field. Backlight is no longer the
-problem, so the remaining suspects are:
+The white panel in SRAM boot (`[2]`) had two root causes verified against `dump.bin` and `brom.bin`:
 
-1. **Panel detection** — the ID read (`0x10029714`) may return something other
-   than `0x89F0`, selecting the wrong controller init. Force-test with the shell
-   commands `s` (ST7735S) and `c` (GC9106), and read the ID with `I`.
-2. **Command/data path** — commands appear to reach the panel (it responds), but
-   CPU-PIO pixel writes may not land. Stock uses the `LCD_START = 0x8000` DMA
-   path after `0x2A/0x2B/0x2C`; the firmware currently pushes bytes through
-   `LCD_SIF_DATA` (`0xA0450F90`).
-3. **Interface timing** — `LCD_SIF_TIM` / `LCD_SIF_CON` / `IOCFG` settings may
-   not match the panel's serial mode.
+1. **`CLK_CONDH[6:4]` (`0xA001011C`) clock source**: `0x1002e764..0x1002e786` selects the LCD SIF clock (`0` = 132 MHz MPLL, `5` = 26 MHz XTAL). Because BootROM leaves MPLL off (`0xA0170100` bit 0 = 0), clearing `CLK_CONDH[6:4]` to `0` gave the LCD SIF controller a 0 Hz clock. Setting `CLK_CONDH[6:4] = 5` (`0x50`) clocks SIF from 26 MHz XTAL.
+2. **`GPIO 45` pinmux**: `0x10083c14` leaves `GPIO 45` as Mode 0 output LOW, whereas stock `0x10034d70` switches `GPIO 45` to Mode 1 (`GPIO_ModeSetup(45, 1)`) before pulsing `LCD_RSTB` (`0xA0450010`).
 
-Diagnostics available on the USB shell: `i` (state incl. `ISINK C00/C10/C20` and
-`LCD_RDID`), `I` (ID only), `b`/`B` (backlight toggle / per-channel sweep),
-`s`/`c` (forced ST7735S/GC9106 init), `r`/`g`/`w` (solid fills).
+Diagnostics available on the USB shell: `i` (state incl. `ISINK C00/C10/C20`, `DMA_TO`, and `LCD_RDID`), `I` (ID regs `0x04/0x0A/0x09`), `b`/`B` (backlight toggle / per-channel sweep), `s`/`c` (forced ST7735S/GC9106 init), `r`/`g`/`w` (solid fills), `P` (PIO blue fill), `D` (DMA probe), `M`/`m<HEX>` (`LCD_SIF_CON` sweep/set).
 
 ---
 
 ## 6. Timing (`delay_ms`)
 
-`delay_ms()` (`firmware/include/mt6261.h`) is a busy loop. The compiler emits ~9 cycles per iteration, and the MAUI/BROM run state is ~260 MHz, so `DELAY_LOOPS_PER_MS = 29000` gives ~1 ms (the same order as `xobs/fernly`'s `_msleep`, which spins 73000 NOPs per ms). Delays are intentionally biased long: at the 26 MHz boot clock they become ~10 ms per requested ms, which is safe for the ST7735S/GC9106 120 ms `SLPOUT` and reset requirements. Re-measure and override with `-DDELAY_LOOPS_PER_MS=...` if a board runs at a different core clock.
+`delay_ms()` (`firmware/include/mt6261.h`) is a busy loop (~9 cycles per iteration). It checks `MPLL_CON0` (`PLL_BASE + 0x0100` bit 0): when MPLL is active (~260 MHz in BL1/MAUI), it uses `DELAY_LOOPS_PER_MS = 29000` (~1 ms); when MPLL is off (~26 MHz in BootROM `[2]` SRAM boot), it scales down to `DELAY_LOOPS_PER_MS / 9` (~1.1 ms) so `SLPOUT`/reset delays stay accurate without stalling USB enumeration. Override with `-DDELAY_LOOPS_PER_MS=...` if needed.
 
 The reset path disables the watchdog with the BootROM's 32-bit read-modify-write (`(mode | 0x2200) & ~1`) and any exception vector branches to `fault`, which writes `0x1209` to `WDT_SWRST` (`0xA003001C`) to reboot rather than spinning forever.

@@ -86,13 +86,16 @@ python3 serial_mon.py
 Terminal 2: launch `python3 lava_flasher.py` and press `[2]`.
 
 Interactive commands over USB (`Ctrl-]` to exit monitor):
-- `i` — print clocks, GPIO `MODE4..6`/`DIR1`/`DIN1`, detected panel, ISINK `C00/C10/C20`, keypad state
-- `I` — read LCD panel ID (`0x04` command)
+- `i` — print clocks, GPIO `MODE4..6`/`DIR1`/`DIN1`, detected panel, `DMA_TO`, LCD controller/IOCFG/DRV1 regs, ISINK `C00/C10/C20`, keypad state
+- `I` — read LCD panel registers (`0x04` 4 bytes, `0x0A` 2 bytes, `0x09` 4 bytes)
 - `b` — toggle LCD backlight (all three stock ISINK channels)
 - `B` — light `C00`, `C10`, `C20` one at a time (identifies the LCD channel)
 - `s` / `c` — force re-init as ST7735S / GC9106
 - `l` — toggle keypad backlight LED
 - `k` — print keypad controller registers (`KPD_STATUS`, `KPD_MEM1..5`)
 - `d` — dump all `GPIO_MODE0..6`, `DIR0..1`, `DIN0..1`
-- `r` / `g` / `w` — fill LCD solid Red / Green / White
+- `r` / `g` / `w` — fill LCD solid Red / Green / White (DMA with PIO fallback)
+- `P` — fill LCD solid Blue via CPU PIO (`LCD_SIF_DATA`)
+- `D` — probe `LCD_START = 0x8000` DMA transfer from SYSRAM and XIP (`0x10000000`)
+- `M` / `m<HEX>` — sweep `LCD_SIF_CON` modes reading `0x04`, or write `LCD_SIF_CON` directly (e.g. `m0818`)
 - `p<HEX_ADDR>` — peek 32-bit MMIO register (e.g. `pA0020C40`)

@@ -60,17 +60,23 @@ static void print_diag(lcd_panel_t panel, uint8_t pin47, uint16_t rdid) {
                GPIO_MODE(32u), GPIO_MODE(40u), GPIO_MODE(48u));
     usb_printf("GPIO_DIR1=0x%08X GPIO_DIN1=0x%08X GPIO47=%u\n",
                GPIO_DIR(32u), GPIO_DIN(32u), (uint32_t)pin47);
-    usb_printf("LCD_RDID=0x%04X PANEL=%s BL=%u\n",
+    usb_printf("LCD_RDID=0x%04X PANEL=%s BL=%u DMA_TO=%u\n",
                (uint32_t)rdid,
                panel == LCD_PANEL_GC9106 ? "GC9106" : "ST7735S",
-               (uint32_t)bl_level);
+               (uint32_t)bl_level,
+               lcd_dma_timeouts());
+    usb_printf("LCD STA=0x%04X CON=0x%04X TIM=0x%08X CS=0x%08X RD=0x%08X ROI=0x%08X\n",
+               (uint32_t)LCD_STA, (uint32_t)LCD_SIF_CON, LCD_SIF_TIM,
+               LCD_SIF_CS, LCD_SIF_RDCTL, LCD_ROI_CTRL);
+    usb_printf("IOCFG1C=0x%08X DRV1=0x%08X\n",
+               REG32(IOCFG_BASE + 0x1Cu), GPIO_DRV1);
     usb_printf("ISINK C00=0x%04X C10=0x%04X C20=0x%04X\n",
                (uint32_t)PMU_ISINK_CON0(0u), (uint32_t)PMU_ISINK_CON0(1u),
                (uint32_t)PMU_ISINK_CON0(2u));
     usb_printf("KPD: %04X %04X %04X %04X %04X\n",
                (uint32_t)KPD_MEM1, (uint32_t)KPD_MEM2,
                (uint32_t)KPD_MEM3, (uint32_t)KPD_MEM4, (uint32_t)KPD_MEM5);
-    usb_printf("Cmds: [i]nfo [b]acklight [B]l-sweep [l]ed [k]pd [d]ump_gpio [s]t7735 [c]9106 [r/g/w]fill [pADDR]peek\n");
+    usb_printf("Cmds: [i]nfo [I]d [b]l [B]sweep [l]ed [k]pd [d]gpio [s]t7735 [c]9106 [r/g/w]fill [P]io [D]ma [M]ode [pADDR]\n");
 }
 
 static void dump_gpios(void) {
@@ -102,8 +108,37 @@ static void handle_serial_cmd(const char *cmd, lcd_panel_t panel, uint8_t pin47)
     if (c == '\0' || c == 'i' || c == 'h' || c == '?') {
         print_diag(panel, pin47, lcd_read_id());
     } else if (c == 'I') {
-        uint16_t id = lcd_read_id();
-        usb_printf("LCD_RDID=0x%04X\n", (uint32_t)id);
+        uint8_t id4[4], pm[2], st[4];
+        lcd_read_reg(0x04u, id4, 4u);
+        lcd_read_reg(0x0Au, pm, 2u);
+        lcd_read_reg(0x09u, st, 4u);
+        usb_printf("04=%02X %02X %02X %02X  0A=%02X %02X  09=%02X %02X %02X %02X\n",
+                   id4[0], id4[1], id4[2], id4[3],
+                   pm[0], pm[1],
+                   st[0], st[1], st[2], st[3]);
+    } else if (c == 'D') {
+        int rc_sram = lcd_probe_dma(0u);
+        uint16_t sta1 = LCD_STA;
+        int rc_xip = lcd_probe_dma(0x10000000u);
+        uint16_t sta2 = LCD_STA;
+        usb_printf("DMA sram=%d(STA=%04X) xip=%d(STA=%04X) to=%u\n",
+                   rc_sram, (uint32_t)sta1, rc_xip, (uint32_t)sta2, lcd_dma_timeouts());
+    } else if (c == 'M') {
+        static const uint16_t modes[] = {0x0808u, 0x0818u, 0x0800u, 0x0810u, 0x0809u, 0x0819u, 0x0802u, 0x0812u};
+        uint16_t saved = LCD_SIF_CON;
+        for (uint32_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+            uint8_t b[4];
+            LCD_SIF_CON = modes[i];
+            lcd_read_reg(0x04u, b, 4u);
+            usb_printf("CON=%04X -> 04:%02X %02X %02X %02X\n",
+                       (uint32_t)modes[i], b[0], b[1], b[2], b[3]);
+        }
+        LCD_SIF_CON = saved;
+    } else if (c == 'm' && cmd[1] != '\0') {
+        uint16_t con = (uint16_t)parse_hex32(&cmd[1]);
+        LCD_SIF_CON = con;
+        usb_printf("LCD_SIF_CON -> 0x%04X (RDID=0x%04X)\n",
+                   (uint32_t)LCD_SIF_CON, (uint32_t)lcd_read_id());
     } else if (c == 'b') {
         backlight_set(bl_level ? 0u : 5u);
         usb_printf("Backlight -> %u (C00=0x%04X C10=0x%04X C20=0x%04X)\n",
@@ -135,13 +170,16 @@ static void handle_serial_cmd(const char *cmd, lcd_panel_t panel, uint8_t pin47)
         dump_gpios();
     } else if (c == 'r') {
         lcd_clear(0xF800u);
-        usb_printf("LCD fill RED\n");
+        usb_printf("LCD DMA fill RED (to=%u)\n", lcd_dma_timeouts());
     } else if (c == 'g') {
         lcd_clear(0x07E0u);
-        usb_printf("LCD fill GREEN\n");
+        usb_printf("LCD DMA fill GREEN (to=%u)\n", lcd_dma_timeouts());
     } else if (c == 'w') {
         lcd_clear(0xFFFFu);
-        usb_printf("LCD fill WHITE\n");
+        usb_printf("LCD DMA fill WHITE (to=%u)\n", lcd_dma_timeouts());
+    } else if (c == 'P') {
+        lcd_clear_pio(0x001Fu);
+        usb_printf("LCD PIO fill BLUE\n");
     } else if (c == 'p' && cmd[1] != '\0') {
         const char *hex = (cmd[1] == '0' && (cmd[2] == 'x' || cmd[2] == 'X')) ? &cmd[3] : &cmd[1];
         uint32_t addr = parse_hex32(hex) & ~3u;

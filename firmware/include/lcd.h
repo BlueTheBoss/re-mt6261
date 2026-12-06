@@ -18,6 +18,10 @@ uint8_t lcd_read_gpio47(void);
 void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1);
 void lcd_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t rgb565);
 void lcd_clear(uint16_t rgb565);
+void lcd_clear_pio(uint16_t rgb565);
+int  lcd_probe_dma(uint32_t src_addr);
+uint32_t lcd_dma_timeouts(void);
+void lcd_read_reg(uint8_t cmd, uint8_t *out, uint8_t n);
 void lcd_draw_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg, uint8_t scale);
 void lcd_draw_string(uint16_t x, uint16_t y, const char *s, uint16_t fg, uint16_t bg, uint8_t scale);
 

@@ -18,6 +18,7 @@
 #define PWM_BASE      0xA0120000u
 #define LCD_BASE      0xA0450000u
 #define SFI_REMAP     0xA0510000u
+#define PLL_BASE      0xA0170000u
 #define PMU_BASE      0xA0700000u
 #define RTC_BASE      0xA0710000u
 #define USB_BASE      0xA0900000u
@@ -52,6 +53,7 @@
 #define GPIO_DIR_SET(n)  REG32(GPIO_BASE + 0x0004u + 0x10u * ((n) >> 5))
 #define GPIO_DIR_CLR(n)  REG32(GPIO_BASE + 0x0008u + 0x10u * ((n) >> 5))
 #define GPIO_PULLEN(n)   REG32(GPIO_BASE + 0x0100u + 0x10u * ((n) >> 5))
+#define GPIO_DINV(n)     REG32(GPIO_BASE + 0x0200u + 0x10u * ((n) >> 5))
 #define GPIO_DOUT(n)     REG32(GPIO_BASE + 0x0300u + 0x10u * ((n) >> 5))
 #define GPIO_DOUT_SET(n) REG32(GPIO_BASE + 0x0304u + 0x10u * ((n) >> 5))
 #define GPIO_DOUT_CLR(n) REG32(GPIO_BASE + 0x0308u + 0x10u * ((n) >> 5))
@@ -62,19 +64,33 @@
 #define GPIO_DRV1        REG32(GPIO_BASE + 0x0810u)
 #define GPIO_MODE(n)     REG32(GPIO_BASE + 0x0C00u + 0x10u * ((n) >> 3))
 
-/* LCD Serial Interface (MT6261) */
-#define LCD_STA       REG16(LCD_BASE + 0x0000u)
-#define LCD_INTEN     REG16(LCD_BASE + 0x0004u)
-#define LCD_START     REG16(LCD_BASE + 0x000Cu)
-#define LCD_RSTB      REG16(LCD_BASE + 0x0010u)
-#define LCD_SIF_CON   REG16(LCD_BASE + 0x0018u)
-#define LCD_SIF_TIM   REG32(LCD_BASE + 0x001Cu)
-#define LCD_SIF_CS    REG32(LCD_BASE + 0x0028u)
-#define LCD_SIF_RDCTL REG32(LCD_BASE + 0x002Cu)
-#define LCD_SIF_CMD   REG8(LCD_BASE  + 0x0F80u)
-#define LCD_SIF_DATA  REG8(LCD_BASE  + 0x0F90u)
-#define LCD_SIF_DATA16 REG16(LCD_BASE + 0x0F90u)
-#define LCD_SIF_DATA32 REG32(LCD_BASE + 0x0F90u)
+/* LCD Serial Interface & ROI/Layer DMA (MT6261, verified against dump.bin @ 0x1001ca60) */
+#define LCD_STA           REG16(LCD_BASE + 0x0000u)
+#define LCD_INTEN         REG16(LCD_BASE + 0x0004u)
+#define LCD_INTSTAT       REG16(LCD_BASE + 0x0008u)
+#define LCD_START         REG16(LCD_BASE + 0x000Cu)
+#define LCD_RSTB          REG16(LCD_BASE + 0x0010u)
+#define LCD_SIF_CON       REG16(LCD_BASE + 0x0018u)
+#define LCD_SIF_TIM       REG32(LCD_BASE + 0x001Cu)
+#define LCD_SIF_CS        REG32(LCD_BASE + 0x0028u)
+#define LCD_SIF_RDCTL     REG32(LCD_BASE + 0x002Cu)
+#define LCD_TEARING       REG32(LCD_BASE + 0x0050u)
+#define LCD_GMC_CTRL      REG32(LCD_BASE + 0x0054u)
+#define LCD_ROI_CTRL      REG32(LCD_BASE + 0x0080u)
+#define LCD_ROI_OFFSET    REG32(LCD_BASE + 0x0084u)
+#define LCD_ROI_CMD_ADDR  REG32(LCD_BASE + 0x0088u)
+#define LCD_ROI_DATA_ADDR REG32(LCD_BASE + 0x008Cu)
+#define LCD_ROI_SIZE      REG32(LCD_BASE + 0x0090u)
+#define LCD_LAYER0_CTRL   REG32(LCD_BASE + 0x00B0u)
+#define LCD_LAYER0_OFFSET REG32(LCD_BASE + 0x00B8u)
+#define LCD_LAYER0_SRC    REG32(LCD_BASE + 0x00BCu)
+#define LCD_LAYER0_SIZE   REG32(LCD_BASE + 0x00C0u)
+#define LCD_LAYER0_PITCH  REG16(LCD_BASE + 0x00CCu)
+#define LCD_FREERUN_CTRL  REG32(LCD_BASE + 0x0240u)
+#define LCD_SIF_CMD       REG8(LCD_BASE  + 0x0F80u)
+#define LCD_SIF_DATA      REG8(LCD_BASE  + 0x0F90u)
+#define LCD_SIF_DATA16    REG16(LCD_BASE + 0x0F90u)
+#define LCD_SIF_DATA32    REG32(LCD_BASE + 0x0F90u)
 
 /* Keypad Controller (MT6261) */
 #define KPD_STATUS    REG16(KPD_BASE + 0x0000u)
@@ -164,8 +180,13 @@ static inline void delay_loops(volatile uint32_t count) {
 }
 
 static inline void delay_ms(uint32_t ms) {
+    /* BROM RAM-boot leaves MPLL (PLL_BASE + 0x0100 bit 0) off and runs CPU
+     * at 26 MHz XTAL instead of ~260 MHz, so scale down the busy-wait. */
+    uint32_t loops = (REG16(PLL_BASE + 0x0100u) & 1u)
+        ? DELAY_LOOPS_PER_MS
+        : (DELAY_LOOPS_PER_MS / 9u);
     while (ms--) {
-        delay_loops(DELAY_LOOPS_PER_MS);
+        delay_loops(loops);
     }
 }
 

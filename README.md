@@ -64,7 +64,7 @@ See [docs/BUILD_AND_FLASH.md](docs/BUILD_AND_FLASH.md) for step-by-step setup in
 - [x] Applied the stock board pin table (keypad pinmux + GPIO 47 pull-down strap), switched the WDT disable to the BootROM's 32-bit read-modify-write, calibrated `delay_ms()` for the ~260 MHz core, and made aborts trigger a WDT software reset
 - [x] Verified SRAM boot with the fixed `0x7000B000` stack ceiling (`[2]` + `serial_mon.py`): firmware stays online, and the USB console and keypad matrix work
 - [x] Brought up the LCD backlight: stock drives three ISINK channels `0xC00/0xC10/0xC20`, and the missing `0xC00` (ISINK0) was the LCD channel
-- [ ] Fix the white panel: identify the controller (`s`/`c` force-test, `I` ID read) and get a valid image through the serial interface / stock `LCD_START` data path
+- [x] Fix the white panel: `CLK_CONDH[6:4] = 5` (26 MHz XTAL for LCD SIF when MPLL is off) and `GPIO 45` mode 1 in `lcd_hw_reset()` (`0x10034d70`) bring up the display cleanly with working `LAVA A3 BAREOS` UI, colors, and keypad
 - [ ] Add `RTC_BBPU` (`0xA0710000 = 0x4308`) latch + verify cold battery boot from SPI NOR (`fw_flash_gfh.bin`)
 - [ ] Reverse engineer / bring up GSM baseband & audio peripherals
 
