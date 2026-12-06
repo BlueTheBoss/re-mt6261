@@ -88,9 +88,9 @@ static void lcd_hw_reset(void) {
     /* Match 0x10034d70 in dump.bin: switch GPIO 45 to mode 1, then pulse LCD_RSTB */
     gpio_set_mode_nibble(45u, 1u);
     LCD_RSTB = 1u;
-    delay_ms(10);
+    delay_ms(2);
     LCD_RSTB = 0u;
-    delay_ms(10);
+    delay_ms(2);
     LCD_RSTB = 1u;
     delay_ms(50);
 }
@@ -170,15 +170,11 @@ static void lcd_init_interface(lcd_panel_t panel) {
     tim &= ~(0xFu << 16);
     if (panel == LCD_PANEL_GC9106) {
         tim |= (1u << 16);
-        /* Stock 132 MHz used CSH=9, CSS=9, WR_2ND=1, WR_1ST=0; at 26 MHz XTAL
-         * CSH=2, CSS=2 (115 ns > stock 76 ns) keeps margin while 3x faster. */
-        tim = (tim & ~0xFFFFu) | 0x2210u;
-    } else {
-        /* Stock 132 MHz used CSH=C, CSS=C, WR_2ND=3, WR_1ST=4; at 26 MHz XTAL
-         * CSH=2, CSS=2, WR_2ND=1, WR_1ST=1 (115 ns CS, 77 ns WR) preserves
-         * margin above stock's 98 ns / 30-38 ns while ~2.5x faster. */
-        tim = (tim & ~0xFFFFu) | 0x2211u;
     }
+    /* Stock 132 MHz used CSH=9/C, CSS=9/C, WR=0x10/0x34; at 26 MHz XTAL
+     * CSH=2, CSS=2, WR_2ND=1, WR_1ST=0 (115 ns CS, 115 ns WR = 8.6 MHz)
+     * keeps timing margin above stock while ~3x faster on PIO fills. */
+    tim = (tim & ~0xFFFFu) | 0x2210u;
     LCD_SIF_TIM = tim;
     LCD_SIF_CS &= ~0x07u;
 }
@@ -255,9 +251,12 @@ static void lcd_apply_panel(lcd_panel_t panel) {
     } else {
         lcd_run_seq(st7735s_init_seq, sizeof(st7735s_init_seq));
     }
-    /* Clear random power-on GRAM before 0x29 Display On so the screen turns
-     * on cleanly without flashing uninitialized colored grain. */
-    lcd_clear_pio(0x0000u);
+    /* Clear GRAM to lofi background while Display is still OFF; caller invokes
+     * lcd_display_on() after drawing the UI so the frame appears at once. */
+    lcd_clear_pio(LCD_BG_LOFI);
+}
+
+void lcd_display_on(void) {
     lcd_cmd(0x29u);
 }
 
@@ -326,7 +325,7 @@ static int lcd_dma_blit(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint32
     LCD_START = 0u;
     LCD_START = 0x8000u;
 
-    uint32_t timeout = 25000u;
+    uint32_t timeout = 5000u;
     while ((LCD_STA & 1u) && timeout--) {
     }
     if (LCD_STA & 1u) {

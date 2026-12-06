@@ -2,8 +2,21 @@
 #include "lcd.h"
 #include "usb_serial.h"
 
+void delay_ms(uint32_t ms) {
+    if ((GPT4_CON & 1u) == 0u) {
+        GPT4_CON = 1u;
+    }
+    uint32_t start = GPT4_DAT;
+    uint32_t ticks = ms * GPT4_TICKS_MS;
+    uint32_t guard = ms * DELAY_LOOPS_PER_MS + 1024u;
+    while ((uint32_t)(GPT4_DAT - start) < ticks && guard--) {
+    }
+}
+
 static uint8_t bl_level = 4u;
 static uint8_t kpled_on = 0u;
+static uint32_t boot_init_ms = 0u;
+static uint32_t boot_ui_ms = 0u;
 
 static void backlight_set(uint8_t level) {
     bl_level = level;
@@ -24,6 +37,18 @@ static void backlight_set(uint8_t level) {
     }
 }
 
+/* Dark Lofi Dusk RGB565 palette */
+#define COL_BG     LCD_BG_LOFI /* #0C0B12 deep obsidian canvas */
+#define COL_CARD   0x10A4u     /* #161420 midnight slate card */
+#define COL_LINE   0x2106u     /* #262234 subtle shadow border */
+#define COL_INK    0xDEB9u     /* #DCD6CC soft warm silver-cream text */
+#define COL_MUTE   0x6B50u     /* #6E6882 deep dusty mauve labels */
+#define COL_ROSE   0xB30Du     /* #B46268 smoky rosewood */
+#define COL_AMBER  0xC48Bu     /* #C09258 muted ochre gold */
+#define COL_SAGE   0x6CCFu     /* #68987A deep moss sage */
+#define COL_TEAL   0x5C54u     /* #5888A0 deep slate teal */
+#define COL_PLUM   0x8B75u     /* #886EA8 dark dusty plum */
+
 static void draw_hex16(uint16_t x, uint16_t y, uint16_t val, uint16_t fg, uint16_t bg) {
     char buf[5];
     const char *hex = "0123456789ABCDEF";
@@ -35,21 +60,80 @@ static void draw_hex16(uint16_t x, uint16_t y, uint16_t val, uint16_t fg, uint16
     lcd_draw_string(x, y, buf, fg, bg, 1);
 }
 
+static void boot_loader_init(void) {
+    lcd_draw_string(22, 52, "LAVA A3", COL_INK, COL_BG, 1);
+    lcd_draw_string(70, 52, "BAREOS", COL_AMBER, COL_BG, 1);
+    lcd_fill_rect(24, 68, 80, 6, COL_LINE);
+    lcd_fill_rect(25, 69, 78, 4, COL_CARD);
+    lcd_draw_string(34, 82, "BY", COL_MUTE, COL_BG, 1);
+    lcd_draw_string(52, 82, "ARMEVOX", COL_PLUM, COL_BG, 1);
+}
+
+static void boot_loader_step(uint8_t step) {
+    static const uint16_t cols[4] = { COL_ROSE, COL_AMBER, COL_SAGE, COL_TEAL };
+    lcd_fill_rect((uint16_t)(26u + (uint16_t)step * 19u), 70u, 19u, 2u, cols[step & 3u]);
+}
+
+static void draw_kpd_word(uint8_t idx, uint16_t val) {
+    uint16_t x = (uint16_t)(13u + (idx % 3u) * 36u);
+    uint16_t y = (idx < 3u) ? 115u : 127u;
+    draw_hex16(x, y, val, val != 0xFFFFu ? COL_AMBER : COL_MUTE, COL_CARD);
+}
+
 static void draw_status_screen(lcd_panel_t panel) {
-    /* lcd_init() / lcd_init_forced() already clear GRAM to 0x0000 before 0x29. */
-    lcd_fill_rect(0, 0, LCD_WIDTH, 22, 0x001Fu);
-    lcd_draw_string(6, 7, "LAVA A3 BAREOS", 0xFFFFu, 0x001Fu, 1);
+    static const uint16_t accents[4] = { COL_ROSE, COL_AMBER, COL_SAGE, COL_TEAL };
+    static const struct {
+        uint8_t x, y, w, h;
+        uint16_t col;
+    } rects[] = {
+        {  0,   0, 128, 22, COL_CARD },
+        {  0,   0,   2, 22, COL_PLUM },
+        {115,   9,   5,  5, COL_SAGE },
+        {  0,  22, 128,  1, COL_LINE },
+        {  6,  29, 116, 48, COL_LINE },
+        {  7,  30, 114, 46, COL_CARD },
+        {  6,  29,   2, 48, COL_PLUM },
+        {  6,  94, 116, 46, COL_LINE },
+        {  7,  95, 114, 44, COL_CARD },
+        {  6,  94,   2, 46, COL_SAGE },
+        { 12, 110, 104,  1, COL_LINE },
+        {  6, 144, 116,  1, COL_LINE },
+    };
+    static const uint16_t lcols[6] = { COL_INK, COL_MUTE, COL_AMBER, COL_SAGE, COL_TEAL, COL_PLUM };
+    static const struct {
+        uint8_t x, y, fg_idx, use_bg;
+        const char *text;
+    } labels[] = {
+        {  8,   7, 0, 0, "LAVA A3" },
+        { 56,   7, 2, 0, "BAREOS" },
+        { 13,  35, 1, 0, "CPU" },
+        { 41,  35, 0, 0, "MT6261 ARM7" },
+        { 13,  49, 1, 0, "LCD" },
+        { 13,  63, 1, 0, "CLK" },
+        { 41,  63, 2, 0, "26M XTAL" },
+        { 13, 100, 1, 0, "KEYPAD" },
+        { 93, 100, 3, 0, "LIVE" },
+        { 34, 149, 1, 1, "BY" },
+        { 52, 149, 5, 1, "ARMEVOX" },
+    };
 
-    lcd_draw_string(6, 30, "CPU: MT6261 ARM7", 0x07E0u, 0x0000u, 1);
-    lcd_draw_string(6, 42, panel == LCD_PANEL_GC9106 ? "LCD: GC9106" : "LCD: ST7735S",
-                    0xFFE0u, 0x0000u, 1);
-
-    lcd_fill_rect(6,  58, 28, 18, 0xF800u);
-    lcd_fill_rect(36, 58, 28, 18, 0x07E0u);
-    lcd_fill_rect(66, 58, 28, 18, 0x001Fu);
-    lcd_fill_rect(96, 58, 26, 18, 0xFFFFu);
-
-    lcd_draw_string(6, 86, "KEYPAD MATRIX:", 0x07FFu, 0x0000u, 1);
+    for (uint32_t i = 0; i < sizeof(rects) / sizeof(rects[0]); i++) {
+        lcd_fill_rect(rects[i].x, rects[i].y, rects[i].w, rects[i].h, rects[i].col);
+    }
+    for (uint16_t i = 0; i < 4u; i++) {
+        lcd_fill_rect((uint16_t)(8u + i * 12u), 22u, 12u, 1u, accents[i]);
+        lcd_fill_rect((uint16_t)(6u + i * 29u), 83u, 27u, 5u, accents[i]);
+    }
+    for (uint32_t i = 0; i < sizeof(labels) / sizeof(labels[0]); i++) {
+        lcd_draw_string(labels[i].x, labels[i].y, labels[i].text,
+                        lcols[labels[i].fg_idx],
+                        labels[i].use_bg ? COL_BG : COL_CARD, 1);
+    }
+    lcd_draw_string(41, 49, panel == LCD_PANEL_GC9106 ? "GC9106" : "ST7735S",
+                    COL_TEAL, COL_CARD, 1);
+    for (uint8_t i = 0; i < 5u; i++) {
+        draw_kpd_word(i, 0xFFFFu);
+    }
 }
 
 static void print_diag(lcd_panel_t panel, uint8_t pin47, uint16_t rdid) {
@@ -68,8 +152,10 @@ static void print_diag(lcd_panel_t panel, uint8_t pin47, uint16_t rdid) {
     usb_printf("LCD STA=0x%04X CON=0x%04X TIM=0x%08X CS=0x%08X RD=0x%08X ROI=0x%08X\n",
                (uint32_t)LCD_STA, (uint32_t)LCD_SIF_CON, LCD_SIF_TIM,
                LCD_SIF_CS, LCD_SIF_RDCTL, LCD_ROI_CTRL);
-    usb_printf("IOCFG1C=0x%08X DRV1=0x%08X\n",
-               REG32(IOCFG_BASE + 0x1Cu), GPIO_DRV1);
+    usb_printf("IOCFG1C=0x%08X CONDC=0x%08X MPLL=0x%04X DRV1=0x%08X\n",
+               REG32(IOCFG_BASE + 0x1Cu), REG32(IOCFG_BASE + 0x08u),
+               (uint32_t)REG16(PLL_BASE + 0x0100u), GPIO_DRV1);
+    usb_printf("BOOT_MS init=%u ui=%u\n", boot_init_ms, boot_ui_ms);
     usb_printf("ISINK C00=0x%04X C10=0x%04X C20=0x%04X\n",
                (uint32_t)PMU_ISINK_CON0(0u), (uint32_t)PMU_ISINK_CON0(1u),
                (uint32_t)PMU_ISINK_CON0(2u));
@@ -198,11 +284,13 @@ int main(void) {
     CLKGATE_CTL0_CLR = CLKGATE_CTL0_LCD | CLKGATE_CTL0_SLCD;
     CLKGATE_CTL1_CLR = CLKGATE_CTL1_DMA | CLKGATE_CTL1_USB;
     CLKGATE_CTL2_CLR = CLKGATE_CTL2_PWM | CLKGATE_CTL2_GPT;
+    GPT4_CON = 1u;
+    uint32_t t0 = gpt4_now();
 
-    /* Visual hardware heartbeat BEFORE LCD init (proves entry into main) */
+    /* Visual hardware heartbeat BEFORE LCD init (proves entry into main);
+     * keep the LCD backlight off until the initial frame is rendered. */
     kpled_on = 1u;
     PMU_KPLED_CON0 = 3u;
-    backlight_set(4u);
 
     usb_serial_init();
 
@@ -210,9 +298,30 @@ int main(void) {
      * pull-down) before detection, so sample the strap afterwards for the
      * diagnostic display as well. */
     lcd_panel_t panel = lcd_init();
-    uint8_t pin47 = lcd_read_gpio47();
+    uint32_t t1 = gpt4_now();
 
+    /* Show minimalist lofi boot loader immediately once panel GRAM is clear. */
+    boot_loader_init();
+    lcd_display_on();
+    backlight_set(4u);
+    boot_loader_step(0u);
+
+    (void)lcd_read_id();
+    boot_loader_step(1u);
+    delay_ms(45);
+
+    uint8_t pin47 = lcd_read_gpio47();
+    boot_loader_step(2u);
+    delay_ms(45);
+
+    boot_loader_step(3u);
+    delay_ms(60);
+
+    lcd_fill_rect(20, 77, 88, 16, COL_BG);
     draw_status_screen(panel);
+    uint32_t t2 = gpt4_now();
+    boot_init_ms = (uint32_t)(t1 - t0) / GPT4_TICKS_MS;
+    boot_ui_ms = (uint32_t)(t2 - t1) / GPT4_TICKS_MS;
 
     uint16_t last_kpd[5];
     for (int i = 0; i < 5; i++) {
@@ -228,19 +337,11 @@ int main(void) {
         k[2] = KPD_MEM3;
         k[3] = KPD_MEM4;
         k[4] = KPD_MEM5;
-        int changed = 0;
-        for (int i = 0; i < 5; i++) {
+        for (uint8_t i = 0; i < 5u; i++) {
             if (k[i] != last_kpd[i]) {
                 last_kpd[i] = k[i];
-                changed = 1;
+                draw_kpd_word(i, k[i]);
             }
-        }
-        if (changed) {
-            draw_hex16(6,  100, k[0], 0xFFFFu, 0x0000u);
-            draw_hex16(38, 100, k[1], 0xFFFFu, 0x0000u);
-            draw_hex16(70, 100, k[2], 0xFFFFu, 0x0000u);
-            draw_hex16(6,  112, k[3], 0xFFFFu, 0x0000u);
-            draw_hex16(38, 112, k[4], 0xFFFFu, 0x0000u);
         }
 
         while (usb_available()) {
@@ -251,11 +352,13 @@ int main(void) {
                 if (line[0] == 's' && line[1] == '\0') {
                     panel = lcd_init_forced(LCD_PANEL_ST7735S);
                     draw_status_screen(panel);
+                    lcd_display_on();
                     usb_printf("Forced ST7735S init (RDID=0x%04X)\n",
                                (uint32_t)lcd_read_id());
                 } else if (line[0] == 'c' && line[1] == '\0') {
                     panel = lcd_init_forced(LCD_PANEL_GC9106);
                     draw_status_screen(panel);
+                    lcd_display_on();
                     usb_printf("Forced GC9106 init (RDID=0x%04X)\n",
                                (uint32_t)lcd_read_id());
                 } else {

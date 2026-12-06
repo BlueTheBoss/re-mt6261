@@ -7,7 +7,7 @@ OBJCOPY := $(CROSS)objcopy
 # Suppress the cosmetic linker warning when the installed binutils supports it.
 LD_RWX_FLAG := $(shell $(LD) --help 2>/dev/null | grep -q -- '--no-warn-rwx-segments' && echo -Wl,--no-warn-rwx-segments)
 
-CFLAGS  := -march=armv5te -marm -Os -Wall -Wextra -ffreestanding -nostdlib -Iinclude
+CFLAGS  := -march=armv5te -mthumb -mthumb-interwork -Os -Wall -Wextra -ffreestanding -nostdlib -Iinclude
 LDFLAGS := -nostdlib -lgcc $(LD_RWX_FLAG)
 
 SRCS    := src/start.S src/usb_serial.c src/lcd.c src/main.c

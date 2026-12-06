@@ -180,6 +180,6 @@ Diagnostics available on the USB shell: `i` (state incl. `ISINK C00/C10/C20`, `D
 
 ## 6. Timing (`delay_ms`)
 
-`delay_ms()` (`firmware/include/mt6261.h`) is a busy loop (~9 cycles per iteration). It checks `MPLL_CON0` (`PLL_BASE + 0x0100` bit 0): when MPLL is active (~260 MHz in BL1/MAUI), it uses `DELAY_LOOPS_PER_MS = 29000` (~1 ms); when MPLL is off (~26 MHz in BootROM `[2]` SRAM boot), it scales down to `DELAY_LOOPS_PER_MS / 10` (~1 ms) so `SLPOUT`/reset delays stay accurate without stalling USB enumeration. Override with `-DDELAY_LOOPS_PER_MS=...` if needed.
+`delay_ms()` (`firmware/src/main.c`) uses the `GPT4` free-running `26 MHz` hardware counter (`GPT_BASE = 0xA00C0000`, `GPT4_CON = +0x28`, `GPT4_DAT = +0x2C`, `26,041` ticks/ms verified in `brom.bin @ 0x7470`) bounded by a guard counter (`DELAY_LOOPS_PER_MS = 29000` per ms), giving accurate `SLPOUT`/reset timing independent of CPU PLL/cache state. Firmware C sources compile with `-mthumb -mthumb-interwork` (`firmware/Makefile`), leaving >1.6 KB SYSRAM stack headroom below `0x7000B000`.
 
 The reset path disables the watchdog with the BootROM's 32-bit read-modify-write (`(mode | 0x2200) & ~1`) and any exception vector branches to `fault`, which writes `0x1209` to `WDT_SWRST` (`0xA003001C`) to reboot rather than spinning forever.

@@ -15,6 +15,7 @@
 #define UART1_BASE    0xA0080000u
 #define UART2_BASE    0xA0090000u
 #define KPD_BASE      0xA00D0000u
+#define GPT_BASE      0xA00C0000u
 #define PWM_BASE      0xA0120000u
 #define LCD_BASE      0xA0450000u
 #define SFI_REMAP     0xA0510000u
@@ -173,21 +174,15 @@
 #define DELAY_LOOPS_PER_MS 29000u
 #endif
 
-static inline void delay_loops(volatile uint32_t count) {
-    while (count--) {
-        __asm__ volatile("nop");
-    }
+/* GPT4 free-running 26 MHz hardware timer (verified in brom.bin @ 0x7470) */
+#define GPT4_CON      REG32(GPT_BASE + 0x0028u)
+#define GPT4_DAT      REG32(GPT_BASE + 0x002Cu)
+#define GPT4_TICKS_MS 26041u
+
+static inline uint32_t gpt4_now(void) {
+    return GPT4_DAT;
 }
 
-static inline void delay_ms(uint32_t ms) {
-    /* BROM RAM-boot leaves MPLL (PLL_BASE + 0x0100 bit 0) off and runs CPU
-     * at 26 MHz XTAL instead of ~260 MHz, so scale down the busy-wait. */
-    uint32_t loops = (REG16(PLL_BASE + 0x0100u) & 1u)
-        ? DELAY_LOOPS_PER_MS
-        : (DELAY_LOOPS_PER_MS / 10u);
-    while (ms--) {
-        delay_loops(loops);
-    }
-}
+void delay_ms(uint32_t ms);
 
 #endif /* MT6261_H */

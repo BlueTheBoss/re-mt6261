@@ -5,6 +5,7 @@
 
 #define LCD_WIDTH   128u
 #define LCD_HEIGHT  160u
+#define LCD_BG_LOFI 0x0842u /* Deep obsidian-indigo dark lofi canvas (#0C0B12) */
 
 typedef enum {
     LCD_PANEL_ST7735S = 0,
@@ -13,6 +14,7 @@ typedef enum {
 
 lcd_panel_t lcd_init(void);
 lcd_panel_t lcd_init_forced(lcd_panel_t panel);
+void lcd_display_on(void);
 uint16_t lcd_read_id(void);
 uint8_t lcd_read_gpio47(void);
 void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1);
