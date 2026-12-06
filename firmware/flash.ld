@@ -36,5 +36,15 @@ SECTIONS
         _bss_end = .;
     } > SRAM
 
+    /* Retained across warm resets: crash record + stack watermark live here.
+     * Not cleared by start.S (only cold POR clears it), so a post-reset boot
+     * can report what crashed. */
+    .noinit : {
+        _noinit_start = .;
+        *(.noinit .noinit.*)
+        . = ALIGN(4);
+        _noinit_end = .;
+    } > SRAM
+
     _stack_top = ORIGIN(SRAM) + LENGTH(SRAM);
 }

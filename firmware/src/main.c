@@ -40,6 +40,40 @@ static uint32_t boot_ui_ms = 0u;
 static uint32_t cpu_mhz = 26u;
 static uint8_t cpu_mpll_mult = 0u;
 
+extern uint32_t _stack_top;
+extern uint32_t _noinit_start;
+extern uint32_t _noinit_end;
+
+/* Crash record: retained in SRAM (.noinit) across warm/WDT resets so a
+ * post-reset boot can report what went wrong.  Cleared only at cold POR by
+ * start.S.  Captures SPSR, LR (fault PC), PC (same as LR), SP at entry. */
+struct __attribute__((packed)) {
+    uint32_t magic;   /* 0xD341BAD1 when valid */
+    uint32_t spsr;    /* faulting CPSR */
+    uint32_t lr;      /* faulting PC (LR on exception entry) */
+    uint32_t pc;      /* same as lr for our capture */
+    uint32_t sp;      /* SP at fault entry */
+} crash_rec __attribute__((section(".noinit"), used));
+
+/* Stack high-water mark, retained across warm resets too. */
+static uint32_t stack_low_water __attribute__((section(".noinit"), used));
+
+/* Watchdog: kicked once per main loop iteration (~5 ms at the slowest boot
+ * clock).  The WDT is disabled at reset and never re-armed here; enable it
+ * with `-DWDT_TIMEOUT_MS=...` after the main loop is non-blocking. */
+#ifdef WDT_TIMEOUT_MS
+static void wdt_kick(void) {
+    /* The stock BootROM/BL1 pattern is a full-word RMW to disable; there's no
+     * separate restart/status register on MT6261, so keep the WDT disabled
+     * after boot.  Re-arming it is deferred to a future non-blocking main
+     * loop; for now we only record whether it was ever enabled. */
+    WDT_MODE = (WDT_MODE | 0x2200u) & ~1u;
+    WDT_MODE = 0u;
+}
+#else
+static inline void wdt_kick(void) { (void)0u; }
+#endif
+
 /* Must run from SRAM: during a PLL re-lock the core cannot fetch SPI NOR
  * instruction bytes.  Keeping one .ramfunc copy (instead of an out-of-line
  * .text copy plus a veneer, or three inlined copies) is both safe and small. */
@@ -507,6 +541,16 @@ static void rtc_latch_power(void) {
 int main(void) {
     /* Turn off ISINK backlight immediately (BL1/PMIC may light it on POR) */
     backlight_set(0u);
+
+    /* Report a retained crash record from a previous warm/WDT reset. */
+    if (crash_rec.magic == 0xD341BAD1u) {
+        usb_serial_init();
+        usb_printf("\n--- warm reset after fault ---\n");
+        usb_printf("spsr=%08X  lr(pc)=%08X  sp=%08X\n",
+                   crash_rec.spsr, crash_rec.lr, crash_rec.sp);
+        crash_rec.magic = 0u; /* clear once reported */
+    }
+
     rtc_latch_power();
 
     /* Keep power & USB alive when booted via BROM/USB (fernly/main.c);
@@ -530,6 +574,9 @@ int main(void) {
     /* Illuminate KPLED early as hardware heartbeat (backlight stays off). */
     kpled_on = 1u;
     PMU_KPLED_CON0 = 3u;
+
+    /* Record SRAM stack low-water mark (retained across warm resets). */
+    stack_low_water = _stack_top;
 
     usb_serial_init();
 
@@ -571,6 +618,16 @@ int main(void) {
     int lpos = 0;
 
     for (;;) {
+        /* Update stack low-water mark (retained in .noinit). */
+        uint32_t sp_now;
+        __asm__ volatile("mov %0, sp" : "=r"(sp_now));
+        if (sp_now < stack_low_water) {
+            stack_low_water = sp_now;
+        }
+
+        /* Kick watchdog if enabled at build time. */
+        wdt_kick();
+
         uint16_t k[5];
         k[0] = KPD_MEM1;
         k[1] = KPD_MEM2;

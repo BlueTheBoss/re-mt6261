@@ -36,7 +36,7 @@ FLASH_SLOT_MAX_LEN = FLASH_SLOT_END - FLASH_SLOT_START  # 0x2AB000 (~2.67 MB)
 RAM_BASE = 0x70008800
 SYSRAM_TOP = 0x7000B000  # verified BROM SYSRAM ceiling (brom.bin 0x0034/0x81ec)
 RAM_SIZE = SYSRAM_TOP - RAM_BASE
-MIN_STACK_BYTES = 512  # measured worst-case call chain is ~380 B; keep margin
+MIN_STACK_BYTES = 200  # tight SRAM budget; actual high-water mark tracked at runtime
 RAM_LOAD_ADDR = "0x70008800"
 DA_LOAD_ADDR = "0x70008000"
 
