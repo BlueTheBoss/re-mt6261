@@ -537,6 +537,54 @@ static void probe_camera_powered2(void) {
     }
 }
 
+static void probe_camera_powered3(void) {
+    /* cam5: + GPIO25 CMRST pulse (low->high) and longer settle. */
+    uint32_t *mode3 = (uint32_t *)(GPIO_BASE + 0x0C30u);
+    uint16_t *vcama = (uint16_t *)(PMU_BASE + 0x0130u);
+    *vcama = (uint16_t)(*vcama | 0x0801u);
+    delay_ms(5u);
+    *mode3 = (*mode3 & ~(0xFu << 8)) | (1u << 8);                /* pin26 mode1 */
+    REG32(GPIO_BASE + 0x0004u) = (1u << 26);
+    REG32(GPIO_BASE + 0x0304u) = (1u << 26);                     /* CMPDN high */
+    /* CMRST GPIO25: mode1, out, low pulse then release high */
+    *mode3 = (*mode3 & ~(0xFu << 4)) | (1u << 4);
+    REG32(GPIO_BASE + 0x0004u) = (1u << 25);
+    REG32(GPIO_BASE + 0x0308u) = (1u << 25);                     /* RST low */
+    delay_ms(5u);
+    REG32(0xA0420000u) |= (1u << 29);                            /* CAM bit29 */
+    delay_ms(5u);
+    REG32(GPIO_BASE + 0x0304u) = (1u << 25);                     /* RST high */
+    REG32(GPIO_BASE + 0x0308u) = (1u << 26);                     /* CMPDN low (run) */
+    delay_ms(10u);
+    *mode3 = (*mode3 & ~((0xFu << 12) | (0xFu << 16) | (0xFu << 20) | (0xFu << 24))) |
+             ((1u << 12) | (1u << 16) | (1u << 20) | (1u << 24));
+    delay_ms(30u);
+    uint8_t b[2] = {0u, 0u};
+    bb_setup_pin(43u); bb_setup_pin(44u);
+    usb_printf("CAM5 idle SDA44=%u SCL43=%u\n",
+               (uint32_t)bb_read(44u), (uint32_t)bb_read(43u));
+    if (i2c_read_regs(44u, 43u, 0x40u, 0xF0u, b, 2u)) {
+        usb_printf("CAM5 I2C1: F0=%02X F1=%02X\n", (uint32_t)b[0], (uint32_t)b[1]);
+    } else {
+        usb_printf("CAM5 I2C1: NACK\n");
+    }
+    bb_setup_pin(27u); bb_setup_pin(30u);
+    usb_printf("CAM5 idle SDA27=%u SCL30=%u\n",
+               (uint32_t)bb_read(27u), (uint32_t)bb_read(30u));
+    if (i2c_read_regs(27u, 30u, 0x40u, 0xF0u, b, 2u)) {
+        usb_printf("CAM5 SCCB27: F0=%02X F1=%02X\n", (uint32_t)b[0], (uint32_t)b[1]);
+    } else {
+        usb_printf("CAM5 SCCB27: NACK\n");
+    }
+    bb_setup_pin(28u);
+    usb_printf("CAM5 idle SDA28=%u\n", (uint32_t)bb_read(28u));
+    if (i2c_read_regs(28u, 30u, 0x40u, 0xF0u, b, 2u)) {
+        usb_printf("CAM5 SCCB28: F0=%02X F1=%02X\n", (uint32_t)b[0], (uint32_t)b[1]);
+    } else {
+        usb_printf("CAM5 SCCB28: NACK\n");
+    }
+}
+
 #endif /* RAM_SCHED_TEST */
 
 static void usb_handle_line(const char *line) {
@@ -577,6 +625,8 @@ static void usb_handle_line(const char *line) {
 #ifndef RAM_SCHED_TEST
     } else if (line[0] == 's' && line[1] == 'c' && line[2] == 'a' && line[3] == 'n') {
         probe_i2c_scan();
+    } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && line[3] == '5') {
+        probe_camera_powered3();
     } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && line[3] == '4') {
         probe_camera_powered2();
     } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && (line[3] == '2' || line[3] == '3')) {
