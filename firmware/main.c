@@ -794,6 +794,121 @@ static void probe_camera_hw3(void) {
     }
 }
 
+/* cam9 helpers: exact stock transfer 0x1004903C register writes.
+ * Common: [+0x38]=1, [+0x0C]=15, [+0x08]=(x&~6)|1,
+ * [+0x20] bits0-5=32 (TX div-1), bits8-10=1 (TX presc-1), rest preserved,
+ * [+0x18] low byte=1 (width), high preserved.
+ * Write branch: [+0x48] bit0=0, [+0x10] bic2; tail bic0x10/bic4;
+ *   [+0x04] low=slave&~1, [+0x14]=1, DATA=reg, [+0x24]=1, poll [+0x0C] bit15.
+ * Read branch: [+0x48] bits8-10=0 (RX div-1=8 masked), bits12-14=7
+ *   (RX presc-1), bit0=1; [+0x10]|=2; tail; [+0x04] low=slave|1,
+ *   [+0x14]=1, [+0x24]=1, poll, pop DATA. */
+static volatile uint16_t *const c9_r04 = (volatile uint16_t *)0xA0120004u;
+static volatile uint16_t *const c9_r08 = (volatile uint16_t *)0xA0120008u;
+static volatile uint16_t *const c9_r0c = (volatile uint16_t *)0xA012000Cu;
+static volatile uint16_t *const c9_r10 = (volatile uint16_t *)0xA0120010u;
+static volatile uint16_t *const c9_r14 = (volatile uint16_t *)0xA0120014u;
+static volatile uint16_t *const c9_r18 = (volatile uint16_t *)0xA0120018u;
+static volatile uint16_t *const c9_r20 = (volatile uint16_t *)0xA0120020u;
+static volatile uint16_t *const c9_r24 = (volatile uint16_t *)0xA0120024u;
+static volatile uint16_t *const c9_r38 = (volatile uint16_t *)0xA0120038u;
+static volatile uint16_t *const c9_r48 = (volatile uint16_t *)0xA0120048u;
+static volatile uint16_t *const c9_data = (volatile uint16_t *)0xA0120000u;
+
+static void cam9_common(void) {
+    *c9_r38 = 1u;
+    *c9_r0c = 15u;
+    *c9_r08 = (uint16_t)((*c9_r08 & (uint16_t)~0x0006u) | 0x0001u);
+    *c9_r20 = (uint16_t)((*c9_r20 & (uint16_t)~0x073Fu) | 32u | (1u << 8));
+    *c9_r18 = (uint16_t)((*c9_r18 & 0xFF00u) | 1u);
+}
+
+static uint32_t cam9_poll(void) {
+    uint32_t to = 400000u;
+    while (to-- && ((*c9_r0c & 0x8000u) == 0u)) {
+    }
+    return to ? 0u : 1u;
+}
+
+static void cam9_read(const char *tag, uint8_t slave_w, uint8_t reg) {
+    cam9_common();
+    *c9_r48 = (uint16_t)(*c9_r48 & (uint16_t)~0x0001u);
+    *c9_r10 = (uint16_t)(*c9_r10 & (uint16_t)~0x0002u);
+    *c9_r10 = (uint16_t)(*c9_r10 & (uint16_t)~0x0014u);
+    *c9_r04 = (uint16_t)((*c9_r04 & 0xFF00u) | (slave_w & (uint8_t)~1u));
+    *c9_r14 = 1u;
+    *c9_data = reg;
+    *c9_r24 = 1u;
+    uint32_t tow = cam9_poll();
+    uint16_t staw = *c9_r0c;
+
+    cam9_common();
+    *c9_r48 = (uint16_t)((*c9_r48 & (uint16_t)~0x7701u) | (7u << 12) | 1u);
+    *c9_r10 = (uint16_t)(*c9_r10 | 0x0002u);
+    *c9_r10 = (uint16_t)(*c9_r10 & (uint16_t)~0x0014u);
+    *c9_r04 = (uint16_t)((*c9_r04 & 0xFF00u) | (slave_w | 1u));
+    *c9_r14 = 1u;
+    *c9_r24 = 1u;
+    uint32_t tor = cam9_poll();
+    uint16_t star = *c9_r0c;
+    uint16_t v0 = *c9_data;
+    uint16_t v1 = *c9_data;
+    uint16_t v2 = *c9_data;
+    usb_printf("CAM9 %s slave%02X reg%02X: W STA=%04X%s R STA=%04X%s DATA=%04X %04X %04X R20=%04X R48=%04X\n",
+               tag, (uint32_t)slave_w, (uint32_t)reg,
+               (uint32_t)staw, tow ? " TOW" : "",
+               (uint32_t)star, tor ? " TOR" : "",
+               (uint32_t)v0, (uint32_t)v1, (uint32_t)v2,
+               (uint32_t)*c9_r20, (uint32_t)*c9_r48);
+}
+
+static void probe_camera_hw4(void) {
+    /* cam9: stock PowerOn (VCAMA, CMPDN pulse, CAM bit29, MCLK mux),
+     * then exact-field HW-I2C reads: attempt A on pins 43/44 only,
+     * attempt B on camera pins 27/28/30 only, each F0/F1 + wrong-slave
+     * control (loopback-artifact check). */
+    uint32_t *mode3 = (uint32_t *)(GPIO_BASE + 0x0C30u);
+    uint16_t *vcama = (uint16_t *)(PMU_BASE + 0x0130u);
+    *vcama = (uint16_t)(*vcama | 0x0801u);
+    delay_ms(5u);
+    *mode3 = (*mode3 & ~(0xFu << 8)) | (1u << 8);
+    REG32(GPIO_BASE + 0x0004u) = (1u << 26);
+    REG32(GPIO_BASE + 0x0304u) = (1u << 26);
+    delay_ms(5u);
+    REG32(0xA0420000u) |= (1u << 29);
+    delay_ms(5u);
+    REG32(GPIO_BASE + 0x0308u) = (1u << 26);
+    delay_ms(2u);
+    REG32(GPIO_BASE + 0x0304u) = (1u << 26);
+    delay_ms(5u);
+    REG32(GPIO_BASE + 0x0308u) = (1u << 26);
+    delay_ms(1u);
+    *mode3 = (*mode3 & ~((0xFu << 12) | (0xFu << 16) | (0xFu << 20) | (0xFu << 24))) |
+             ((1u << 12) | (1u << 16) | (1u << 20) | (1u << 24));
+    delay_ms(20u);
+    REG32(CONFIG_BASE + 0x0324u) = (1u << 6);                  /* CTL1 I2C gate on */
+
+    /* Attempt A: I2C1 pins 43/44 mode1 only (27/28/30 GPIO, 29 MCLK kept) */
+    REG32(GPIO_BASE + 0x0C50u) |= (1u << 12) | (1u << 16);
+    *mode3 = (*mode3 & ~((0xFu << 12) | (0xFu << 16) | (0xFu << 24))) |
+             (1u << 20);
+    usb_printf("CAM9 A MODE3=%08X MODE5=%08X\n",
+               (uint32_t)*mode3, (uint32_t)REG32(GPIO_BASE + 0x0C50u));
+    cam9_read("A", 0x80u, 0xF0u);
+    cam9_read("A", 0x80u, 0xF1u);
+    cam9_read("A", 0x82u, 0xF0u);
+
+    /* Attempt B: camera SCCB pins 27/28/30 mode1 only (43/44 GPIO) */
+    REG32(GPIO_BASE + 0x0C50u) &= ~((1u << 12) | (1u << 16));
+    *mode3 = (*mode3 & ~((0xFu << 12) | (0xFu << 16) | (0xFu << 20) | (0xFu << 24))) |
+             ((1u << 12) | (1u << 16) | (1u << 20) | (1u << 24));
+    usb_printf("CAM9 B MODE3=%08X MODE5=%08X\n",
+               (uint32_t)*mode3, (uint32_t)REG32(GPIO_BASE + 0x0C50u));
+    cam9_read("B", 0x80u, 0xF0u);
+    cam9_read("B", 0x80u, 0xF1u);
+    cam9_read("B", 0x82u, 0xF0u);
+}
+
 #endif /* RAM_SCHED_TEST */
 
 static void usb_handle_line(const char *line) {
@@ -834,6 +949,8 @@ static void usb_handle_line(const char *line) {
 #ifndef RAM_SCHED_TEST
     } else if (line[0] == 's' && line[1] == 'c' && line[2] == 'a' && line[3] == 'n') {
         probe_i2c_scan();
+    } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && line[3] == '9') {
+        probe_camera_hw4();
     } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && line[3] == '8') {
         probe_camera_hw3();
     } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && line[3] == '7') {
