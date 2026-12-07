@@ -715,6 +715,85 @@ static void probe_camera_hw2(void) {
     }
 }
 
+static void probe_camera_hw3(void) {
+    /* cam8: stock two-phase HW-I2C read (write reg ptr, then read data)
+     * mirroring transfer fn 0x1004903C phases. Divider bytes for speed
+     * 100 (helper 0x100454A0): write presc-1=1/div-1=32 (elem+8/+9 ->
+     * +0x20), read presc-1=7/div-1=8 (elem+0xA/+0xB -> +0x48 fields). */
+    uint32_t *mode3 = (uint32_t *)(GPIO_BASE + 0x0C30u);
+    uint16_t *vcama = (uint16_t *)(PMU_BASE + 0x0130u);
+    *vcama = (uint16_t)(*vcama | 0x0801u);
+    delay_ms(5u);
+    *mode3 = (*mode3 & ~(0xFu << 8)) | (1u << 8);
+    REG32(GPIO_BASE + 0x0004u) = (1u << 26);
+    REG32(GPIO_BASE + 0x0304u) = (1u << 26);
+    delay_ms(5u);
+    REG32(0xA0420000u) |= (1u << 29);
+    delay_ms(5u);
+    REG32(GPIO_BASE + 0x0308u) = (1u << 26);
+    delay_ms(2u);
+    REG32(GPIO_BASE + 0x0304u) = (1u << 26);
+    delay_ms(5u);
+    REG32(GPIO_BASE + 0x0308u) = (1u << 26);
+    delay_ms(1u);
+    *mode3 = (*mode3 & ~((0xFu << 12) | (0xFu << 16) | (0xFu << 20) | (0xFu << 24))) |
+             ((1u << 12) | (1u << 16) | (1u << 20) | (1u << 24));
+    delay_ms(20u);
+    REG32(GPIO_BASE + 0x0C50u) |= (1u << 12) | (1u << 16);   /* pins 43/44 mode1 */
+    REG32(CONFIG_BASE + 0x0324u) = (1u << 6);                  /* CTL1 I2C gate on */
+
+    volatile uint16_t *r04 = (volatile uint16_t *)0xA0120004u;
+    volatile uint16_t *r08 = (volatile uint16_t *)0xA0120008u;
+    volatile uint16_t *r0c = (volatile uint16_t *)0xA012000Cu;
+    volatile uint16_t *r10 = (volatile uint16_t *)0xA0120010u;
+    volatile uint16_t *r14 = (volatile uint16_t *)0xA0120014u;
+    volatile uint16_t *r18 = (volatile uint16_t *)0xA0120018u;
+    volatile uint16_t *r1c = (volatile uint16_t *)0xA012001Cu;
+    volatile uint16_t *r20 = (volatile uint16_t *)0xA0120020u;
+    volatile uint16_t *r24 = (volatile uint16_t *)0xA0120024u;
+    volatile uint16_t *r38 = (volatile uint16_t *)0xA0120038u;
+    volatile uint16_t *r48 = (volatile uint16_t *)0xA0120048u;
+    volatile uint16_t *data = (volatile uint16_t *)0xA0120000u;
+
+    *r38 = 1u;
+    *r0c = 15u;
+    *r08 = (uint16_t)((*r08 & (uint16_t)~0x0006u) | 0x0001u);
+    *r20 = (uint16_t)((*r20 & 0xFFC0u) | (0x80u << 8) | 32u);
+    *r18 = (uint16_t)((*r18 & 0xFF00u) | 1u);
+
+    for (uint8_t trial = 0; trial < 2u; trial++) {
+        uint8_t reg = trial ? 0xF1u : 0xF0u;
+        /* Write phase: elem3=0 */
+        *r48 = (uint16_t)(*r48 & (uint16_t)~0x0001u);
+        *r10 = (uint16_t)(*r10 & (uint16_t)~0x0002u);
+        *r1c = (uint16_t)(*r1c & 0xFF00u);
+        *r10 = (uint16_t)(*r10 & (uint16_t)~0x0014u);
+        *r04 = (uint16_t)((*r04 & 0xFF00u) | (0x80u & ~1u));
+        *r14 = 1u;
+        *data = reg;
+        *r24 = 1u;
+        uint32_t to = 400000u;
+        while (to-- && ((*r0c & 0x8000u) == 0u)) {
+        }
+        usb_printf("CAM8 wr reg%02X: STA0C=%04X%s\n",
+                   (uint32_t)reg, (uint32_t)*r0c, to ? "" : " TIMEOUT");
+        /* Read phase: elem3=1 */
+        *r48 = (uint16_t)((*r48 & (uint16_t)~0x7701u) | (7u << 12) | (8u << 8) | 1u);
+        *r10 = (uint16_t)(*r10 | 0x02u);
+        *r10 = (uint16_t)(*r10 & (uint16_t)~0x0014u);
+        *r04 = (uint16_t)((*r04 & 0xFF00u) | (0x80u | 1u));
+        *r14 = 1u;
+        *r24 = 1u;
+        to = 400000u;
+        while (to-- && ((*r0c & 0x8000u) == 0u)) {
+        }
+        usb_printf("CAM8 rd reg%02X: STA0C=%04X%s DATA=%04X %04X R04=%04X R48=%04X\n",
+                   (uint32_t)reg, (uint32_t)*r0c, to ? "" : " TIMEOUT",
+                   (uint32_t)*data, (uint32_t)*data,
+                   (uint32_t)*r04, (uint32_t)*r48);
+    }
+}
+
 #endif /* RAM_SCHED_TEST */
 
 static void usb_handle_line(const char *line) {
@@ -755,6 +834,8 @@ static void usb_handle_line(const char *line) {
 #ifndef RAM_SCHED_TEST
     } else if (line[0] == 's' && line[1] == 'c' && line[2] == 'a' && line[3] == 'n') {
         probe_i2c_scan();
+    } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && line[3] == '8') {
+        probe_camera_hw3();
     } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && line[3] == '7') {
         probe_camera_hw2();
     } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && line[3] == '6') {
