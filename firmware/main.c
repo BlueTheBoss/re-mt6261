@@ -6,6 +6,7 @@
 #include "hal/sd.h"
 #endif
 #include "hal/keypad.h"
+#include "hal/headset.h"
 #include "services/log.h"
 
 #ifndef SCHED_STACK_HB
@@ -1174,6 +1175,7 @@ int main(void) {
         uint32_t last_hb = gpt4_now();
         uint32_t last_bat = gpt4_now();
         uint8_t last_chg = 0xFFu;
+        uint8_t last_hs = 0xFFu;
         /* Initial battery/charger sample so diag shows a real value. */
         {
             uint16_t raw = auxadc_read(AUXADC_CH_VBAT);
@@ -1220,6 +1222,13 @@ int main(void) {
                     usb_printf("CHG=%u\n", (uint32_t)chg);
                     last_chg = chg;
                     g_charger = chg;
+                }
+                {
+                    uint8_t hs = (uint8_t)headset_present();
+                    if (hs != last_hs) {
+                        if (last_hs != 0xFFu) usb_printf("HS=%u\n", (uint32_t)hs);
+                        last_hs = hs;
+                    }
                 }
                 raw = auxadc_read(AUXADC_CH_VBAT);
                 g_vbat_mv = auxadc_vbat_mv(raw);

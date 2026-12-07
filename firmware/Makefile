@@ -19,7 +19,7 @@ RAM_LDFLAGS := $(LDFLAGS)
 
 # Layer 1 + 2 glue: CPU/boot bring-up and the superloop (main.c is the
 # composition root until Phase B/C split it). Hardware drivers come from hal/.
-RAM_SRCS := boot/start.S hal/usb_serial.c hal/lcd.c main.c
+RAM_SRCS := boot/start.S hal/usb_serial.c hal/lcd.c hal/headset.c main.c
 
 # Layer 3 HAL + Layer 4 services + FreeRTOS kernel (flash build).
 FLASH_SRCS := $(RAM_SRCS) \
