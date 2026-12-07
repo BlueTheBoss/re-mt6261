@@ -6,7 +6,9 @@
 #include "hal/sd.h"
 #endif
 #include "hal/keypad.h"
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
 #include "hal/headset.h"
+#endif
 #include "services/log.h"
 
 #ifndef SCHED_STACK_HB
@@ -1175,7 +1177,9 @@ int main(void) {
         uint32_t last_hb = gpt4_now();
         uint32_t last_bat = gpt4_now();
         uint8_t last_chg = 0xFFu;
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         uint8_t last_hs = 0xFFu;
+#endif
         /* Initial battery/charger sample so diag shows a real value. */
         {
             uint16_t raw = auxadc_read(AUXADC_CH_VBAT);
@@ -1223,6 +1227,7 @@ int main(void) {
                     last_chg = chg;
                     g_charger = chg;
                 }
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
                 {
                     uint8_t hs = (uint8_t)headset_present();
                     if (hs != last_hs) {
@@ -1230,6 +1235,7 @@ int main(void) {
                         last_hs = hs;
                     }
                 }
+#endif
                 raw = auxadc_read(AUXADC_CH_VBAT);
                 g_vbat_mv = auxadc_vbat_mv(raw);
                 if (g_vbat_mv != 0u) g_batt_valid = 1u;

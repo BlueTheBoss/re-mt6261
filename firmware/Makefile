@@ -19,11 +19,11 @@ RAM_LDFLAGS := $(LDFLAGS)
 
 # Layer 1 + 2 glue: CPU/boot bring-up and the superloop (main.c is the
 # composition root until Phase B/C split it). Hardware drivers come from hal/.
-RAM_SRCS := boot/start.S hal/usb_serial.c hal/lcd.c hal/headset.c main.c
+RAM_SRCS := boot/start.S hal/usb_serial.c hal/lcd.c main.c
 
 # Layer 3 HAL + Layer 4 services + FreeRTOS kernel (flash build).
 FLASH_SRCS := $(RAM_SRCS) \
-              services/fonts.c \
+              services/fonts.c hal/headset.c \
               hal/keypad.c hal/i2c.c hal/btif.c hal/fm.c \
               hal/sd.c hal/audio.c hal/irq.c services/log.c \
               kernel/port/port.c kernel/tasks.c kernel/queue.c kernel/semaphore.c
@@ -33,7 +33,7 @@ FLASH_SRCS := $(RAM_SRCS) \
 RAM_SCHED_SRCS := $(RAM_SRCS) \
                   hal/irq.c \
                   kernel/port/port.c kernel/tasks.c
-RAM_SCHED_CFLAGS := $(CFLAGS) -DFLASH_BUILD -DRAM_SCHED_TEST -DENABLE_SCHEDULER -DconfigTOTAL_HEAP_SIZE=640u -DSCHED_STACK_HB=48u -DSCHED_STACK_USB=64u -Oz
+RAM_SCHED_CFLAGS := $(CFLAGS) -DFLASH_BUILD -DRAM_SCHED_TEST -DENABLE_SCHEDULER -DconfigTOTAL_HEAP_SIZE=576u -DSCHED_STACK_HB=48u -DSCHED_STACK_USB=64u -Oz
 
 # One-shot PSRAM history dumper (docs/STOCK_RE.md §14): flash-booted payload
 # that streams the LZMA preset-dict history buffer over USB. Not in `all`.
