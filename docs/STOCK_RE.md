@@ -1136,6 +1136,25 @@ order). HW dump (v1) captured the *other* segment (pre-fill zeros,
   `0xEAxx` private-use glyph IDs + pointer pages — **font/shaping
   tables, not language packs** (15 language names from primary
   chunk60 occur nowhere in sec-main; only `English`/`Chinese` in tail).
+**Window-model correction (agent-13 addendum, H):** agent-6 inverted
+the two LZMA window segments. Segment select in decoder `0x1006207C`
+(`ldrhi→ctx24 / ldrls→ctx20`): logical positions `<0x17F8E0` read
+**ctx24 scratch `0x1024C800`**; output positions read/write ctx20
+(`0xF00E8BEC+pos` = dest onward). The history segment at
+`0xF00E8BEC` is **never read for dict bytes** (segment-swap Unicorn
+tests: dict-in-scratch/history=anything → full decode; dict-in-
+history/scratch=zero → 361 B fail). Scatter passes
+(`0x10060138`/`0x10060250`, verbatim segment tables in agent-13 §9.3)
+actually **zero** the history span (memsets ending exactly at dest).
+Dict fill is the **ALICE HW engine** (`0xA0520000` FIFO, via reset
+`0x1000A7CC blx 0x10019DD8` → builder `0x1001B44C` mode 102 →
+engine `0x1001D3C4` → scratch, poll `+52`, then `BLX 0x1024C948`
+@`0x1000A7E4`). Dict file `secmain/dict_alice2_hw_untrans.bin` is
+byte-identical to `alice2_decomp_translated.bin` (sha256
+`f236ca9051…`) — HW output *is* the branch-translated stream.
+HW v1 capture analysed: only {0x00,0x20} periodic bus pattern
+(uninitialised PSRAM pre-EMI-init), 7.56% equal to dict by coincidence;
+after scatter zeroes applied it is all-zero. No CPU fill to replicate.
 - Tail `0x160000–0x166FDC`: pointer tables, T9-like syllable tables,
   charset/MIME strings, **engineer AT list** (`AT^MSDC, AT+ELED,
   AT+EMOD, AT+ELEDG, AT+EMVI, AT+EMBKL, AT+ELCM, AT+EMFM, AT%CUSTOM,
@@ -1372,9 +1391,16 @@ decode short/error → wrong region captured (check `remap=` in
 HISTREADY; mirror reads are remap-independent, so a short decode
 means the scatter-load layout differs from agent-6's model — then
 agent A's static reconstruction (§13.1) is the fallback).
-**Update:** agent-13 reconstructed the dict statically (ALICE_2 output,
-§13.1) — sec-main decoded without HW; the HW dump is no longer needed
-for this (kept as fallback spec in agent-13 §7).
+**Update (resolved):** agent-13 proved the history segment is never
+read (segment-select inversion, §13.1) and decoded sec-main fully
+statically — dict = ALICE_2 HW output @`0x1024C800`, fill by the HW
+engine (`0xA0520000`) during the reset alice wrapper. The v1 HW
+capture (pre-fill bus pattern) is therefore superseded; a v2
+confirmation dump would break after the alice wrapper returns
+(~`0x1000A7E4`) and read `0x1024C800` len `0x17F8E0` (expected sha256
+`f236ca9051…`, identical to `alice2_decomp_translated.bin`) plus dest
+after `F_ca` (expected `9d303042…`) — full spec in agent-13 §9.5.
+No CPU fill function needs replicating.
 
 **Timing correction (HW capture v1, 2026-12-08):** the v1 dumper reads
 at MAUI entry and captured `psram_history.bin` (sha256 `ad2220f3…`,
