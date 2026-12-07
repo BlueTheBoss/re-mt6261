@@ -1041,10 +1041,12 @@ int main(void) {
     dbg_stage = 4u;
     boot_usb_log("superloop");
 
-#if defined(FLASH_BUILD)
-    /* ---- FreeRTOS startup (flash + RAM-sched builds) ----
-     * If the scheduler starts, it never returns; the superloop below
-     * is the fallback. */
+#if defined(FLASH_BUILD) && defined(ENABLE_SCHEDULER)
+    /* ---- FreeRTOS startup (opt-in: RAM-sched test target only) ----
+     * irq_init() wedges on the PSRAM vector copy in flash boot too
+     * (observed: homescreen then no USB). Default flash boot goes
+     * straight to the proven superloop below. RAM_SCHED_CFLAGS defines
+     * ENABLE_SCHEDULER to keep testing the scheduler path. */
     {
         uint32_t cmask = 0u;
         irq_init();
