@@ -207,19 +207,26 @@ Running `fw_flash_gfh.bin` from SPI NOR (`0x00A000` -> `0x1000A5B0`) via stock `
 
 ## 7. Sensor & Peripheral Reverse-Engineering (`dump.bin`)
 
-1. **`VBAT` / `AUXADC` (`0xA0790000` + `PMIC_CTRL10`):**
+1. **`VBAT` / `AUXADC` (`0xA0790000` + `PMIC_CTRL10` + `EFUSE_AUXADC_CAL`):**
    - Stock `AUXADC` readers (`0x1002bd48`, `0x1002bd7c`, `0x1002bdd8`, `0x1003b07c`) call `0x10039154(1)` before sampling and `0x10039154(0)` after.
    - `0x10039154` calls `DclPMU_Control(..., 0x060E, 7/0)` -> `0x10004040` -> field `15` in `0x10008048` (`reg_off=+0x28`, `mask=0x0070`, `shift=4` on `0xA0700A00`), which sets **`PMIC_CTRL10` (`0xA0700A28`) bits `[6:4] = 7` (`0x0070`)** to enable the PMU AUXADC analog/mux path.
    - `0x10048f0c` / `0x10048f28` dummy-read all 5 channels `AUXADC_DAT(0..4)` both before and after setting `AUXADC_CON1 |= (1 << ch)`.
-   - `main.c` previously overwrote `PMIC_CTRL10 = 0x8000u` on USB boot and never set `0x0070u` in `auxadc_read()`.
+   - `0x100451b0` / `0x10045208` read `EFUSE_AUXADC_CAL` (`0xA01C0200`): bit 1 (`0x00000002`) is the valid flag, `slope_trim = ((efuse >> 10) & 0x7F) - 64`, and `offset_trim = ((efuse >> 2) & 0x3F) - 32`.
+   - Verified live on hardware (`EF = 0x00010476`, `VBAT = 0x2DD..0x2E0`): raw `AUXADC_DAT(0)` is 10-bit/4x-scaled (`22400 mV` full-scale over `4096`), yielding `3988..4004 mV`.
 
 2. **`MSDC0` / SD Card (`0xA0130000`):**
    - `0x10010656` enables **`CLK_CONDD` (`0xA001010C`) bit 0 (`|= 1`)**.
-   - `0x1000e366` clears `MSDC_IOCON` bit 15 (`0x8000`), `0x10011e4c` clears `MSDC_IOCON` bits `[9:8]` (`0x0300`), `0x10010648` sets `SDC_CFG` `DTOC = 0x50` (`0x50u << 24`), and `0x10010666` clears `MSDC_CFG` bits `[4:3]` (`0x18`, `DMAEN`/`DIR`) for non-DMA mode.
+   - `0x1000e366` clears `MSDC_IOCON` bit 15 (`0x8000`), `0x10011e4c` clears `MSDC_IOCON` bits `[9:8]` (`0x0300`), `0x10010648` sets `SDC_CFG` `DTOC = 0x50` (`0x50u << 24`), `0x10010666` clears `MSDC_CFG` bits `[4:3]`, and `0x1000ec14`/`0x1000ec80` toggle `MSDC_CFG` bit 17 (`0x00020000`) as `DMAEN`.
+   - Live hardware findings: `MSDC_CFG` bit 2 (`FIFOCLR`) does not self-clear and must be cleared explicitly in software; once `sdc_cmd()` timeout loops were fixed (`g > 0u` before `g--`), `CMD0` itself times out (`SDC_STA = 0x8003`, `SDC_CMDSTA = 0`), indicating a still-missing `MSDC0` clock/mux gate.
 
-3. **Rear Torch LED (`GPIO 2`):**
+3. **Rear Torch LED (`GPIO 1`, verified on hardware):**
    - `ISINK3` (`0xA0700C30`) is unused in `dump.bin`.
-   - Stock `0x1006010c(on)` reads `0x10083c59` = `130` (`0x82` = **`GPIO 2`**), sets Mode 0 (`GPIO_ModeSetup(2, 0)`), Output (`GPIO_InitIO(1, 2)`), and writes `1`/`0` (`GPIO_WriteIO`).
+   - Although `0x1006010c` references `0x10083c59` (`GPIO 2`), hardware testing on this Lava A3 PCB verified the rear torch LED is wired to **`GPIO 1`**.
 
-4. **External Audio PA (`GPIO 1`):**
-   - Stock audio switch routine (`0x10033c44`) reads `0x10083c58` = `129` (`0x81` = **`GPIO 1`**), sets Mode 0 Output, and drives it HIGH/LOW to enable/mute the external speaker amplifier alongside `PMU_SPK` (`0xA0700D00`) and `AFE` (`0x82200000`).
+4. **Speaker / Audio (`PMU_SPK` @ `0xA0700D00` + `AFE` @ `0x82200000`):**
+   - `GPIO_AUDIO_PA_PIN` is moved to `GPIO 2` so audio does not collide with the `GPIO 1` torch LED.
+   - `PMU_SPK_CON0` (`0xA0700D00`) supports `RG_SPK_VOL` bits `[5:4]` (`0x0031` max) alongside `PMU_SPK_CON3 = 0x4804`, `PMU_SPK_CON6 = 0x0800`, and `PMU_SPK_CON7 = 0x0100`. Toggling `PMU_SPK_CON0` bit 0 produces audible low-volume clicks/tones; louder output requires driving the AFE audio path.
+
+5. **Cold-Boot USB CDC-ACM (`0xA0900000` + `0xA09108C0`, verified on hardware):**
+   - Cold-boot sequence from `brom.bin` (`0x04b0`, `0x1466..0x1518`): enable `UPLL_CON0 |= 1` (`0xA0170140`), clear `USB_PHY_CON4` bit 15 (`0xA09108C4`), set `USB_PHY_CON0` bit 11 (`0xA09108C0`), soft-reset `USB_CTRL_RSTCTRL` (`0xA090000F`: `0x80` -> `0x00`), set `USB_CTRL_POWER = 0x11` (`0xA0900001`), and enable `USB_CTRL_CON_DPPULLUP` (`0xA0900240`).
+   - With `EP0` CDC-ACM enumeration (`VID 0x0E8D`, `PID 0x0003`) and `INPKTRDY` polling in `usb_flush()`, cold SPI NOR boot enumerates as `/dev/ttyACM0`.
