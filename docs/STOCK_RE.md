@@ -1281,3 +1281,15 @@ decode short/error → wrong region captured (check `remap=` in
 HISTREADY; mirror reads are remap-independent, so a short decode
 means the scatter-load layout differs from agent-6's model — then
 agent A's static reconstruction (§13.1) is the fallback).
+
+**Timing correction (HW capture v1, 2026-12-08):** the v1 dumper reads
+at MAUI entry and captured `psram_history.bin` (sha256 `ad2220f3…`,
+FNV `B980AB45` OK on-device) is **75% zeros, only bytes {0x00,0x20}** —
+the history buffer is filled *after* entry during MAUI early init
+(before `F_ca`), not by EXT scatter. All placements of this capture
+decode only 361 B (identical to zero-dict). Agent A is locating the
+fill site (memcpy into `0xF00E8BEC` in early init); v2 dumper must
+run *after* that copy (call/replicate it, then dump). The scratch
+peek @`0x1024C800` also hangs the block (device-side) — non-fatal,
+history saves first. Static reconstruction from the fill source may
+make a v2 HW dump unnecessary.
