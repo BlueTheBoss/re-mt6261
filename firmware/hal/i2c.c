@@ -1,0 +1,114 @@
+#include "hal/i2c.h"
+#include "hal/mt6261.h"
+#include "services/log.h"
+
+/* MT6261 HW I2C master @ 0xA0120000 — register sequence mirrors the
+ * stock primary transfer function 0x1004903C (re-derived from
+ * dump.bin disasm; see docs/STOCK_RE.md camera/I2C notes):
+ *
+ * Common setup (every transfer):
+ *   [+0x38] = 1
+ *   [+0x0C] = 15
+ *   [+0x08] = (x & ~6) | 1
+ *   [+0x20] bits[5:0] = 32 (TX div-1), bits[10:8] = 1 (TX presc-1),
+ *           all other bits preserved (divider helper 0x100454A0
+ *           output for speed word 100: elem8=1, elem9=32)
+ *   [+0x18] low byte = 1 (data width), high byte preserved
+ * Write branch (elem3=0): [+0x48] bit0=0, [+0x10] bic bit1
+ * Read  branch (elem3=1): [+0x48] bits[10:8]=0 (RX div-1=8 masked to
+ *   3 bits by stock), bits[14:12]=7 (RX presc-1), bit0=1,
+ *   [+0x10] |= bit1
+ * Tail (both): [+0x10] bic bits 4 and 2; [+0x04] low byte =
+ *   slave&~1 (write) or slave|1 (read), high byte preserved;
+ *   [+0x14] = byte count; TX bytes pushed to DATA port [+0x00]
+ *   (write only); start [+0x24] = 1; completion = [+0x0C] bit15.
+ *
+ * RX drain in stock is ISR-driven (ctx buffer in RAM); this polled
+ * version pops the DATA port after done. The exact busy/done
+ * polling semantics and FIFO pop order still need one HW
+ * confirmation pass (cam10 diagnostic, docs/STOCK_RE.md §14.2):
+ * poll below waits for bit15 clear (busy) then set (done) so a
+ * still-idle-high bit15 right after start cannot fake completion. */
+
+#define I2C_BASE        0xA0120000u
+#define I2C_DATA        REG16(I2C_BASE + 0x00u)
+#define I2C_SLAVE       REG16(I2C_BASE + 0x04u)
+#define I2C_CTRL08      REG16(I2C_BASE + 0x08u)
+#define I2C_STA0C       REG16(I2C_BASE + 0x0Cu)
+#define I2C_CTRL10      REG16(I2C_BASE + 0x10u)
+#define I2C_LEN14       REG16(I2C_BASE + 0x14u)
+#define I2C_TIM18       REG16(I2C_BASE + 0x18u)
+#define I2C_TIM20       REG16(I2C_BASE + 0x20u)
+#define I2C_START24     REG16(I2C_BASE + 0x24u)
+#define I2C_EN38        REG16(I2C_BASE + 0x38u)
+#define I2C_RXCFG48     REG16(I2C_BASE + 0x48u)
+
+static void i2c_common_setup(void) {
+    I2C_EN38 = 1u;
+    I2C_STA0C = 15u;
+    I2C_CTRL08 = (uint16_t)((I2C_CTRL08 & (uint16_t)~0x0006u) | 0x0001u);
+    I2C_TIM20 = (uint16_t)((I2C_TIM20 & (uint16_t)~0x073Fu) | 32u |
+                           (1u << 8));
+    I2C_TIM18 = (uint16_t)((I2C_TIM18 & 0xFF00u) | 1u);
+}
+
+static int i2c_poll_done(void) {
+    uint32_t to = 400000u;
+    while (to-- && ((I2C_STA0C & 0x8000u) != 0u)) {
+    }
+    to = 400000u;
+    while (to-- && ((I2C_STA0C & 0x8000u) == 0u)) {
+    }
+    return to ? 0 : -1;
+}
+
+static int i2c_write_phase(uint8_t slave_byte, const uint8_t *buf,
+                           uint32_t len) {
+    i2c_common_setup();
+    I2C_RXCFG48 = (uint16_t)(I2C_RXCFG48 & (uint16_t)~0x0001u);
+    I2C_CTRL10 = (uint16_t)(I2C_CTRL10 & (uint16_t)~0x0002u);
+    I2C_CTRL10 = (uint16_t)(I2C_CTRL10 & (uint16_t)~0x0014u);
+    I2C_SLAVE = (uint16_t)((I2C_SLAVE & 0xFF00u) | (slave_byte & (uint8_t)~1u));
+    I2C_LEN14 = (uint16_t)len;
+    for (uint32_t i = 0; i < len; i++) {
+        I2C_DATA = buf[i];
+    }
+    I2C_START24 = 1u;
+    return i2c_poll_done();
+}
+
+void i2c_hw_init(void) {
+    /* Clock gate: CTL1 bit6 (as written by stock I2C init path). */
+    REG32(CONFIG_BASE + 0x0324u) = (1u << 6);
+    i2c_common_setup();
+}
+
+int i2c_hw_write(uint8_t slave_byte, const uint8_t *buf, uint32_t len) {
+    if (len == 0u || len > 0xFFFFu) return -2;
+    return i2c_write_phase(slave_byte, buf, len);
+}
+
+int i2c_hw_read(uint8_t slave_byte, uint8_t *buf, uint32_t len) {
+    if (len == 0u || len > 0xFFFFu) return -2;
+    i2c_common_setup();
+    I2C_RXCFG48 = (uint16_t)((I2C_RXCFG48 & (uint16_t)~0x7701u) |
+                             (7u << 12) | 1u);
+    I2C_CTRL10 = (uint16_t)(I2C_CTRL10 | 0x0002u);
+    I2C_CTRL10 = (uint16_t)(I2C_CTRL10 & (uint16_t)~0x0014u);
+    I2C_SLAVE = (uint16_t)((I2C_SLAVE & 0xFF00u) | (slave_byte | 1u));
+    I2C_LEN14 = (uint16_t)len;
+    I2C_START24 = 1u;
+    int rc = i2c_poll_done();
+    if (rc != 0) return rc;
+    for (uint32_t i = 0; i < len; i++) {
+        buf[i] = (uint8_t)I2C_DATA;
+    }
+    return 0;
+}
+
+int i2c_hw_read_regs(uint8_t slave_byte, uint8_t reg, uint8_t *buf,
+                     uint32_t len) {
+    int rc = i2c_write_phase(slave_byte, &reg, 1u);
+    if (rc != 0) return rc;
+    return i2c_hw_read(slave_byte, buf, len);
+}
