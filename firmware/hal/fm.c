@@ -36,7 +36,7 @@ uint16_t fspi_read(uint8_t reg) {
     FSPI_REG = (uint16_t)(reg + 0x100u);
     FSPI_R14 = 0u;
     FSPI_CMD = 1u;
-    (void)fspi_spin();
+    if (fspi_spin() != 0) return 0xFFFFu;   /* timeout: stale data invalid */
     return FSPI_RVAL;
 }
 

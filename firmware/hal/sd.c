@@ -130,7 +130,9 @@ static uint32_t rd32(const uint8_t *p) {
 }
 
 static void parse_fat32(void) {
-    uint32_t sec32[128];
+    /* Static, not stack: 512 B would overflow task stacks (vUSBTask
+     * calls sd_init via console). Single-threaded console use only. */
+    static uint32_t sec32[128];
     uint8_t *sec = (uint8_t *)sec32;
     if (sd_read_sector(0u, sec) != 0) { g_sd.err = 10u; return; }
     g_sd.w0 = rd32(&sec[0]);
@@ -291,7 +293,7 @@ int sd_init(void) {
     parse_fat32();
     if (g_sd.err == 11u) {
         /* Try IOCON[7:0] combinations without blocking */
-        uint32_t sec32[128];
+        static uint32_t sec32[128];   /* static: see parse_fat32 note */
         uint8_t *sec = (uint8_t *)sec32;
         for (uint16_t lo = 1u; lo <= 255u; lo++) {
             MSDC_IOCON = (MSDC_IOCON & ~0xFFu) | (uint32_t)lo;

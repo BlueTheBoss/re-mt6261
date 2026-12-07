@@ -1049,11 +1049,13 @@ int main(void) {
     dbg_run_mask = 0u;
     dbg_create_mask = 0u;
 
+    /* Enable PMU 26 MHz clock before RTC/PMIC access (origin step 3).
+     * Must precede the backlight-off PMU writes below, otherwise the
+     * ISINK write is dropped while the PMU is unclocked. */
+    ANALOG_CG_CLR0 = ANALOG_CG_PMU_F26M;
+
     /* Turn off ISINK backlight immediately (BL1/PMIC may light it on POR) */
     backlight_set(0u);
-
-    /* Enable PMU 26 MHz clock before RTC/PMIC access (origin step 3). */
-    ANALOG_CG_CLR0 = ANALOG_CG_PMU_F26M;
 
     rtc_latch_power();
 

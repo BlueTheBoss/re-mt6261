@@ -20,6 +20,12 @@
 #define BTIF_POLL_LOOPS 2000000u
 
 void btif_init(void) {
+    /* BT clock gates first (stock clock-on Fn 0x1032B3B4 +
+     * prim 0x1002394C): without these the core is unclocked and
+     * every poll below burns its full timeout. */
+    REG32(0xA0010320u) |= 0xA200u;    /* CTL1_CLR: BT 26M|BUS|ARM7 PD bits */
+    REG32(0xA0180804u) |= 0x44u;      /* TOPSM BT clock enables */
+    REG32(0xA0010328u) = 2u;          /* CTL2_CLR bit1: BTIF clock on */
     BTIF_CTRL = 0u;          /* all IRQ off (stock init step 3) */
     BTIF_R48 = 1u;
     BTIF_R4C = 1u;

@@ -8,8 +8,11 @@
 #define AUDIO_CG_CLR2      REG16(0x82C00028u)
 #define AUDIO_CG_CLR4      REG16(0x82C00038u)
 
-/* AFE (Audio Front-End @ 0x82200000) */
-#define AFE_BASE           0x82200000u
+/* AFE (Audio Front-End @ 0x82CD0000 — HW-verified base, STOCK_RE
+ * §14.2-P7; 0x82200000 is a DSP DPRAM bank, not the AFE. The
+ * +0x00/+0x08/+0x10/+0x24 offsets below are fernly names unverified
+ * against this base — re-verify on HW before wiring callers.) */
+#define AFE_BASE           0x82CD0000u
 #define AFE_MCU_CON0       REG16(AFE_BASE + 0x0000u)
 #define AFE_MCU_CON1       REG16(AFE_BASE + 0x0004u)
 #define AFE_AMCU_CON0      REG16(AFE_BASE + 0x0008u)

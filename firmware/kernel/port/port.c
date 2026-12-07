@@ -171,6 +171,10 @@ void vPortFree(void *pv) {
     if (blk >= (uint32_t)configTOTAL_HEAP_SIZE) return;
     portENTER_CRITICAL();
     if (xHeapInited == 0u) heap_init_locked();
+    if ((HEAP_W(blk) & HEAP_USED_BIT) == 0u) {
+        portEXIT_CRITICAL();
+        return;   /* double free: block already on the free list */
+    }
     HEAP_W(blk) = HEAP_W(blk) & ~HEAP_USED_BIT;
     HEAP_W(blk + 4u) = xFreeListHead;
     xFreeListHead = blk;

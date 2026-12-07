@@ -358,7 +358,7 @@ void irq_disable(void) {
 
 void irq_register_gpt(void (*fn)(void)) {
     gpt_handler = fn;
-    IRQ_SENS_CLR0 = (1u << IRQ_GPT_CODE);  /* edge-sensitive (DZ09 GPT_RegisterInterrupt) */
+    IRQ_SENS_SET0 = (1u << IRQ_GPT_CODE);  /* level-sensitive (stock SetSensitivity writes SENS_SET) */
     IRQ_MASK_CLR0 = (1u << IRQ_GPT_CODE);
     IRQ_FSEL0 &= ~(1u << IRQ_GPT_CODE);  /* IRQ mode, not FIQ */
 }
