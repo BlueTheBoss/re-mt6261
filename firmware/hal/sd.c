@@ -62,12 +62,18 @@ static int sdc_cmd(uint8_t cmd, uint32_t arg, uint8_t resp_type, uint16_t blk_le
     (void)SDC_DATSTA;
     SDC_ARG = arg;
 
+    /* Stock CMD templates (0x10037FBC, e.g. CMD17 = 0x891):
+     * [5:0] cmd, [7] GO/start, [9:8] resp-type bits (folded into
+     * resp_type<<7 below, preserving the patterns CMD0-7 already
+     * worked with), [12:11] DTYP (01 = single block when blk_len>0),
+     * [13] RW (write). Block length is NOT in SDC_CMD — it lives in
+     * BLKLEN (SDC_CFG+0x20 bits[11:0]), set by the caller. The old
+     * blk_len<<16 here was wrong and is a prime CMD17-hang suspect. */
     uint32_t c = (uint32_t)(cmd & 0x3Fu);
     c |= ((uint32_t)(resp_type & 0x7u) << 7);
     if (blk_len > 0u) {
         c |= (1u << 11); /* DTYPE = single block */
         if (!is_read) c |= (1u << 13); /* RW = write */
-        c |= ((uint32_t)(blk_len & 0xFFFu) << 16);
     }
     SDC_CMD = c;
 
@@ -86,29 +92,32 @@ static int sdc_cmd(uint8_t cmd, uint32_t arg, uint8_t resp_type, uint16_t blk_le
     return 0;
 }
 
-int sd_read_sector(uint32_t lba, uint8_t *buf512) {
-    if (!g_sd.present) return -1;
+/* GDMA channel for SD reads. Stock takes the channel from its ctx
+ * (+0x3C byte, init-time value UNKNOWN from flash); BTIF stock uses
+ * 15/16 and our LCD ROI engine does not use GDMA, so 2 is free here.
+ * If the GDMA-done bit never clears on HW, try other channels —
+ * first thing to check in the morning test (docs/OVERNIGHT.md). */
+#define SD_GDMA_CHAN    2u
+#define GDMA_BASE       0xA0070000u
+
+static int sd_read_sector_pio(uint32_t lba, uint8_t *buf512) {
     uint32_t addr = g_sd.sdhc ? lba : (lba << 9);
     msdc_clear_fifo();
     if (sdc_cmd(17u, addr, 1u, 512u, 1u) != 0) return -2;
 
-    g_sd.sta = MSDC_STA;
     uint32_t *dst = (uint32_t *)buf512;
     uint8_t datrdy = 0u;
-    uint32_t sta0 = 0u;
     for (uint32_t i = 0; i < 128u; i++) {
         uint32_t g = 20000u;
-        while ((MSDC_STA & 0x02u) && !(MSDC_STA & 0x04u) && g > 0u) { /* wait while BE and !DRQ */
+        while ((MSDC_STA & 0x02u) && !(MSDC_STA & 0x04u) && g > 0u) {
             g--;
-            uint32_t dsta = SDC_DATSTA;      /* clear-on-read: latch DATRDY & errors */
+            uint32_t dsta = SDC_DATSTA;
             if (dsta & 0x01u) datrdy = 1u;
-            if (dsta & 0x06u) return -3; /* DATTO / DATCRCERR */
+            if (dsta & 0x06u) return -3;
         }
         if (g == 0u) return -4;
         dst[i] = MSDC_DAT;
-        if (i == 0u) sta0 = MSDC_STA;
     }
-    /* Wait for data transfer complete (DATRDY bit 0) or idle */
     uint32_t g2 = 20000u;
     while (((SDC_STA & 0x01u) || !datrdy) && g2 > 0u) {
         g2--;
@@ -117,8 +126,65 @@ int sd_read_sector(uint32_t lba, uint8_t *buf512) {
         if (dsta & 0x06u) return -5;
     }
     if (g2 == 0u) return -6;
-    os_log("SDRD", "s0=%04X w0=%08X w1=%08X w127=%08X", sta0 & 0xFFFFu, dst[0], dst[1], dst[127]);
     return 0;
+}
+
+static int sd_read_sector_dma(uint32_t lba, uint8_t *buf512) {
+    /* Stock sequence (0x1000EC0C read path, subagent excavation):
+     * BLKLEN=512, DMAEN, GDMA armed, ARG, CMD 0x891, CMDSTA wait,
+     * GDMA done, DATSTA wait, DMAEN off, SDC_STA bit4 clear. */
+    uint32_t addr = g_sd.sdhc ? lba : (lba << 9);
+    volatile uint32_t *gd = (volatile uint32_t *)(GDMA_BASE +
+                                                  SD_GDMA_CHAN * 0x100u);
+    SDC_CFG = (SDC_CFG & ~0xFFFu) | 512u;              /* BLKLEN */
+    MSDC_CFG = (MSDC_CFG & ~(0xFu << 24)) | (1u << 24);
+    gd[0x18u / 4u] = 0u;                                /* chan reset */
+    gd[0x20u / 4u] = 0x8000u;
+    gd[0x2Cu / 4u] = (uint32_t)buf512;                  /* dest buffer */
+    gd[0x10u / 4u] = 128u;                              /* word count */
+    gd[0x14u / 4u] = 0x16u;                             /* CON (word mode) */
+    gd[0x18u / 4u] = 0x8000u;                           /* IRQ enable */
+    MSDC_CFG |= (1u << 17);                             /* DMAEN */
+    msdc_clear_fifo();
+    if (sdc_cmd(17u, addr, 1u, 512u, 1u) != 0) {
+        MSDC_CFG &= ~(1u << 17);
+        return -2;
+    }
+    /* GDMA done: status bit ((chan-1)*2) clears when finished. */
+    uint32_t g = 200000u;
+    while (g-- > 0u) {
+        if ((REG32(GDMA_BASE) & (1u << ((SD_GDMA_CHAN - 1u) * 2u))) == 0u) break;
+    }
+    if (g == 0u) {
+        MSDC_CFG &= ~(1u << 17);
+        return -7;
+    }
+    /* Data done: DATSTA low16 nonzero (stock 0x10010DE0). */
+    g = 300000u;
+    uint32_t dsta = 0u;
+    while (g-- > 0u) {
+        dsta = SDC_DATSTA;
+        if (dsta & 0xFFFFu) break;
+    }
+    MSDC_CFG &= ~(1u << 17);
+    if (g == 0u) return -8;
+    if (dsta & 0x02u) return -9;
+    if (dsta & 0x03FCu) return -10;
+    /* Post-read: SDC_STA bit4 clear (stock spins 262144 iterations). */
+    g = 262144u;
+    while (g-- > 0u) {
+        if ((SDC_STA & 0x10u) == 0u) break;
+    }
+    return 0;
+}
+
+int sd_read_sector(uint32_t lba, uint8_t *buf512) {
+    if (!g_sd.present) return -1;
+    g_sd.sta = MSDC_STA;
+    if (((uint32_t)buf512 & 3u) == 0u) {
+        return sd_read_sector_dma(lba, buf512);
+    }
+    return sd_read_sector_pio(lba, buf512);
 }
 
 static uint16_t rd16(const uint8_t *p) {
@@ -277,6 +343,7 @@ int sd_init(void) {
     if (sdc_cmd(2u, 0u, 2u, 0u, 0u) != 0) { g_sd.err = 3u; os_log("SD", "CMD2 fail"); return -3; }
     if (sdc_cmd(3u, 0u, 1u, 0u, 0u) != 0) { g_sd.err = 4u; os_log("SD", "CMD3 fail"); return -4; }
     uint32_t rca = SDC_RESP0 & 0xFFFF0000u;
+    g_sd.rca = rca;
     if (sdc_cmd(7u, rca, 7u, 0u, 0u) != 0) { g_sd.err = 5u; os_log("SD", "CMD7 fail"); return -5; }
     os_log("SD", "rca=%08X ocr=%08X", rca, ocr);
 

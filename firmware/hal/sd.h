@@ -21,6 +21,7 @@ typedef struct {
     uint16_t sig;
     uint32_t w0;
     uint32_t sta;
+    uint32_t rca;
     uint32_t mb_total;
     uint32_t part_lba;
     uint32_t fat_lba;
