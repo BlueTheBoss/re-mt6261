@@ -1476,6 +1476,17 @@ Run via `/dev/ttyACM0` against probe FW (payload `0x3924`). Raw log:
   with the simplified sequence — exact stock PowerOn pin byte
   `*0xF0108830` + CMMCLK mux not replicated). **Presence: probable,
   ID unconfirmed.**
+  **Update (cam3/cam4/cam5, full sequence):** with VCAMA LDO on,
+  CMPDN pulse, CMRST (GPIO25) pulse, CAM bit29, and CAM pins muxed
+  mode1 (MCLK), reads are unchanged: I2C1 NACK; SCCB data pins
+  GPIO27 **and** GPIO28 idle **low despite pullups enabled**
+  (GPIO30 SCL idles high ✓) and return `00 00` on both data pins.
+  Verdict: SCCB data lines are actively held low (module present in
+  standby/reset, or footprint pulldowns) — bitbang ID read does not
+  complete; stock HW-SCCB path (CAM block / `0x1004903C` HW transfer)
+  not replicated in probes. **Presence: probable, ID unconfirmed**;
+  a cam6 with the HW I2C controller (`0xA0120000`, agent-3 §8 helper)
+  is the remaining test if pursued.
 - **P3 `v` baseline + headset in/out (complete):** baseline AUX0/1=`2DB` (VBAT/
   ISENSE track), AUX2=`0C7`, AUX3=`12F`, AUX4=`121`, **AUX5=`000`**,
   AUX7=`025`, AUX8=`024`, AUX6/9–15=`000`. Headset in: AUX5 still `000`,
