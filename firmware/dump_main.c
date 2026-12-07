@@ -86,18 +86,25 @@ int main(void) {
         delay_ms(1u);
     }
 
-    usb_printf("HISTREADY remap=%04X bbpu=%04X\n",
-               (uint32_t)EMI_REMAP, (uint32_t)RTC_BBPU);
-    usb_flush();
-
-    /* Host sync: proceed on 'G' (or after ~10 s regardless). */
-    for (uint32_t t = 0; t < 10000u; t++) {
-        usb_service();
-        if (usb_available()) {
-            (void)usb_getc();
+    /* Repeat HISTREADY until the host syncs with 'G'. The kernel
+     * cdc_acm driver may buffer (and discard on detach) the first
+     * print before the capture script claims the interface. */
+    for (;;) {
+        usb_printf("HISTREADY remap=%04X bbpu=%04X\n",
+                   (uint32_t)EMI_REMAP, (uint32_t)RTC_BBPU);
+        usb_flush();
+        uint8_t got = 0u;
+        for (uint32_t t = 0; t < 500u; t++) {
+            usb_service();
+            if (usb_available()) {
+                got = (uint8_t)usb_getc();
+                break;
+            }
+            delay_ms(1u);
+        }
+        if (got == (uint8_t)'G') {
             break;
         }
-        delay_ms(1u);
     }
 
     const volatile uint8_t *hist = (const volatile uint8_t *)HIST_ADDR;

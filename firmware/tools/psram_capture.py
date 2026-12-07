@@ -36,13 +36,15 @@ class Reader:
         self.con = con
         self.buf = bytearray()
 
-    def fill(self, timeout_s=30.0):
+    def fill(self, timeout_s=120.0):
         t0 = time.time()
         while time.time() - t0 < timeout_s:
             chunk = self.con.read(512, timeout_ms=200)
             if chunk:
                 self.buf += chunk
                 return True
+            if int(time.time() - t0) % 10 == 0:
+                print("  waiting for device data...", flush=True)
         raise TimeoutError("no USB data (is the dumper payload running?)")
 
     def until(self, marker):

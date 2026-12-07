@@ -140,31 +140,23 @@ the module inventory (V, file offsets = VA−`0x10000000`):
   (EN technical 732 strs, EN menu 983 strs, Hindi, Tamil, Telugu,
   Kannada, Gujarati, Punjabi, EN misc + 15 language names whose packs
   live in sec-main). Outputs in `/tmp/opencode/re_work/alice_out/`.
-  **Island A** `0x067074–0x07C487` (~87 KB, entropy 7.95) has **no**
-  LZMA `0x5C` headers and no LZMA-alone headers at standard dict
-  sizes (main-agent scan, 0 hits), no PNG/GIF/JPG magics — format/
-  contents still UNKNOWN (raw bitmap/font data? nonstandard codec?). Plain code/config between islands
+  **Island A** `0x067074–0x07C507` (~87 KB): **15 trailer-described
+  chunks** (13 raw LZMA1 streams with *synthesized* headers — wrapper
+  `0x10045428`, header pool @`0x45478`; 2 stored raw C02/C03), each
+  followed by a 24 B trailer `{A,0,unpacked,self,start,packed_len}`.
+  After decode: BE integer tables expanded to PSRAM (type-4 BE-u24→
+  LE-u32 @`0x82040000+(A<<2)`; type-3/6 BE-u16→LE-u16
+  @`0x82130000/0x82260000+(A<<1)`), paired by selector ID
+  (sel1 `0x10030780` / sel2 `0x100307F8` → helper `0x100465CC`) —
+  font outline/index tables (exact glyph semantics L, consumer in
+  ROM2). Ends `0x7C508` (plain pointer table), not `0x7C488`.
+Plain code/config between islands
   (`0x7C488–0x84BBF`, GPIO struct, `patch/sys_patch_bin_t.c`).
   Loader: chunk-table dispatcher `0x1000F0A4`, 20 B entries, types 0–3;
   LZMA core `0x10046FE0` init / `0x10047084` loop / `0x1006145C` ARM +
   `0x100472CC` Thumb range decoder (textbook LZMA, prob init 1024).
-- Panic/debug: `[%d] Assert fail: Caller Address: 0x%x Line: %d … Product:
-  %s Version: %s BuildTime: %s` @ `0x64238`; SWLA/SWTR tracing, TST ring
-  buffer, memory-dump exception handler. Vectors-to-`fault` behaviour in
-  our FW mirrors stock "assert fail" → exception dump → WDT reset.
-- **Embedded data blobs (V boundaries, E format):** two compressed
-  "islands" inside primary, same descriptor motif (`5C 00 00 40 00 <size>`)
-  as secondary chunk1/DCMGBODY — the DCMG/ALICE_1 family (§8):
-  **Island A** `0x067074–0x07C487` (~87 KB, right after the UTF-16 USB
-  string table @`0x66FC0`), **Island B** `0x084BC0–0x0BA253` (~215 KB,
-  descriptor @`0x84BC0`, end pointer table from `0xBA254`); plain
-  code/config between them (`0x7C488–0x84BBF`, incl. GPIO struct +
-  `patch/sys_patch_bin_t.c` @`0x83422`). No absolute pointers to blob
-  bases — reached via descriptor tables. Contents UNKNOWN (candidates:
-  fonts, MMI resources/images, language packs). A single `WAVE` header
-  sits in the trailing plain region @`0xBD768` (RIFF, zero sizes —
-  MTK resource-template entry, not a playable file).
-
+  A single `WAVE` header sits in the trailing plain region @`0xBD768`
+  (RIFF, zero sizes — MTK resource-template entry, not a playable file).
 ### 3.1 MAUI module/task name tables (V)
 
 Three parallel name arrays at flash `0xBA963–0xBAE77` (index = module ID):
@@ -1090,7 +1082,22 @@ CC/SS/SMS/GAS, SIM, GPRS) mapped against OsmocomBB protocol structures.
 
 ### 13.1 Sec-main preset-dictionary reconstruction (13_secmain_dict)
 
-### 13.2 Island A format (14_island_a)
+### 13.2 Island A format (14_island_a) — CRACKED
+
+15 chunks `0x67074–0x7C507`: 13 raw LZMA1 (props `0x5C`, dict 4 MiB,
+no stored header — synthesized by wrapper `0x10045428` from pool
+@`0x45478`) + 2 stored (C02/C03). 24 B trailers
+`{A,0,unpacked_B,self_VA,start_VA,packed_len}` (12 B for stored).
+Loader: selectors `sel1 0x10030780`/`sel2 0x100307F8` → helper
+`0x100465CC` → LZMA wrapper, called from `0x1005B8A0`; selector map
+(5,7,24,25,30,6001–6003) pairs type-4 + type-3 chunks (+type-6 only
+for selector 5). Post-decode expansion (no ALICE layer): type-4
+BE-u24→LE-u32 @`0x82040000+(A<<2)`, type-3/6 BE-u16→LE-u16
+@`0x82130000/0x82260000+(A<<1)`. Contents: font/resource tables
+(smooth ±32767 curves, shared prefixes C11/C12/C13) — glyph
+semantics L pending ROM2 consumer. Outputs:
+`/tmp/opencode/re_work/island_a/` (packed/out/expanded + manifest).
+End corrected: trailer15 ends `0x7C507`, plain table from `0x7C508`.
 
 ### 13.3 ALICE₂ leftovers: camera slave/G2D/DMA/ISINK/headset/GDI (15_alice2_leftovers)
 
@@ -1113,7 +1120,8 @@ extracted, LAPDm code, all L3 FSM internals + RR/MM/CC/SMS msg-IDs
 (only the 2 GAS strings are literal), SIM/USIM protocol (ATR/EF/APDU),
 remaining 15 language packs (Assamese…Bodo), MMI screens/menu trees,
 BT ME dispatch + script-parm filler *iff* they live in sec-main,
-music DSP internals *iff* they live in sec-main. Pointers into
+music DSP internals *iff* they live in sec-main. (Island A is **resolved** —
+raw-LZMA chunks, §13.2 — and is not behind this blocker.) Pointers into
 sec-main are proven (task entries, handler pools); bytes are not
 readable until decoded (§14.1). Follow-up RE after decode is queued
 in §9.7/§12.
