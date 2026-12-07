@@ -489,6 +489,54 @@ static void probe_camera_powered(void) {
     }
 }
 
+static void probe_camera_powered2(void) {
+    /* cam4: VCAMA LDO on + stock PowerOn pulse + ID reads on I2C1,
+     * SCCB(30/27) and SCCB(30/28), with idle-level prints. */
+    uint32_t *mode3 = (uint32_t *)(GPIO_BASE + 0x0C30u);
+    uint16_t *vcama = (uint16_t *)(PMU_BASE + 0x0130u);
+    *vcama = (uint16_t)(*vcama | 0x0801u);                       /* VCAMA EN|SS_BYPASS */
+    delay_ms(5u);
+    *mode3 = (*mode3 & ~(0xFu << 8)) | (1u << 8);                /* pin26 mode1 */
+    REG32(GPIO_BASE + 0x0004u) = (1u << 26);
+    REG32(GPIO_BASE + 0x0304u) = (1u << 26);
+    delay_ms(5u);
+    REG32(0xA0420000u) |= (1u << 29);                            /* CAM bit29 */
+    delay_ms(5u);
+    REG32(GPIO_BASE + 0x0308u) = (1u << 26);
+    delay_ms(2u);
+    REG32(GPIO_BASE + 0x0304u) = (1u << 26);
+    delay_ms(5u);
+    REG32(GPIO_BASE + 0x0308u) = (1u << 26);
+    delay_ms(1u);
+    *mode3 = (*mode3 & ~((0xFu << 12) | (0xFu << 16) | (0xFu << 20) | (0xFu << 24))) |
+             ((1u << 12) | (1u << 16) | (1u << 20) | (1u << 24));
+    delay_ms(20u);
+    uint8_t b[2] = {0u, 0u};
+    bb_setup_pin(43u); bb_setup_pin(44u);
+    usb_printf("CAM4 idle SDA44=%u SCL43=%u\n",
+               (uint32_t)bb_read(44u), (uint32_t)bb_read(43u));
+    if (i2c_read_regs(44u, 43u, 0x40u, 0xF0u, b, 2u)) {
+        usb_printf("CAM4 I2C1: F0=%02X F1=%02X\n", (uint32_t)b[0], (uint32_t)b[1]);
+    } else {
+        usb_printf("CAM4 I2C1: NACK\n");
+    }
+    bb_setup_pin(27u); bb_setup_pin(30u);
+    usb_printf("CAM4 idle SDA27=%u SCL30=%u\n",
+               (uint32_t)bb_read(27u), (uint32_t)bb_read(30u));
+    if (i2c_read_regs(27u, 30u, 0x40u, 0xF0u, b, 2u)) {
+        usb_printf("CAM4 SCCB27: F0=%02X F1=%02X\n", (uint32_t)b[0], (uint32_t)b[1]);
+    } else {
+        usb_printf("CAM4 SCCB27: NACK\n");
+    }
+    bb_setup_pin(28u);
+    usb_printf("CAM4 idle SDA28=%u\n", (uint32_t)bb_read(28u));
+    if (i2c_read_regs(28u, 30u, 0x40u, 0xF0u, b, 2u)) {
+        usb_printf("CAM4 SCCB28: F0=%02X F1=%02X\n", (uint32_t)b[0], (uint32_t)b[1]);
+    } else {
+        usb_printf("CAM4 SCCB28: NACK\n");
+    }
+}
+
 #endif /* RAM_SCHED_TEST */
 
 static void usb_handle_line(const char *line) {
@@ -529,6 +577,8 @@ static void usb_handle_line(const char *line) {
 #ifndef RAM_SCHED_TEST
     } else if (line[0] == 's' && line[1] == 'c' && line[2] == 'a' && line[3] == 'n') {
         probe_i2c_scan();
+    } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && line[3] == '4') {
+        probe_camera_powered2();
     } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && (line[3] == '2' || line[3] == '3')) {
         probe_camera_powered();
     } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && line[3] == '\0') {
