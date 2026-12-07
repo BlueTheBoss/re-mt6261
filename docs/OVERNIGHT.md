@@ -41,6 +41,14 @@ Default flash build + RAM-sched builds verified after every chunk.
   `0xF0388150`) — see STOCK_RE correction. Implemented
   `services/lapdm.c` core with L1 callback seam. RX parser/T200
   delivery in stock still U; L1/DSP is the air-interface blocker.
+- **Scheduler safety** (audit P0): per-mode stacks carved in all
+  linker scripts (SVC top −512 IRQ / −128 ABT / −128 UND; FIQ
+  shares UND); FIQ/UND/prefetch thunk double-LR-subtract removed;
+  GPT1 ISR is now the primary tick source with a double-count-
+  guarded GPT4 poll fallback in the switch-context spin.
+- **Torch** on GPIO1 (console `t` toggle) + `HS:` field on the
+  homescreen. END-key polarity + torch polarity assumed, verify
+  in morning queue (steps 4–5).
 
 ## Morning HW queue (exact order)
 
@@ -67,10 +75,9 @@ Default flash build + RAM-sched builds verified after every chunk.
 
 ## Known unknowns / not done
 
-- Per-mode IRQ stacks (audit P0.1) — start.S loads one `_stack_top`
-  for all modes; do before any IRQ-enabled shipping use.
-- Tick ISR: still poll-based in switch-context (audit P0.3);
-  GPT1 delivery unverified. In sched test, watch tick advance.
+- Per-mode IRQ stacks: DONE this run (see Landed). Tick ISR is
+  now primary (GPT4 poll fallback retained, guarded); GPT1
+  delivery still unverified — watch tick advance in sched test.
 - Vectors at 0x0 in default (non-scheduler) flash build come from
   BROM/EXT, not us — crash_rec may not fire (audit P1.1). Peek
   `p0` at 0x0 in both boots to see what's actually there.
