@@ -660,6 +660,61 @@ static void probe_camera_hw(void) {
                (uint32_t)*r20, (uint32_t)*r24);
 }
 
+static void probe_camera_hw2(void) {
+    /* cam7: single-start queued HW-I2C read ([0x80,reg,0x81], drain DATA x6),
+     * for reg F0 and F1, after stock PowerOn. */
+    uint32_t *mode3 = (uint32_t *)(GPIO_BASE + 0x0C30u);
+    uint16_t *vcama = (uint16_t *)(PMU_BASE + 0x0130u);
+    *vcama = (uint16_t)(*vcama | 0x0801u);
+    delay_ms(5u);
+    *mode3 = (*mode3 & ~(0xFu << 8)) | (1u << 8);
+    REG32(GPIO_BASE + 0x0004u) = (1u << 26);
+    REG32(GPIO_BASE + 0x0304u) = (1u << 26);
+    delay_ms(5u);
+    REG32(0xA0420000u) |= (1u << 29);
+    delay_ms(5u);
+    REG32(GPIO_BASE + 0x0308u) = (1u << 26);
+    delay_ms(2u);
+    REG32(GPIO_BASE + 0x0304u) = (1u << 26);
+    delay_ms(5u);
+    REG32(GPIO_BASE + 0x0308u) = (1u << 26);
+    delay_ms(1u);
+    *mode3 = (*mode3 & ~((0xFu << 12) | (0xFu << 16) | (0xFu << 20) | (0xFu << 24))) |
+             ((1u << 12) | (1u << 16) | (1u << 20) | (1u << 24));
+    delay_ms(20u);
+    REG32(GPIO_BASE + 0x0C50u) |= (1u << 12) | (1u << 16);
+    REG32(CONFIG_BASE + 0x0324u) = (1u << 6);
+    volatile uint16_t *r08 = (volatile uint16_t *)0xA0120008u;
+    volatile uint16_t *r0c = (volatile uint16_t *)0xA012000Cu;
+    volatile uint16_t *r10 = (volatile uint16_t *)0xA0120010u;
+    volatile uint16_t *r20 = (volatile uint16_t *)0xA0120020u;
+    volatile uint16_t *r24 = (volatile uint16_t *)0xA0120024u;
+    volatile uint16_t *r38 = (volatile uint16_t *)0xA0120038u;
+    volatile uint16_t *data = (volatile uint16_t *)0xA0120000u;
+    *r38 = 1u;
+    *r0c = 15u;
+    *r08 = (uint16_t)((*r08 & (uint16_t)~0x0006u) | 0x0001u);
+    *r20 = (uint16_t)((*r20 & 0x003Fu) | (0x80u << 8) | 32u);
+    for (uint8_t trial = 0; trial < 2u; trial++) {
+        uint8_t reg = trial ? 0xF1u : 0xF0u;
+        *r10 = (uint16_t)(*r10 | 0x10u);
+        *r10 = (uint16_t)(*r10 | 0x02u);
+        *data = 0x80u;
+        *data = reg;
+        *data = 0x81u;
+        *r24 = 1u;
+        uint32_t to = 400000u;
+        while (to-- && ((*r0c & 0x8000u) == 0u)) {
+        }
+        usb_printf("CAM7 reg%02X: STA0C=%04X%s DATA[0..5]=",
+                   (uint32_t)reg, (uint32_t)*r0c, to ? "" : " TIMEOUT");
+        for (uint8_t i = 0; i < 6u; i++) {
+            usb_printf("%04X ", (uint32_t)*data);
+        }
+        usb_printf(" R04=%04X\n", (uint32_t)*(volatile uint16_t *)0xA0120004u);
+    }
+}
+
 #endif /* RAM_SCHED_TEST */
 
 static void usb_handle_line(const char *line) {
@@ -700,6 +755,8 @@ static void usb_handle_line(const char *line) {
 #ifndef RAM_SCHED_TEST
     } else if (line[0] == 's' && line[1] == 'c' && line[2] == 'a' && line[3] == 'n') {
         probe_i2c_scan();
+    } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && line[3] == '7') {
+        probe_camera_hw2();
     } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && line[3] == '6') {
         probe_camera_hw();
     } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && line[3] == '5') {
