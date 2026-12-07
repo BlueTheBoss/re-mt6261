@@ -1476,9 +1476,17 @@ Run via `/dev/ttyACM0` against probe FW (payload `0x3924`). Raw log:
   with the simplified sequence — exact stock PowerOn pin byte
   `*0xF0108830` + CMMCLK mux not replicated). **Presence: probable,
   ID unconfirmed.**
-- **P3 `v` baseline** (USB power, no headset): AUX0/1=`2DB` (VBAT/
+- **P3 `v` baseline + headset in/out (complete):** baseline AUX0/1=`2DB` (VBAT/
   ISENSE track), AUX2=`0C7`, AUX3=`12F`, AUX4=`121`, **AUX5=`000`**,
-  AUX7=`025`, AUX8=`024`, AUX6/9–15=`000`. Headset comparison pending.
+  AUX7=`025`, AUX8=`024`, AUX6/9–15=`000`. Headset in: AUX5 still `000`,
+  AUX7/8 `02C/02B`. Headset out (re-run): **identical to headset-in**
+  (AUX7/8 stay `02C/02B` — drift, not detection). ADIE peeks identical
+  in/out (`0xA075003C`=0, `0xA0760300`=0, mask `0x3FFF` uninitialized
+  under our FW). **Verdict:** no observable headset signal via AUXADC in
+  our init state; stock detection is the ADIE ACCDET comparator (DCL51
+  path, §13.3) which needs RegisterEINT init our superloop never runs.
+  AUX5-as-ACCDET remains unproven; implementers should use the ADIE
+  EINT path, not AUX polling. Thresholds still U.
 - **P4 GPIO DIN:** DIN0=`0xC001FC00` (pins 10–20,30,31 high),
   DIN1=`0x0038F81F` (pins 32–36, 43–47, 48–49 high; SIM pins 37–42 low).
 - **P5 vibrator: NO vibration felt (user-confirmed, twice).** `vb1`
