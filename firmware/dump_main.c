@@ -127,14 +127,48 @@ int main(void) {
     }
     usb_printf("\nHISTEND fnv=%08X\n", (uint32_t)fnv);
 
-    const volatile uint8_t *scr = (const volatile uint8_t *)SCRATCH_ADDR;
-    uint8_t sbuf[256];
-    for (uint32_t i = 0; i < 256u; i++) {
-        sbuf[i] = scr[i];
+    /* Segment 2 (the actual preset dict source, agent-13): ALICE_2 HW
+     * output at 0x1024C800 *after* stock decompresses it; at entry this
+     * VA reads flash-mirror bytes (offset 0x24C800). Sync-gated so the
+     * host is reading before any packet is sent. Word reads (the v1
+     * byte-peek at this VA hung the device; word reads are the normal
+     * XIP pattern). */
+    usb_printf("SEG2READY\n");
+    usb_flush();
+    for (;;) {
+        usb_service();
+        if (usb_available()) {
+            if (usb_getc() == 'G') {
+                break;
+            }
+        }
+        delay_ms(1u);
     }
-    usb_printf("SCRATCH1\n");
-    usb_write_raw(sbuf, 256u);
-    usb_printf("\nSCRATCHEND\n");
+    {
+        const volatile uint32_t *seg2 = (const volatile uint32_t *)SCRATCH_ADDR;
+        uint32_t fnv2 = 2166136261u;
+        usb_printf("SEG2 len=%08X\n", (uint32_t)HIST_LEN);
+        usb_flush();
+        for (uint32_t off = 0; off < HIST_LEN; off += 1024u) {
+            uint8_t buf[1024];
+            uint32_t words = (HIST_LEN - off) / 4u;
+            if (words > 256u) words = 256u;
+            for (uint32_t i = 0; i < words; i++) {
+                uint32_t w = seg2[off / 4u + i];
+                buf[i * 4u + 0u] = (uint8_t)(w & 0xFFu);
+                buf[i * 4u + 1u] = (uint8_t)((w >> 8) & 0xFFu);
+                buf[i * 4u + 2u] = (uint8_t)((w >> 16) & 0xFFu);
+                buf[i * 4u + 3u] = (uint8_t)((w >> 24) & 0xFFu);
+                fnv2 = (fnv2 ^ (w & 0xFFu)) * 16777619u;
+                fnv2 = (fnv2 ^ ((w >> 8) & 0xFFu)) * 16777619u;
+                fnv2 = (fnv2 ^ ((w >> 16) & 0xFFu)) * 16777619u;
+                fnv2 = (fnv2 ^ ((w >> 24) & 0xFFu)) * 16777619u;
+            }
+            usb_write_raw(buf, words * 4u);
+            usb_service();
+        }
+        usb_printf("\nSEG2END fnv=%08X\n", (uint32_t)fnv2);
+    }
 
     for (;;) {
         usb_service();

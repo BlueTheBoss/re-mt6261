@@ -174,14 +174,32 @@ def main():
     print(f"[dump] first64={history[:64].hex()}")
 
     try:
-        r.until(b"SCRATCH1")
+        r.until(b"SEG2READY")
         r.line()
-        scratch = r.exact(256)
-        print(f"[dump] scratch[0:32]={scratch[:32].hex()}")
-        open(os.path.join(HERE, "..", "build", "psram_scratch256.bin"), "wb").write(scratch)
+        con.write(b"G")
+        hdr2 = r.line()
+        print(f"[dump] {hdr2}")
+        seg2 = r.exact(HIST_LEN)
+        r.until(b"SEG2END")
+        end2 = r.line()
+        print(f"[dump] {end2}")
+        ok2 = fnv1a(seg2) == int(end2.split("fnv=")[-1].strip().split()[0], 16)
+        print(f"[dump] seg2 fnv {'OK' if ok2 else 'MISMATCH'}")
+        seg2_path = os.path.join(HERE, "..", "build", "psram_seg2.bin")
+        open(seg2_path, "wb").write(seg2)
+        print(f"[dump] wrote {seg2_path} sha256={hashlib.sha256(seg2).hexdigest()}")
+        # seg2 at entry should equal dump.bin flash slice @0x24C800
+        dump_path = os.path.join(ROOT, "dump.bin")
+        if os.path.exists(dump_path):
+            ref = open(dump_path, "rb").read()[0x24C800:0x24C800 + HIST_LEN]
+            print(f"[dump] seg2 == flash[0x24C800:+0x17F8E0] (entry-time mirror): {seg2 == ref}")
     except Exception as e:
-        print(f"[dump] scratch peek skipped ({e}) — history already saved")
-    verify_decode(history)
+        print(f"[dump] seg2 dump skipped ({e}) — history already saved")
+    # Entry-time seg2 is flash-mirror bytes, not yet ALICE_2 output, so
+    # sec-main decode is expected to stop at 361 B here (agent-13 decoded
+    # it statically with the true dict). Try seg2 anyway for the record.
+    seg2_path = os.path.join(HERE, "..", "build", "psram_seg2.bin")
+    verify_decode(open(seg2_path, "rb").read() if os.path.exists(seg2_path) else history)
     con.close()
     return 0
 
