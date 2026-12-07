@@ -846,7 +846,7 @@ SS/SMS message-ID inventory (`MSG_ID_*` strings in ALICE_2/chunk1);
 | I²C controller `0xA0120000` (GPIO43/44) | — new `hal/i2c.c` | 🔄 HW controller proven; transfer helper offsets known (status +0x0C, enable +0x20, data port — agent-3 §8); full reg map UNKNOWN |
 | SPI `0xA01E0000` | — | ✅ proven unused on this board (pins 26–29 = camera mode1; 1 xref = IRQ handler shell) §4.2 |
 | Camera GC6133/GC6153 (SCCB) | — new `hal/camera.c` | 🔄 drivers+tables in ALICE_2 (§6.2); slave addr + PCB presence = HW probe (reg F0=0xBA) |
-| Vibrator | PMU VIBR LDO `0xA07001B0` | ⚠ rail identified (SS_BYPASS at init) but **no motor driver in either corpus** — probe LDO toggle on HW before implementing |
+| Vibrator | PMU VIBR LDO `0xA07001B0` | ❌ HW-tested: LDO enables (status bit), **no vibration — motor not populated** on this unit; no driver in any corpus (§14.2 P5) |
 | FAT12 internal FS | read-only reference | FTL-mapped; logical FS has @BT/@SMSSIMCUST/NVRAM/games/photos (§7). SD is the writable FS target. |
 | FM radio (internal FSPI `0xA0260000`) | — new `hal/fm.c` | ✅ transport + 31-entry init table + reset sequence extracted (§6.2) |
 | Bluetooth (on-die, BTIF) | — new `hal/btif.c` + BT stack | ✅ transport/HCI/patch/profiles/persistence extracted (§11.0–11.2, BT-1..3) |
@@ -1481,9 +1481,13 @@ Run via `/dev/ttyACM0` against probe FW (payload `0x3924`). Raw log:
   AUX7=`025`, AUX8=`024`, AUX6/9–15=`000`. Headset comparison pending.
 - **P4 GPIO DIN:** DIN0=`0xC001FC00` (pins 10–20,30,31 high),
   DIN1=`0x0038F81F` (pins 32–36, 43–47, 48–49 high; SIM pins 37–42 low).
-- **P5 vibrator:** `vb1` sets VIBR_CON0 bit0 (`0C22→0C23`, peek shows
-  status bit15 set while on: `8C23`); `vb0` clears it (`0C22`).
-  **Sensation report pending from user** (motor presence unconfirmed).
+- **P5 vibrator: NO vibration felt (user-confirmed, twice).** `vb1`
+  sets VIBR_CON0 bit0 (`0C22→0C23`, status bit15 set while on: `8C23`);
+  `vb0` clears it. No motor driver strings in *any* corpus incl.
+  decoded sec-main (`vibrat`×0; sole `motor` hit = “Motorola HT820”
+  device name). **Verdict: no vibrator motor populated on this unit**
+  (LDO rail enables electrically). If a board variant has a motor,
+  the same VIBR LDO bit0 toggle is the driver (SRCLKENA gating U).
 - **P6 SD:** card **detected + initialized** (CMD0–7 OK, OCR
   `C0FF8000`, SDHC, present=1; `SDC_CFG=0x50000200` DTOC+BLKLEN ok).
   Sector read fails at **CMD17 accept**: `SDC_CMDSTA=0`, `SDC_DATSTA=0`,
