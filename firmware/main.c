@@ -448,6 +448,39 @@ static void probe_camera(void) {
     }
 }
 
+static void probe_camera_powered(void) {
+    /* Agent-15 §1b PowerOn (simplified): GPIO26 CMPDN pulse -> CAM+0x00
+     * bit29 set -> ID reads on I2C1 (43/44) and SCCB bitbang (30/27). */
+    uint32_t *mode3 = (uint32_t *)(GPIO_BASE + 0x0C30u);
+    *mode3 = (*mode3 & ~(0xFu << 8)) | (1u << 8);              /* pin26 mode1 */
+    REG32(GPIO_BASE + 0x0004u) = (1u << 26);                    /* DIR_SET out */
+    REG32(GPIO_BASE + 0x0304u) = (1u << 26);                    /* DOUT_SET=1 */
+    delay_ms(2u);
+    REG32(0xA0420000u) |= (1u << 29);                           /* CAM bit29 */
+    delay_ms(5u);
+    REG32(GPIO_BASE + 0x0308u) = (1u << 26);                    /* DOUT_CLR */
+    delay_ms(1u);
+    REG32(GPIO_BASE + 0x0304u) = (1u << 26);
+    delay_ms(2u);
+    REG32(GPIO_BASE + 0x0308u) = (1u << 26);
+    delay_ms(1u);
+    uint8_t b[2] = {0u, 0u};
+    bb_setup_pin(43u); bb_setup_pin(44u);
+    if (i2c_read_regs(44u, 43u, 0x40u, 0xF0u, b, 2u)) {
+        usb_printf("CAM2 I2C1: F0=%02X F1=%02X (GC6133: BA, GC6153: 6153)\n",
+                   (uint32_t)b[0], (uint32_t)b[1]);
+    } else {
+        usb_printf("CAM2 I2C1: NACK\n");
+    }
+    bb_setup_pin(27u); bb_setup_pin(30u);
+    if (i2c_read_regs(27u, 30u, 0x40u, 0xF0u, b, 2u)) {
+        usb_printf("CAM2 SCCB: F0=%02X F1=%02X\n",
+                   (uint32_t)b[0], (uint32_t)b[1]);
+    } else {
+        usb_printf("CAM2 SCCB: NACK\n");
+    }
+}
+
 #endif /* RAM_SCHED_TEST */
 
 static void usb_handle_line(const char *line) {
@@ -455,7 +488,7 @@ static void usb_handle_line(const char *line) {
         os_log_dump_usb();
     } else if (line[0] == 'i' || line[0] == 'I') {
         usb_print_diag();
-    } else if (line[0] == 'v') {
+    } else if (line[0] == 'v' && line[1] == '\0') {
         usb_printf("VBAT raw=%03X mv=%u chg=%u\n", auxadc_read(AUXADC_CH_VBAT),
                    (uint32_t)g_vbat_mv, (uint32_t)g_charger);
         for (uint8_t ch = 0u; ch < 16u; ch++) {
@@ -488,7 +521,9 @@ static void usb_handle_line(const char *line) {
 #ifndef RAM_SCHED_TEST
     } else if (line[0] == 's' && line[1] == 'c' && line[2] == 'a' && line[3] == 'n') {
         probe_i2c_scan();
-    } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm') {
+    } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && line[3] == '2') {
+        probe_camera_powered();
+    } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && line[3] == '\0') {
         probe_camera();
     } else if (line[0] == 'v' && line[1] == 'b') {
         uint16_t *vibr = (uint16_t *)(PMU_BASE + 0x01B0u);

@@ -79,7 +79,7 @@ static int sdc_cmd(uint8_t cmd, uint32_t arg, uint8_t resp_type, uint16_t blk_le
         if (sta & 0x07u) break; /* CMDRDY | CMDTO | RSPCRCERR */
     }
     if (g == 0u || (sta & 0x02u)) {
-        if (g == 0u) os_log("SD", "c%u TO s=%04X", (uint32_t)cmd, SDC_STA & 0xFFFFu);
+        if (g == 0u) os_log("SD", "c%u TO s=%04X cs=%04X ds=%04X", (uint32_t)cmd, SDC_STA & 0xFFFFu, SDC_CMDSTA & 0xFFFFu, SDC_DATSTA & 0xFFFFu);
         return -2; /* timeout */
     }
     if ((sta & 0x04u) && resp_type != 3u) return -3; /* CRC error */
