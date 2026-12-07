@@ -335,7 +335,8 @@ are **PSRAM RAM pointers** (agent-2: MAUI `.data`/tables live in PSRAM at runtim
   `hal/audio.c` writes `0x82200000+0/8/0x24` = DSP DPRAM, not AFE
   registers** — tone path works via amp+PWM-ish content, but proper
   PCM needs AFE `0x82CE0000` setup + DPRAM downlink. GPIO2 PA-enable
-  has no stock counterpart (stock amp control is PMU-only); no
+  has no stock counterpart (stock amp control is PMU-only; stock ARM never
+  writes AUDIODL `0xA0720000` — ABB audio regs are DSP-side, §13.6); no
   ringtone/melody strings in primary (tones via ALICE_2 media modules:
   `aud_player_*`, AAC/AMR/DAF/WAV parsers).
 - **UART:** UART1 (`0xA0080000`) init @`0x100272B2` (LCR `0xBF→0x03`,
@@ -1017,8 +1018,9 @@ CC/SS/SMS/GAS, SIM, GPRS) mapped against OsmocomBB protocol structures.
   this build (RAC capability bits still built: `MS GPRS = %d,
   multislot =%d, ext dyn = %d` bit-packer @ALICE_2 dec `0x1ABE4`).
 - **LAPDm: not found in any readable corpus** (`LAPD*` = 0 in primary,
-  ALICE_2, chunks 62–66) — must live in sec-main with RR/L1_HISR.
-  Marked **U/blocked**, not absent. OsmocomBB ref: libosmocore
+  ALICE_2, chunks 62–66, **and decoded sec-main** — agent-13 §6.1 found
+  no L1/L2/L3 FSM markers there either). Still **U** (handler bodies
+  unlocated; sec-main code is OS/media/MMI). OsmocomBB ref: libosmocore
   `lapdm.h` (SAPI0/3) + `lapdm.c`.
 - **GAS = Generic AT/UART byte transport for L4C/ATCI** (no GAS task
   in the 108-record table): `src_id` routing between physical UARTs
@@ -1088,7 +1090,59 @@ CC/SS/SMS/GAS, SIM, GPRS) mapped against OsmocomBB protocol structures.
 
 ## 13. Leftover-wave results (13–18, filling in as reports land)
 
-### 13.1 Sec-main preset-dictionary reconstruction (13_secmain_dict)
+### 13.1 Sec-main preset-dictionary reconstruction (13_secmain_dict) — DECODED, NO HW NEEDED
+
+**Verdict: sec-main decodes in full statically [H].** Agent-6 inverted
+the two LZMA window segments: the preset dict is **not** the RAM at
+`0xF00E8BEC`; it is the 0x17F8E0-byte region at **VA `0x1024C800`**
+(ctx24 scratch_base in `0x10046BF0`), whose contents at `F_ca` time
+are the **ALICE_2 hardware-decompressed output** (untranslated u16
+stream, 1,571,040 B = `alice2_decomp.bin` — already in hand), produced
+earlier in MAUI reset by the ALICE HW engine @`0xA0520000`. Proof in
+disasm (`0x10062070` segment select: src_abs < scratch_size → base
+ctx24 `0x1024C800`, else ctx20 `0xF00E8BEC`).
+Deliverable `re_work/secmain/secmain.bin` (1,470,428 B = `0x166FDC`,
+sha256 `9d303042…`) is the **MTK decoder's own output** (Unicorn emu
+of `0x1000F0A4→0x10046BF0→0x1006145C`, no hooks). A liblzma decode
+with same dict reaches full size but differs in 129,392 code bytes
+(MTK quirks; first liblzma branch is an invalid BLX) — **MTK output
+is HW-truth**; resources/strings identical except ~1,027 B.
+Boot RAM construction (BL1 scatter `0x7000769C/D0`, EXT scatter
+`0x10007548/0x10007490`, MAUI early copies) fills **neither** scratch
+nor dest — scratch content is purely ALICE_2 HW output (§3.2 boot
+order). HW dump (v1) captured the *other* segment (pre-fill zeros,
+§14.1) and is superseded.
+
+**Inventory** (dest-rel; VA = `0xF02684CC+off`; strings in
+`secmain/strings.txt`, 11,651 lines):
+- Code `0x000000–0x0FFFFF` (~1 MiB): ASM/OS core, media/audio
+  (`apm_comp.c`, `MedAdapt.c`, mp3/aac/amr/wav parsers, PCM
+  route/sink, i2s, sbc, dtmf, `sp_drv.c`), video decode/encode +
+  renderer, BT SCO app/drv (`bt_sco_app.c`, `bt_sco_drv.c`), melody,
+  font engine (`pixcomfontengine.c`), WGUI inline-edit/search,
+  Notification, anti-theft (`*TRACK* MOD:%s IMEI1:%s…` — boundary),
+  SIM driver strings (`[SIM_DRV]:SIM%d ATR=`, `SIMEVT/SIMEVT2`).
+- **No MSG_ID strings in sec-main (0 hits)**; no L1/L2/L3 FSM code
+  identified — sec-main code is OS/media/MMI-services. GSM protocol
+  mass remains in primary + ALICE_2 (reports 10–12) [H markers].
+- Resources `0x100000–0x12CFFF`: UTF-16 keypad charset tables,
+  **GIF89a 128×160 wallpaper** @`0x10ED90` (Photoshop XMP),
+  **JPEG 128×160** @`0x111E2C` (gd-jpeg, quality 90),
+  `+CSCS: ("IRA","GSM","HEX","PCCP437","8859-1","UCS2",…)`,
+  **WAV PCM tone** @`0x129E30` (mono 22050 Hz 8-bit, RIFF 0x556).
+- Indic shaping `0x12E000–0x15FFFF` (~200 KiB): UTF-16 script blocks
+  (Devanagari/Bengali U+0900, Gurmukhi/Gujarati U+0A00, Oriya/Tamil
+  U+0B00, Telugu/Kannada U+0C00, Malayalam U+0D00) interleaved with
+  `0xEAxx` private-use glyph IDs + pointer pages — **font/shaping
+  tables, not language packs** (15 language names from primary
+  chunk60 occur nowhere in sec-main; only `English`/`Chinese` in tail).
+- Tail `0x160000–0x166FDC`: pointer tables, T9-like syllable tables,
+  charset/MIME strings, **engineer AT list** (`AT^MSDC, AT+ELED,
+  AT+EMOD, AT+ELEDG, AT+EMVI, AT+EMBKL, AT+ELCM, AT+EMFM, AT%CUSTOM,
+  AT+EMAUDIO, AT+ECMFP, AT+ECHIP, AT+ESIMS, AT+ELEDT, AT+EKPT,
+  AT+ERST, AT+EFRST`), MM cause strings, operator tables
+  (`40420, 410…`, `ADAM, CELCOM, M1-GSM…`), NVRAM paths, feature
+  names (`camera/gfxold/launch/resmgr`). No DSP blob markers.
 
 ### 13.2 Island A format (14_island_a) — CRACKED
 
@@ -1205,6 +1259,43 @@ End corrected: trailer15 ends `0x7C507`, plain table from `0x7C508`.
 
 ### 13.6 Music playback end-to-end (18_music_playback)
 
+**Chain:** file → `aud_player_media` object (alloc 0x84, type 8, vtbl
+dec `0xC8D10`) → dispatcher dec `0x43178` (cmds 6/7/8/0x14/0x15/0x16,
+component @ctx+0x28) → format-open dec `0x5653C` (fmt byte
+`[ctx+0x6E]`: 30→AAC, 7/8→DAF, 13/16→DAF) → parser/decode component →
+MED / `AUDIO Q` → DSP DPRAM helpers (`0x10044EC4`→`0x82200000`,
+`0x10044F0C`→`0x82100000`, byte-swapped) → speaker/earpiece/BT/FM-out.
+
+- **Parsers (verbatim):** DAF sample-rate whitelist
+  8/11.025/12/16/22.05/24/32/44.1/48 kHz iff ch∈{1,2}; AAC ADTS sync
+  `(b&0xF6)==0xF0`, len `((b3&3)<<11)|(b4<<3)|(b5>>5)`; AMR frame walk
+  `FT=byte>>3`, `len=(tbl[FT]+7)>>3`, `#!AMR` check; WAV ops table
+  @dec `0x80F68` (RIFF/WAVE/fmt/data + 7 fn ptrs, ch@+0x76/bits@+0x74);
+  MMA object alloc 0x50 type 6, 10-entry vtable. Extension registry
+  has **no audio extensions** — playable list is parser-proven;
+  `.ogg` suffix-check only, `.m3d` registry-only.
+- **AFE/ABB reality check (corrects earlier assumption):** stock ARM
+  **never writes AUDIODL** (`0xA0720000` = 0 hits); `0xA0730000` in
+  stock is ANA clock config (+0xC/+0x10/+0x14/+0x20), **not proven
+  ABBA**. Only direct ALICE AFE write: ata test `[0x82CD0000+0xC] &= ~0x200`.
+  AFE base discrepancy: **both `0x82CD0000` and `0x82CE0000` appear in
+  stock** — HW probe required to settle. Primary AFE clock fn verbatim
+  in report §4.1 (mode table in RAM). PMU SPK: EN-first speaker-on,
+  `CON3=0x4800` init, generic setter `0x10036C14`; **no UI→gain mapping
+  in corpora**. DZ09 AFE sequences are reference-only (labelled).
+- **Ringtone/MIDI/iMelody:** chunk66 (DCMG-E) contains a **full SMF
+  MIDI parser** (RIFF skip 20 → `MThd`, fmt≤2, tracks 1–64) + iMelody
+  parser (keyword/effect/sine tables); dispatch 0=MIDI, 3/1=iMelody.
+  Keytone: negative (no DAC-test writes in stock — our PMU beep is
+  custom-FW-only behaviour, already HW-verified as audible).
+- **FM audio:** FSPI power seq @dec `0xEE5A4/0xEE614` (delays 23/4);
+  audio-route veneer identities unknown; **RDS negative**.
+- **A2DP:** re-verified (ctx/mutex/caps-callback/0x4000 type-6 alloc);
+  SBC encoder + caps are peer/DSP-side — no static caps/rates in corpora.
+- **Recording:** `aud_record_mutex`, states `0x21→0x22`, buffers
+  0x3000/0x4000, AMR magics, dest `<drv>:\Call Recordings\` →
+  fallback `<drv>:\Audio\`, playlist `@Playlists\audio_play_list.sal`.
+
 ## 14. What remains — and the HW RAM dump that unblocks the biggest piece
 
 Status after waves 1–12 (boot/power/LCD/sensors/USB/FS/ALICE/BT/GSM) and
@@ -1281,6 +1372,9 @@ decode short/error → wrong region captured (check `remap=` in
 HISTREADY; mirror reads are remap-independent, so a short decode
 means the scatter-load layout differs from agent-6's model — then
 agent A's static reconstruction (§13.1) is the fallback).
+**Update:** agent-13 reconstructed the dict statically (ALICE_2 output,
+§13.1) — sec-main decoded without HW; the HW dump is no longer needed
+for this (kept as fallback spec in agent-13 §7).
 
 **Timing correction (HW capture v1, 2026-12-08):** the v1 dumper reads
 at MAUI entry and captured `psram_history.bin` (sha256 `ad2220f3…`,
