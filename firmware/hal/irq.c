@@ -48,7 +48,6 @@ void lcd_dma_isr(void);
 __attribute__((naked)) static void undef_handler(void) {
     __asm__ volatile (
         ".arm\n"
-        "sub lr, lr, #4\n"          /* LR points to next instruction; back up */
         "stmfd sp!, {r0-r3, r12, lr}\n"
         "bl undef_handler_c\n"
         "ldmfd sp!, {r0-r3, r12, lr}\n"
@@ -71,7 +70,6 @@ __attribute__((naked)) static void swi_handler(void) {
 __attribute__((naked)) static void prefetch_abort_handler(void) {
     __asm__ volatile (
         ".arm\n"
-        "sub lr, lr, #4\n"
         "stmfd sp!, {r0-r3, r12, lr}\n"
         "bl prefetch_abort_handler_c\n"
         "ldmfd sp!, {r0-r3, r12, lr}\n"
@@ -117,7 +115,6 @@ __attribute__((naked)) static void irq_handler(void) {
 __attribute__((naked)) static void fiq_handler(void) {
     __asm__ volatile (
         ".arm\n"
-        "sub lr, lr, #4\n"
         "stmfd sp!, {r0-r3, r12, lr}\n"
         "bl fiq_handler_c\n"
         "ldmfd sp!, {r0-r3, r12, lr}\n"

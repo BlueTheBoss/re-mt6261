@@ -45,5 +45,10 @@ SECTIONS
     } > SRAM
 
     _stack_top = ORIGIN(SRAM) + LENGTH(SRAM);
+    /* Per-mode stacks carved below the SVC stack top (audit P0.1:
+     * all modes previously shared _stack_top). FIQ reuses UND slot. */
+    _stack_irq_top = _stack_top - 512;
+    _stack_abt_top = _stack_irq_top - 128;
+    _stack_und_top = _stack_abt_top - 128;
 }
 ASSERT((_stack_top - _noinit_end) >= 200, "Insufficient SRAM for stack");

@@ -192,11 +192,12 @@ void vPortFree(void *pv) {
  * vTaskDelay() from task context, which picks the highest ready task. */
 extern BaseType_t xTaskIncrementTick(void);
 void vPortTickISR(void) {
-    /* GPT1 IRQ is acknowledged by the caller (GPT_STA read).  Tick
-     * advancement is done by GPT4 polling in vTaskSwitchContext's
-     * all-delayed wait, so do not increment here (would double-count
-     * on systems where GPT1 delivery works). */
-    (void)xTaskIncrementTick;
+    /* GPT1 IRQ is acknowledged by the caller (GPT_STA read).
+     * The ISR is the PRIMARY tick source (audit P0.3: previously it
+     * never incremented, so ticks only advanced when every task was
+     * delayed). vTaskSwitchContext keeps a GPT4-poll fallback that
+     * is guarded against double-counting if GPT1 delivery fails. */
+    (void)xTaskIncrementTick();
 }
 
 /* Install SWI handler address in vector table at 0x28.

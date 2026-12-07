@@ -50,15 +50,21 @@ __attribute__((used)) void vTaskSwitchContext(void) {
         if (uxPrio > 0u) {
             break;
         }
-        /* All tasks are delayed.  Poll GPT4 (26 MHz free-running, already
-         * used by delay_ms) as the authoritative tick fallback so wakeups
-         * do not depend solely on GPT1/CIRQ delivery. */
+        /* All tasks are delayed. Primary tick = GPT1 ISR
+         * (vPortTickISR). GPT4 poll is only a fallback: increment
+         * solely if the tick count has not advanced by itself
+         * since the last check (prevents double-counting when
+         * GPT1 delivery works). */
         {
             static uint32_t ulLastTickPoll = 0u;
+            static TickType_t xLastSeenTick = 0u;
             uint32_t now = GPT4_DAT;
             if ((uint32_t)(now - ulLastTickPoll) >= 5u * GPT4_TICKS_MS) {
                 ulLastTickPoll = now;
-                (void)xTaskIncrementTick();
+                if (xTickCount == xLastSeenTick) {
+                    (void)xTaskIncrementTick();
+                }
+                xLastSeenTick = xTickCount;
             }
         }
     }
