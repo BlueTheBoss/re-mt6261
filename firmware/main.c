@@ -449,35 +449,43 @@ static void probe_camera(void) {
 }
 
 static void probe_camera_powered(void) {
-    /* Agent-15 §1b PowerOn (simplified): GPIO26 CMPDN pulse -> CAM+0x00
-     * bit29 set -> ID reads on I2C1 (43/44) and SCCB bitbang (30/27). */
+    /* Agent-15 §1b PowerOn (full): ModeSetup(26,1) CMPDN, DataSetup(pin,1),
+     * register-dev, delay5, CAM bit29, delay0x28, DataSetup(pin,0), delay2,
+     * DataSetup(pin,1), delay5, DataSetup(pin,0), delay1,
+     * ModeSetup(27,1)(28,1)(29,1)(30,1). Pin = GPIO26 (board pin-byte[13]=0x9A,
+     * RAM byte *0xF0108830 mirrors it). Then ID reads: SCCB bitbang needs
+     * GPIO mode0 on 27/30, so mux back after the power sequence. */
     uint32_t *mode3 = (uint32_t *)(GPIO_BASE + 0x0C30u);
     *mode3 = (*mode3 & ~(0xFu << 8)) | (1u << 8);              /* pin26 mode1 */
     REG32(GPIO_BASE + 0x0004u) = (1u << 26);                    /* DIR_SET out */
-    REG32(GPIO_BASE + 0x0304u) = (1u << 26);                    /* DOUT_SET=1 */
-    delay_ms(2u);
+    REG32(GPIO_BASE + 0x0304u) = (1u << 26);                    /* DataSetup(1) */
+    delay_ms(5u);
     REG32(0xA0420000u) |= (1u << 29);                           /* CAM bit29 */
     delay_ms(5u);
-    REG32(GPIO_BASE + 0x0308u) = (1u << 26);                    /* DOUT_CLR */
-    delay_ms(1u);
-    REG32(GPIO_BASE + 0x0304u) = (1u << 26);
+    REG32(GPIO_BASE + 0x0308u) = (1u << 26);                    /* DataSetup(0) */
     delay_ms(2u);
-    REG32(GPIO_BASE + 0x0308u) = (1u << 26);
+    REG32(GPIO_BASE + 0x0304u) = (1u << 26);                    /* DataSetup(1) */
+    delay_ms(5u);
+    REG32(GPIO_BASE + 0x0308u) = (1u << 26);                    /* DataSetup(0) */
     delay_ms(1u);
+    /* ModeSetup(27,1)(28,1)(29,1)(30,1): MODE3 fields 27@12, 28@16, 29@20, 30@24 */
+    *mode3 = (*mode3 & ~((0xFu << 12) | (0xFu << 16) | (0xFu << 20) | (0xFu << 24))) |
+             ((1u << 12) | (1u << 16) | (1u << 20) | (1u << 24));
+    delay_ms(20u);                                              /* MCLK settle */
     uint8_t b[2] = {0u, 0u};
     bb_setup_pin(43u); bb_setup_pin(44u);
     if (i2c_read_regs(44u, 43u, 0x40u, 0xF0u, b, 2u)) {
-        usb_printf("CAM2 I2C1: F0=%02X F1=%02X (GC6133: BA, GC6153: 6153)\n",
+        usb_printf("CAM3 I2C1: F0=%02X F1=%02X (GC6133: BA, GC6153: 6153)\n",
                    (uint32_t)b[0], (uint32_t)b[1]);
     } else {
-        usb_printf("CAM2 I2C1: NACK\n");
+        usb_printf("CAM3 I2C1: NACK\n");
     }
     bb_setup_pin(27u); bb_setup_pin(30u);
     if (i2c_read_regs(27u, 30u, 0x40u, 0xF0u, b, 2u)) {
-        usb_printf("CAM2 SCCB: F0=%02X F1=%02X\n",
+        usb_printf("CAM3 SCCB: F0=%02X F1=%02X\n",
                    (uint32_t)b[0], (uint32_t)b[1]);
     } else {
-        usb_printf("CAM2 SCCB: NACK\n");
+        usb_printf("CAM3 SCCB: NACK\n");
     }
 }
 
@@ -521,7 +529,7 @@ static void usb_handle_line(const char *line) {
 #ifndef RAM_SCHED_TEST
     } else if (line[0] == 's' && line[1] == 'c' && line[2] == 'a' && line[3] == 'n') {
         probe_i2c_scan();
-    } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && line[3] == '2') {
+    } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && (line[3] == '2' || line[3] == '3')) {
         probe_camera_powered();
     } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && line[3] == '\0') {
         probe_camera();
