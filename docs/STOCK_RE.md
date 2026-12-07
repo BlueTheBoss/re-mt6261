@@ -1487,6 +1487,12 @@ Run via `/dev/ttyACM0` against probe FW (payload `0x3924`). Raw log:
   path, §13.3) which needs RegisterEINT init our superloop never runs.
   AUX5-as-ACCDET remains unproven; implementers should use the ADIE
   EINT path, not AUX polling. Thresholds still U.
+  **Update (headset #2, HW-confirmed):** GPIO52 (DIN1 bit20, EINT23
+  pin) drops 1→0 on insertion and returns 1 on removal
+  (`0x0038F81F` out ↔ `0x0028F81F` in) — **GPIO52 is the 3.5 mm
+  jack-detect line**. Headset #1 was not DIN-peeked (AUX/ADIE only,
+  no signal there); AUX5 stayed `000` for both headsets.
+  Implementers: poll DIN1 bit20 or EINT23 for jack detect.
 - **P4 GPIO DIN:** DIN0=`0xC001FC00` (pins 10–20,30,31 high),
   DIN1=`0x0038F81F` (pins 32–36, 43–47, 48–49 high; SIM pins 37–42 low).
 - **P5 vibrator: NO vibration felt (user-confirmed, twice).** `vb1`
