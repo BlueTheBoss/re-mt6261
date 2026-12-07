@@ -19,7 +19,9 @@
 /* Priority: 0 = lowest, configMAX_PRIORITIES-1 = highest */
 #define configMAX_PRIORITIES        5u
 #define configMINIMAL_STACK_SIZE    64u    /* words */
+#ifndef configTOTAL_HEAP_SIZE
 #define configTOTAL_HEAP_SIZE       4096u  /* bytes (was 512 - too small for 4 tasks) */
+#endif
 #define configUSE_PREEMPTION        1
 #define configUSE_TIME_SLICING      1
 #define configTICK_RATE_HZ          200u   /* 5 ms tick */

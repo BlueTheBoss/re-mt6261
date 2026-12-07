@@ -198,7 +198,8 @@ __attribute__((used, noinline)) static void reserved_handler_c(void) {
 
 __attribute__((used, noinline)) static void irq_handler_c(void) {
     uint32_t raw;
-    while ((raw = IRQ_STA2) != NOIRQ) {
+    uint32_t guard = 64u;
+    while (guard-- != 0u && (raw = IRQ_STA2) != NOIRQ) {
         uint32_t src = raw & IRQMASK;
         irq_dispatch(src);
         IRQ_EOI2 = src;
@@ -244,16 +245,27 @@ extern void _start(void);
 extern void fault_entry(void);
 
 void irq_init(void) {
+    usb_printf("[IRQ] enter mode=%04X\n", (uint32_t)EMI_REMAP);
+    /* BROM RAM-test sequence: enable EMI at 0xA00500E0 before remapping,
+     * otherwise accesses to PSRAM at 0x0 hang/fault in RAM boot. */
+    REG32(0xA00500E0u) = 0x001F0000u;
     /* 1. Ensure PSRAM is mapped at 0x0 (EMI_REMAP = 3), preserving other bits. */
     EMI_REMAP = (uint16_t)((EMI_REMAP & ~3u) | 3u);
+    usb_printf("[IRQ] remapped mode=%04X\n", (uint32_t)EMI_REMAP);
 
     /* 2. Install vector instructions, then patch handler addresses.
      * Naked thunk bodies are ARM code in a Thumb TU (odd symbols), so
      * clear bit0 on every slot or LDR PC enters Thumb and garbles them. */
     uint32_t *vt = (uint32_t *)0x00000000;
-    for (uint32_t i = 0u; i < 8u; i++) {
+    usb_printf("[IRQ] pre-copy\n");
+    vt[0] = vector_table[0];
+    usb_printf("[IRQ] wrote0\n");
+    vt[1] = vector_table[1];
+    usb_printf("[IRQ] wrote1\n");
+    for (uint32_t i = 2u; i < 8u; i++) {
         vt[i] = vector_table[i];
     }
+    usb_printf("[IRQ] copied\n");
     vt[8]  = (uint32_t)_start & ~1u;
     /* Fault vectors go to fault_entry (records crash_rec, WDT resets)
      * instead of parking forever in the C handlers. */
@@ -264,6 +276,7 @@ void irq_init(void) {
     vt[13] = (uint32_t)fault_entry & ~1u;
     vt[14] = (uint32_t)irq_handler & ~1u;
     vt[15] = (uint32_t)fiq_handler & ~1u;
+    usb_printf("[IRQ] vectors\n");
 
     /* 3. Initialize CIRQ controller (from DZ09 NVIC_Initialize) */
     IRQ_MASK_SET0 = IRQ_MASK0_ALL;
@@ -280,13 +293,18 @@ void irq_init(void) {
                          ((uint32_t)i << (8 * (i & 3u)));
     }
 
+    usb_printf("[IRQ] cirq sta=%08X\n", (uint32_t)IRQ_STA2);
     /* 4. Clear any pending IRQs (compare raw status: NOIRQ is bit8,
-     * outside IRQMASK, so masking first would loop forever). */
+     * outside IRQMASK, so masking first would loop forever).  Bounded:
+     * if the idle readback is not exactly NOIRQ on this silicon, an
+     * unbounded loop would hang boot (observed as CSTAGE freeze). */
     {
         uint32_t raw;
-        while ((raw = IRQ_STA2) != NOIRQ) {
+        uint32_t guard = 64u;
+        while (guard-- != 0u && (raw = IRQ_STA2) != NOIRQ) {
             IRQ_EOI2 = raw & IRQMASK;
         }
+        (void)raw;
     }
     for (uint32_t g = 0u; g < 64u && (ADIE_EINT_STATUS & 0x03u) != 0u; g++) {
         ADIE_EINT_INTACK = (uint16_t)(ADIE_EINT_STATUS & 0x03u);
@@ -294,6 +312,7 @@ void irq_init(void) {
     EINT_INTACK = EINT_MASK_ALL;
     ADIE_EINT_INTACK = ADIE_EINT_MASK_ALL;
 
+    usb_printf("[IRQ] cleared sta=%08X\n", (uint32_t)IRQ_STA2);
     /* 5. Configure GPT1 as a ~200 Hz periodic tick timer (5 ms period).
      * GPT1 clock = 16384 Hz with prescaler 0.  Match value = 16384/200 - 1 = 80.
      * Auto-reload so it fires continuously. */
@@ -302,6 +321,7 @@ void irq_init(void) {
     GPT1_DAT = 80u;                      /* ~5 ms period */
     GPT_STA;                             /* read-clear any pending GPT1_TO */
     GPT1_CON = GPT_ARepeat | GPT_Enable; /* start auto-repeating */
+    usb_printf("[IRQ] gpt-started\n");
 }
 
 void irq_enable(void) {

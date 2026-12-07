@@ -3,9 +3,13 @@
 
 #include <stdint.h>
 
-#if defined(FLASH_BUILD)
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+#ifndef OS_LOG_CAP
 #define OS_LOG_CAP 64u
+#endif
+#ifndef OS_LOG_LEN
 #define OS_LOG_LEN 48u
+#endif
 
 void os_log_init(void);
 void os_log_clear(void);

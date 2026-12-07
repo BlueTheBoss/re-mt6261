@@ -5,6 +5,30 @@
 #include "hal/keypad.h"
 #include "services/log.h"
 
+#ifndef SCHED_STACK_HB
+#define SCHED_STACK_HB 64u
+#endif
+#ifndef SCHED_STACK_BAT
+#define SCHED_STACK_BAT 96u
+#endif
+#ifndef SCHED_STACK_UI
+#define SCHED_STACK_UI 128u
+#endif
+#ifndef SCHED_STACK_USB
+#define SCHED_STACK_USB 96u
+#endif
+
+#if defined(FLASH_BUILD)
+#include "FreeRTOS.h"
+#include "task.h"
+extern void vPortInstallSWIHandler(void);
+extern volatile BaseType_t xSchedulerRunning;
+static void vHeartbeatTask(void *pvParameters);
+static void vBatteryTask(void *pvParameters);
+static void vUITask(void *pvParameters);
+static void vUSBTask(void *pvParameters);
+#endif
+
 #include <stddef.h>
 
 /* Software tick counter (500 ms steps), advanced by the superloop. */
@@ -285,9 +309,25 @@ static void boot_usb_service_poll(uint32_t n) {
 }
 
 static void boot_usb_log(const char *msg) {
+#if defined(RAM_SCHED_TEST)
+    /* Wait (bounded) until the host is present and sending, then print
+     * once.  A single early print is otherwise flushed/discarded within
+     * milliseconds when nobody is reading EP1 yet. */
+    for (uint32_t attempt = 0u; attempt < 3000u; attempt++) {
+        boot_usb_service_poll(20u);
+        if (usb_available()) {
+            break;
+        }
+        delay_ms(10u);
+    }
     boot_usb_service_poll(50u);
     usb_printf("[BOOT] %s stage=%u\n", msg, (uint32_t)dbg_stage);
     boot_usb_service_poll(50u);
+#else
+    boot_usb_service_poll(50u);
+    usb_printf("[BOOT] %s stage=%u\n", msg, (uint32_t)dbg_stage);
+    boot_usb_service_poll(50u);
+#endif
 }
 
 static void usb_print_diag(void) {
@@ -819,7 +859,9 @@ int main(void) {
     }
     bl_level = 4u;
     PMU_KPLED_CON0 = 3u;
+#ifndef RAM_SCHED_TEST
     kpd_init();
+#endif
 #else
     backlight_set(4u);
 #endif
@@ -834,7 +876,9 @@ int main(void) {
 
     /* Draw homescreen using µGFX widgets */
 #if defined(FLASH_BUILD)
+#ifndef RAM_SCHED_TEST
     ug_draw_homescreen();
+#endif
     dbg_stage = 3u;
     boot_usb_log("homescreen");
 #endif
@@ -845,6 +889,39 @@ int main(void) {
     auxadc_init();
     dbg_stage = 4u;
     boot_usb_log("superloop");
+
+#if defined(FLASH_BUILD)
+    /* ---- FreeRTOS startup (flash + RAM-sched builds) ----
+     * If the scheduler starts, it never returns; the superloop below
+     * is the fallback. */
+    {
+        uint32_t cmask = 0u;
+        irq_init();
+        irq_register_gpt(gpt_tick_isr);
+        dbg_stage = 5u;
+        boot_usb_log("irq-init");
+        vTaskListsInitialise();
+        dbg_stage = 6u;
+        if (xTaskCreate(vHeartbeatTask, "HB", SCHED_STACK_HB,  NULL, 2, NULL) == pdPASS) cmask |= 1u;
+#ifndef RAM_SCHED_TEST
+        if (xTaskCreate(vBatteryTask,   "BAT", SCHED_STACK_BAT, NULL, 1, NULL) == pdPASS) cmask |= 2u;
+        if (xTaskCreate(vUITask,        "UI",  SCHED_STACK_UI,  NULL, 3, NULL) == pdPASS) cmask |= 4u;
+#endif
+        if (xTaskCreate(vUSBTask,       "USB", SCHED_STACK_USB, NULL, 2, NULL) == pdPASS) cmask |= 8u;
+        dbg_create_mask = cmask;
+        dbg_stage = 7u;
+        boot_usb_log("tasks-created");
+        vPortInstallSWIHandler();
+        dbg_stage = 8u;
+        boot_usb_log("pre-scheduler");
+        irq_enable();
+        dbg_stage = 9u;
+        boot_usb_log("scheduler-start");
+        vTaskStartScheduler();
+        dbg_stage = 10u;
+        boot_usb_log("scheduler-returned");
+    }
+#endif
     {
         uint32_t last_hb = gpt4_now();
         uint32_t last_bat = gpt4_now();
@@ -871,7 +948,7 @@ int main(void) {
                 dbg_run_mask |= 1u;
                 kpled_on ^= 1u;
                 PMU_KPLED_CON0 = kpled_on ? 3u : 0u;
-#if defined(FLASH_BUILD)
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
                 {
                     struct kpd_event ev;
                     uint32_t guard = 0u;
@@ -908,3 +985,86 @@ int main(void) {
 
     return 0;
 }
+
+#if defined(FLASH_BUILD)
+/* ========================================================================
+ *  FreeRTOS Tasks
+ * ======================================================================== */
+
+/* Heartbeat: toggle KPLED every 500 ms. */
+static void vHeartbeatTask(void *pvParameters) {
+    (void)pvParameters;
+    for (;;) {
+        dbg_run_mask |= 1u;
+        g_sw_tick++;
+        kpled_on ^= 1u;
+        PMU_KPLED_CON0 = kpled_on ? 3u : 0u;
+        vTaskDelay(pdMS_TO_TICKS(500u));
+    }
+}
+
+/* Battery: charger-edge log + VBAT EMA every 2 s, redraw diag screen. */
+static void vBatteryTask(void *pvParameters) {
+    (void)pvParameters;
+    static uint8_t last_chg = 0xFFu;
+    for (;;) {
+        uint8_t chg;
+        uint16_t raw;
+        uint32_t mv;
+        dbg_run_mask |= 2u;
+        chg = PMU_CHRDET() ? 1u : 0u;
+        if (chg != last_chg) {
+            if (last_chg != 0xFFu) {
+                usb_printf("CHG=%u\n", (uint32_t)chg);
+            }
+            last_chg = chg;
+            g_charger = chg;
+        }
+        raw = auxadc_read(AUXADC_CH_VBAT);
+        mv = auxadc_vbat_mv(raw);
+        if (mv != 0u) {
+            if (!g_batt_valid) {
+                g_vbat_mv = mv;
+                g_batt_valid = 1u;
+            } else {
+                g_vbat_mv = (7u * g_vbat_mv + mv) / 8u;
+            }
+        }
+        ug_draw_homescreen();
+        vTaskDelay(pdMS_TO_TICKS(2000u));
+    }
+}
+
+/* UI: keypad events (bounded) every 50 ms; redraw is done by battery task. */
+static void vUITask(void *pvParameters) {
+    (void)pvParameters;
+    dbg_run_mask |= 4u;
+    ug_draw_homescreen();   /* first live redraw: SCH should read 1 */
+    for (;;) {
+        struct kpd_event ev;
+        uint32_t guard = 0u;
+        while (guard++ < 8u && kpd_poll(&ev)) {
+            usb_printf("KPD %s %s w%u b%u\n", kpd_key_name(ev.key),
+                       ev.pressed ? "dn" : "up",
+                       (uint32_t)ev.word, (uint32_t)ev.bit);
+            os_log("KPD", "%s %s", kpd_key_name(ev.key), ev.pressed ? "dn" : "up");
+            if (ev.pressed && ev.key == KEY_0) {
+                kpled_on ^= 1u;
+                PMU_KPLED_CON0 = kpled_on ? 3u : 0u;
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(50u));
+    }
+}
+
+/* USB: service EP0/EP1 and handle console commands every 10 ms. */
+static void vUSBTask(void *pvParameters) {
+    (void)pvParameters;
+    for (;;) {
+        dbg_run_mask |= 8u;
+        usb_service();
+        handle_usb_cmd();
+        vTaskDelay(pdMS_TO_TICKS(10u));
+    }
+}
+#endif /* FLASH_BUILD */

@@ -12,7 +12,7 @@ LD_RWX_FLAG := $(shell $(LD) --help 2>/dev/null | grep -q -- '--no-warn-rwx-segm
 # PMIC register bashing), which matters for battery-only boot where voltage
 # sags during these operations.  Sources include their layer explicitly
 # ("hal/lcd.h"), so the only include root is the firmware directory itself.
-CFLAGS  := -march=armv5te -mthumb -mthumb-interwork -Os -flto -Wall -Wextra -ffreestanding -nostdlib -I.
+CFLAGS  := -march=armv5te -mthumb -mthumb-interwork -Os -flto -Wall -Wextra -ffreestanding -nostdlib -I. -Ikernel/include
 RAM_CFLAGS := $(CFLAGS)
 LDFLAGS := -nostdlib -lgcc -flto $(LD_RWX_FLAG)
 RAM_LDFLAGS := $(LDFLAGS)
@@ -21,13 +21,19 @@ RAM_LDFLAGS := $(LDFLAGS)
 # composition root until Phase B/C split it). Hardware drivers come from hal/.
 RAM_SRCS := boot/start.S hal/usb_serial.c hal/lcd.c main.c
 
-# Layer 3 HAL + Layer 4 services/apps.  (FreeRTOS kernel reverted: the
-# scheduler/IRQ integration broke flash boot; kernel/ sources remain in
-# tree but are not linked.)
+# Layer 3 HAL + Layer 4 services + FreeRTOS kernel (flash build).
 FLASH_SRCS := $(RAM_SRCS) \
               services/fonts.c \
               hal/keypad.c \
-              hal/sd.c hal/audio.c services/log.c
+              hal/sd.c hal/audio.c hal/irq.c services/log.c \
+              kernel/port/port.c kernel/tasks.c kernel/queue.c kernel/semaphore.c
+
+# RAM scheduler test: FLASH_BUILD code linked into the SRAM window with a
+# trimmed heap/log so it fits 10 KB.  Excludes sd/audio/fonts/queue stubs.
+RAM_SCHED_SRCS := $(RAM_SRCS) \
+                  hal/irq.c \
+                  kernel/port/port.c kernel/tasks.c
+RAM_SCHED_CFLAGS := $(CFLAGS) -DFLASH_BUILD -DRAM_SCHED_TEST -DconfigTOTAL_HEAP_SIZE=640u -DSCHED_STACK_HB=48u -DSCHED_STACK_USB=64u -Oz
 
 .PHONY: all clean check-layers
 
@@ -43,6 +49,12 @@ build/fw_ram.elf: $(RAM_SRCS) boot/ram.ld | build
 	$(CC) $(RAM_CFLAGS) -T boot/ram.ld $(RAM_SRCS) -o $@ $(RAM_LDFLAGS)
 
 build/fw_ram.bin: build/fw_ram.elf
+	$(OBJCOPY) -O binary $< $@
+
+build/fw_ram_sched.elf: $(RAM_SCHED_SRCS) boot/ram.ld | build
+	$(CC) $(RAM_SCHED_CFLAGS) -T boot/ram.ld $(RAM_SCHED_SRCS) -o $@ $(RAM_LDFLAGS)
+
+build/fw_ram_sched.bin: build/fw_ram_sched.elf
 	$(OBJCOPY) -O binary $< $@
 
 build/fw_flash.elf: $(FLASH_SRCS) boot/flash.ld | build
