@@ -85,21 +85,19 @@ python3 serial_mon.py
 
 Terminal 2: launch `python3 lava_flasher.py` and press `[2]`.
 
-Interactive commands over USB (`Ctrl-]` to exit monitor):
-- `i` — print clocks, GPIO `MODE4..6`/`DIR1`/`DIN1`, detected panel, `DMA_TO`, LCD controller/IOCFG/DRV1 regs, ISINK `C00/C10/C20`, keypad state, measured CPU MHz and MPLL multiplier
-- `o0..o4` — live MPLL/CPU clock: `o0` = 26 MHz XTAL, `o1` = ×5, `o2` = ×6 (stock BL1), `o3` = ×7, `o4` = ×8 (validated max, boot default)
-- `t` — benchmark (re-measure MHz, time a PIO clear and a full UI repaint)
-- `C` — toggle the SPI-NOR AHB cache
-- `D0` / `D1` — disable / enable the LCD DMA blitter
-- `I` — read LCD panel registers (`0x04` 4 bytes, `0x0A` 2 bytes, `0x09` 4 bytes)
-- `b` — toggle LCD backlight (all three stock ISINK channels)
-- `B` — light `C00`, `C10`, `C20` one at a time (identifies the LCD channel)
-- `s` / `c` — force re-init as ST7735S / GC9106
-- `l` — toggle keypad backlight LED
-- `k` — print keypad controller registers (`KPD_STATUS`, `KPD_MEM1..5`)
-- `d` — dump all `GPIO_MODE0..6`, `DIR0..1`, `DIN0..1`
-- `r` / `g` / `w` — fill LCD solid Red / Green / White (DMA with PIO fallback)
-- `P` — fill LCD solid Blue via CPU PIO (`LCD_SIF_DATA`)
-- `D` — probe `LCD_START = 0x8000` DMA transfer from SYSRAM and XIP (`0x10000000`)
-- `M` / `m<HEX>` — sweep `LCD_SIF_CON` modes reading `0x04`, or write `LCD_SIF_CON` directly (e.g. `m0818`)
-- `p<HEX_ADDR>` — peek 32-bit MMIO register (e.g. `pA0020C40`)
+Interactive commands over USB (`Ctrl-]` to exit monitor). Current firmware implements:
+
+- `i` — diagnostics: previous-boot stage/run/create masks, current stage, run mask, scheduler state, KPLED, software tick, battery `mV`, charger, live `RTC_BBPU`, previous crash `LR/PC/SPSR/SP`, plus USB counters (`FADDR`, EP0/TX/RX counts)
+- `v` — `VBAT` raw + calibrated `mV` + charger flag, then all 16 AUXADC channels
+- `k` — keypad registers (`KPD_STATUS`, `KPD_MEM1..5`)
+- `l` — toggle keypad backlight LED (`PMU_KPLED_CON0`)
+- `log` — dump the in-RAM OS log (`os_log_dump_usb`)
+- `p<HEX_ADDR>` — peek a 32-bit MMIO register (e.g. `pA0710000` for `RTC_BBPU`, `pA0700A28` for `PMIC_CTRL10`)
+
+The phone also prints `[BOOT] <stage>` lines over USB at each boot checkpoint and
+`CHG=0/1` on charger edges. Keypad presses are logged as `KPD <key> dn|up`.
+
+> **RAM-test tip:** if flash-boot USB enumeration fails, boot `fw_ram.bin` with `[2]`
+> instead — BROM/simple_da has already enumerated USB before jumping to SRAM, so the
+> EP1 console and the `i/v/k/l/log/p` commands work there for live register probing
+> (e.g. `pA0710000` = `RTC_BBPU`) even when the flash image cannot enumerate yet.

@@ -7,35 +7,52 @@ OBJCOPY := $(CROSS)objcopy
 # Suppress the cosmetic linker warning when the installed binutils supports it.
 LD_RWX_FLAG := $(shell $(LD) --help 2>/dev/null | grep -q -- '--no-warn-rwx-segments' && echo -Wl,--no-warn-rwx-segments)
 
-# -flto keeps the 10 KB SRAM image (code + .data + .bss + stack) well clear of
-# the verified 0x7000B000 ceiling while still allowing .ramfunc attributes.
-CFLAGS  := -march=armv5te -mthumb -mthumb-interwork -Os -flto -Wall -Wextra -ffreestanding -nostdlib -Iinclude
+# -flto is used for both RAM and flash builds: whole-program optimization
+# produces tighter code for the boot sequence (PLL relock timing, RTC latch,
+# PMIC register bashing), which matters for battery-only boot where voltage
+# sags during these operations.  Sources include their layer explicitly
+# ("hal/lcd.h"), so the only include root is the firmware directory itself.
+CFLAGS  := -march=armv5te -mthumb -mthumb-interwork -Os -flto -Wall -Wextra -ffreestanding -nostdlib -I.
+RAM_CFLAGS := $(CFLAGS)
 LDFLAGS := -nostdlib -lgcc -flto $(LD_RWX_FLAG)
+RAM_LDFLAGS := $(LDFLAGS)
 
-RAM_SRCS   := src/start.S src/usb_serial.c src/lcd.c src/main.c
-FLASH_SRCS := $(RAM_SRCS) src/renderer.c src/fonts.c src/ui_frame.c src/keypad.c src/ui_home.c src/ui_tree.c src/ui_apps.c src/ui_time.c src/ui_misc.c src/ui_phone.c src/ui_eng.c src/ui_math.c src/ui_notes.c src/ui_games.c src/ui_settings.c src/ui_tools.c src/sd.c src/audio.c src/log.c
+# Layer 1 + 2 glue: CPU/boot bring-up and the superloop (main.c is the
+# composition root until Phase B/C split it). Hardware drivers come from hal/.
+RAM_SRCS := boot/start.S hal/usb_serial.c hal/lcd.c main.c
 
-.PHONY: all clean
+# Layer 3 HAL + Layer 4 services/apps.  (FreeRTOS kernel reverted: the
+# scheduler/IRQ integration broke flash boot; kernel/ sources remain in
+# tree but are not linked.)
+FLASH_SRCS := $(RAM_SRCS) \
+              services/fonts.c \
+              hal/keypad.c \
+              hal/sd.c hal/audio.c services/log.c
 
-all: build/fw_ram.bin build/fw_flash_gfh.bin
+.PHONY: all clean check-layers
+
+all: check-layers build/fw_ram.bin build/fw_flash_gfh.bin
 
 build:
 	mkdir -p build
 
-build/fw_ram.elf: $(RAM_SRCS) ram.ld | build
-	$(CC) $(CFLAGS) -T ram.ld $(RAM_SRCS) -o $@ $(LDFLAGS)
+check-layers:
+	python3 tools/check_layers.py .
+
+build/fw_ram.elf: $(RAM_SRCS) boot/ram.ld | build
+	$(CC) $(RAM_CFLAGS) -T boot/ram.ld $(RAM_SRCS) -o $@ $(RAM_LDFLAGS)
 
 build/fw_ram.bin: build/fw_ram.elf
 	$(OBJCOPY) -O binary $< $@
 
-build/fw_flash.elf: $(FLASH_SRCS) flash.ld | build
-	$(CC) $(CFLAGS) -DFLASH_BUILD -T flash.ld $(FLASH_SRCS) -o $@ $(LDFLAGS)
+build/fw_flash.elf: $(FLASH_SRCS) boot/flash.ld | build
+	$(CC) $(CFLAGS) -DFLASH_BUILD -T boot/flash.ld $(FLASH_SRCS) -o $@ $(LDFLAGS)
 
 build/fw_flash.bin: build/fw_flash.elf
 	$(OBJCOPY) -O binary $< $@
 
-build/fw_flash_gfh.bin: build/fw_flash.bin ../dump.bin tools/mk_gfh.py
-	python3 tools/mk_gfh.py ../dump.bin $< $@
+build/fw_flash_gfh.bin: build/fw_flash.bin ../dump.bin boot/mk_gfh.py
+	python3 boot/mk_gfh.py ../dump.bin $< $@
 
 clean:
 	rm -rf build

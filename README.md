@@ -22,38 +22,19 @@ Experimental bare-metal firmware, flash/RAM tooling, and hardware reverse-engine
 ```
 .
 ├── firmware/
-│   ├── Makefile                # Builds SRAM (fw_ram.bin) and XIP GFH (fw_flash_gfh.bin) images
-│   ├── ram.ld                  # SRAM link script (0x70008800..0x7000B000, 10 KB)
-│   ├── flash.ld                # SPI NOR XIP link script (0x1000A5B0 + SRAM 0x70008000..0x7000B000)
-│   ├── include/
-│   │   ├── mt6261.h            # MT6261 MMIO registers (clocks, WDT, GPIO, KPD, PMU, RTC, LCD, USB)
-│   │   ├── lcd.h               # Serial LCD driver API (ST7735S / GC9106) & DMA/PIO blits
-│   │   ├── renderer.h          # 16-color lofi palette, 2 KB band compositor, Bayer wipe, telemetry
-│   │   ├── fonts.h             # 6x8, 3x5, and 10x16 clock bitmap fonts
-│   │   ├── keypad.h            # Verified Lava A3 keypad matrix mapping
-│   │   ├── sd.h                # MSDC0 SD/MMC + FAT32 driver API (WIP)
-│   │   ├── audio.h             # AFE + PMU_SPK driver API (WIP)
-│   │   └── usb_serial.h        # Bare-metal USB EP1 console & usb_printf API
-│   ├── src/
-│   │   ├── start.S             # ARMv5TE reset & exception stacks, WDT disable, .data/.bss/.noinit setup
-│   │   ├── main.c              # Hardware keep-alive, OS loop, backlight/sleep, USB debug shell
-│   │   ├── lcd.c               # Serial LCD interface, panel init sequences, .ramfunc blits
-│   │   ├── usb_serial.c        # Polled Mentor MUSB EP1 console (adapted from xobs/fernly)
-│   │   ├── renderer.c, fonts.c # Band-composited UI renderer & bitmap fonts
-│   │   ├── keypad.c            # Lava A3 keypad scanner
-│   │   ├── ui_frame.c, ui_home.c, ui_tree.c, ui_settings.c
-│   │   ├── ui_apps.c, ui_time.c, ui_math.c, ui_notes.c, ui_phone.c
-│   │   ├── ui_games.c, ui_misc.c, ui_eng.c, ui_tools.c
-│   │   ├── sd.c                # MSDC0 SD card + FAT32 reader (CMD0..CMD17 ok; data read WIP)
-│   │   └── audio.c             # AFE + PMU_SPK audio init/beep (requires MD2GSYS DSP for PCM)
-│   └── tools/
-│       └── mk_gfh.py           # Prepends unsigned 0x5B0-byte GFH header from dump.bin
-├── lava_flasher.py             # Interactive curses TUI (build, RAM boot, backup, flash, restore)
-├── serial_mon.py               # libusb-1.0 USB bulk console client for fw_ram.bin
+│   ├── Makefile                  # fw_ram.bin (SRAM) + fw_flash_gfh.bin (XIP); layer checker gate
+│   ├── boot/                     # start.S, flash.ld, ram.ld, mk_gfh.py (GFH packer)
+│   ├── hal/                      # mt6261.h (MMIO), lcd.c, usb_serial.c, keypad.c, sd.c, audio.c, irq.c/.h
+│   ├── services/                 # fonts.c, renderer.c, log.c, config.h (settings struct)
+│   ├── kernel/                   # FreeRTOS port (port/port.c, tasks.c, queue.c, semaphore.c) — NOT linked (see Status)
+│   ├── tools/check_layers.py     # four-layer include checker (make check-layers)
+│   └── main.c                    # composition root: boot, diag screen, superloop, USB console
+├── lava_flasher.py               # Interactive curses TUI (build, RAM boot, backup, flash, restore)
+├── serial_mon.py                 # libusb-1.0 USB bulk console client
 └── docs/
-    ├── FLASH_MAP.md            # Verified 4 MB SPI NOR & 44 KB BROM SYSRAM memory maps
-    ├── HARDWARE_NOTES.md       # MMIO registers, GPIO init table, LCD SIF & PMU findings
-    └── BUILD_AND_FLASH.md      # Toolchain setup, udev rules, safe RAM test & flash workflow
+    ├── FLASH_MAP.md              # Address space, 4 MB SPI NOR, SYSRAM, PSRAM remap
+    ├── HARDWARE_NOTES.md         # MMIO registers, LCD SIF, PMU/RTC battery-hold findings
+    └── BUILD_AND_FLASH.md        # Toolchain setup, udev rules, safe RAM test & flash workflow
 ```
 
 ## Dependencies & Tracked Binaries
@@ -79,13 +60,10 @@ See [docs/BUILD_AND_FLASH.md](docs/BUILD_AND_FLASH.md) for step-by-step setup in
 - [x] Fix the white panel: `CLK_CONDH[6:4] = 5` (26 MHz XTAL for LCD SIF when MPLL is off) and `GPIO 45` mode 1 in `lcd_hw_reset()` (`0x10034d70`) bring up the display cleanly with working `LAVA A3 BAREOS` UI, colors, and keypad
 - [x] Add `RTC_BBPU` / `RTC_WRTGR` (`0xA0710000` / `0xA0710074`) battery power latch, disable BL1 AHB cache (`0xA0530000`) and re-enable it for SPI NOR only, pace `LCD_SIF` via `GPT4` at `260 MHz` (`132 MHz` MPLL SIF), and verify cold battery boot from SPI NOR (`fw_flash_gfh.bin`)
 - [x] Overclock the core: MPLL multiplier 8 (`o4`) validated on hardware and now applied at boot (measured against the stock multiplier, with automatic stock/XTAL fallback); live `o0..o4` switching (`o0` = 26 MHz XTAL, `o2` = stock BL1 clock, `o4` = max)
-- [x] Full bare-metal UI/OS (`fw_flash_gfh.bin`): lofi idle home scene, scrollable tree launcher, categorized settings (`g_cfg` in `.noinit`), time tools (`clock`, `stopwatch`, `timer`, `pomodoro`, `worldclk`, `cal`), math/converters (`calc`, `baseconv`, `unitconv`, `tip_split`, `bmi`, `discount`), T9 notes/todo/habits/PIN notes, RFC 6238 `2fa.app`, `files.app`, `storage.app`, 9 games + high scores, randomisers/screensavers, and engineer tools (`kpd_test`, `lcd_test`, `neofetch`, `gpioview`, `hexview`, `ascii`, `colpick`, `selftest`, `sensors`, `debug`)
-- [x] USB charger detection (`PMU_CHR_CON5[10]` `CHRDET` verified on hardware)
-- [x] Cold-boot USB CDC-ACM stack (`VID 0x0E8D`, `PID 0x0003` -> `/dev/ttyACM0`) with `USB_PHY_CON0`/`CON4` (`0xA09108C0`/`C4`) init, `EP0` enumeration, in-RAM ring-buffer logger (`log.c`), `eng/debug.app`, and USB debugger commands (`log`, `sd`, `usb`, `aud`, `v`, `r`, `w`)
-- [x] Battery `VBAT` (`AUXADC` @ `0xA0790000` + `PMIC_CTRL10` + `EFUSE_AUXADC_CAL` @ `0xA01C0200`): calibrated live readings (`3988..4004 mV`) + interactive calibration in `sensors.app`
-- [x] Rear torch LED (`GPIO 1`): verified on hardware (`torch.app` also supports cycling candidate outputs with `LEFT`/`RIGHT`)
-- [x] Sound (`PMU_SPK` @ `0xA0700D00`): key clicks, plug/unplug tones and `aud` chime — verified on hardware, readback `CON0=0x0031 CON3=0x4800 CON6=0x0800 CON7=0x0100` (amp must be enabled before the analog fields are written; muted on screen-off, respects the silent profile)
-- [x] Rendering overhaul (verified on hardware): batched band streaming replaces per-pixel CS read-modify-write (glyphs, clock digits, status cluster), cached status/progress, single-window status repaint, cheap box borders, 17-band curtain wipe, non-blocking softkey feedback and backlight fade, rain/cat/lamp delta redraws, 1 Hz RTC cache, and a tuned `VBAT` EMA. See [docs/RENDERING_NOTES.md](docs/RENDERING_NOTES.md) and the `spd` pacing command.
-- [x] USB hot replug (verified on hardware): bus-reset recovery flushes/re-arms EP0+EP1/EP2, re-asserts `DPPULLUP`, rewrites `POWER`, plus a polled `FADDR==0` fallback; `serial_mon.py` reattaches through the kernel `cdc_acm` driver and reconnects on its own instead of hanging
+- [x] Four-layer restructure (`boot/` + `hal/` + `services/` + `main.c`, `make check-layers`): HAL drivers byte-identical to origin; old `ui_*` apps removed, replaced by a µGFX-style diag/dev screen in `main.c` (themeable neobrutalist widgets retained in-tree)
+- [x] Battery/charger sensing in superloop: AUXADC `VBAT` with origin scaling + EMA filter, `PMU_CHRDET` edge logging, `kpd_poll()` key events over USB
+- [x] **Battery-only cold boot verified**: PMU 26 MHz ungate before RTC latch, `BBPU |= 0x430C` + `WRTGR` commit, stock tail (clear `RTC_PDN1` bits[3:1], write `POWERKEY1/2` keys `0xA357/0x67D2`, default `OSC32CON`), leave USBDL (`STRUP_CON0` EN clear + `CHR_CON10` RST), `STRUP_CON2` flag `0x010D`, `PMIC_CTRL9` watchdog timeout `0x37`. Symptom of the missing tail: device runs while PWRKEY is held and dies immediately on release despite `BBPU` reading `0x000D`
+- [x] USB console (flash + RAM builds): EP0 enumeration wait when a host/charger is present; line commands `i` (diag + USB counters), `v` (VBAT + all AUXADC), `k` (keypad regs), `l` (KPLED), `log` (OS log), `p<hex>` (MMIO read). RAM boot (`[2]`) logs over EP1 even when flash-boot enumeration fails, because BROM/simple_da enumerates first
+- [ ] FreeRTOS kernel: port present in `kernel/` (SWI context switch, GPT tick, tasks/queues) but **not linked** — enabling it broke flash boot (Thumb/ARM handler entry, list-index corruption, ISR races; fixed in-tree, still needs RAM-first bring-up behind the diag screen)
 - [ ] SD card (`MSDC0` @ `0xA0130000`): `CMD0` currently times out (`SDC_STA=0x8003`, `SDC_CMDSTA=0`) — needs unidentified `MSDC0` clock/mux gate
 - [ ] GSM baseband / Bluetooth / Camera: requires `MD2GSYS` DSP firmware boot and subsystem bring-up

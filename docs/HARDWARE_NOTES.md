@@ -182,7 +182,7 @@ Diagnostics available on the USB shell: `i` (state incl. `ISINK C00/C10/C20`, `D
 
 ## 6. Timing (`delay_ms`)
 
-`delay_ms()` (`firmware/src/main.c`) uses the `GPT4` free-running `26 MHz` hardware counter (`GPT_BASE = 0xA00C0000`, `GPT4_CON = +0x28`, `GPT4_DAT = +0x2C`, `26,041` ticks/ms verified in `brom.bin @ 0x7470`) bounded by a guard counter (`DELAY_LOOPS_PER_MS = 29000` per ms), giving accurate `SLPOUT`/reset timing independent of CPU PLL/cache state. Firmware C sources compile with `-mthumb -mthumb-interwork` (`firmware/Makefile`), leaving >1.6 KB SYSRAM stack headroom below `0x7000B000`.
+`delay_ms()` (`main.c`) uses the `GPT4` free-running `26 MHz` hardware counter (`GPT_BASE = 0xA00C0000`, `GPT4_CON = +0x28`, `GPT4_DAT = +0x2C`, `26,041` ticks/ms verified in `brom.bin @ 0x7470`) bounded by a guard counter (`DELAY_LOOPS_PER_MS = 29000` per ms), giving accurate `SLPOUT`/reset timing independent of CPU PLL/cache state. Firmware C sources compile with `-mthumb -mthumb-interwork` (`Makefile`), leaving >1.6 KB SYSRAM stack headroom below `0x7000B000`.
 
 The reset path disables the watchdog with the BootROM's 32-bit read-modify-write (`(mode | 0x2200) & ~1`) and any exception vector branches to `fault`, which writes `0x1209` to `WDT_SWRST` (`0xA003001C`) to reboot rather than spinning forever.
 
@@ -198,10 +198,10 @@ The reset path disables the watchdog with the BootROM's 32-bit read-modify-write
 
 Running `fw_flash_gfh.bin` from SPI NOR (`0x00A000` -> `0x1000A5B0`) via stock `BL1` differed from `[2]` BROM SRAM boot in four ways, all verified on hardware:
 
-1. **Battery power hold & USBDL guard (`firmware/src/main.c`):** `rtc_latch_power()` sets `RTC_BBPU |= 0x430C` (`0xA0710000`) and triggers `RTC_WRTGR = 1` (`0xA0710074`) polling `CBUSY` (`0x0040`), while `PMIC_CTRL10 = 0x8000` (`USBDL`) is only written when `USB_CTRL_FADDR != 0`.
-2. **Pre-init white flash (`firmware/src/main.c`):** `backlight_set(0u)` runs at the start of `main()` before `lcd_init()`, and `delay_ms(16)` follows `lcd_display_on()` before enabling ISINK (`4u`).
-3. **AHB Cache/MPU & DMA (`firmware/src/start.S`):** `BL1` configures the MT6261 AHB cache/MPU (`0xA0530000`); `reset_handler` writes `CACHE_OP = 3` and clears `CACHE_CON[1:0]` before `.data`/`.bss`, and `lcd_init()` / `lcd_init_forced()` default to paced PIO rendering (`dma_dead = 1u`).
-4. **`260 MHz` CPU vs `LCD_SIF` timing (`firmware/src/lcd.c`):** `lcd_init_interface()` uses stock `132 MHz` `MPLL` SIF (`CLK_CONDH[6:4] = 0`, `0xCC34` / `0x9910`) when `MPLL` is active, and `lcd_sif_wait()` waits `32` `GPT4` ticks (`~1.23 us`) *before* toggling `LCD_SIF_CS` (and `lcd_write_rgb565()` / `lcd_read_reg()` apply it per byte).
+1. **Battery power hold (`main.c`, verified on hardware):** ungate the PMU 26 MHz clock (`ANALOG_CG_CLR0 = ANALOG_CG_PMU_F26M`, `0xA0730010` bit4) **before** any PMU/RTC access, then `rtc_latch_power()`: `RTC_BBPU |= 0x430C` (`0xA0710000`, key `0x4300` + latch bits `0x0C`) and `RTC_WRTGR = 1` (`0xA0710074`) polling `CBUSY` (`0x0040`) until bit2 sets. The stock latch tail is also required — merely setting `BBPU` bit2 (readback `0x000D`) is **not** sufficient: the device then runs only while PWRKEY is held and dies immediately on release. Stock additionally (a) clears `RTC_PDN1` (`+0x58`) bits[3:1] and commits again, (b) writes the `POWERKEY1/2` unlock keys (`0xA357`/`0x67D2`, `+0x50`/`+0x54`), and (c) writes default `OSC32CON` (`0x040F`, `+0x4C`), each committed via `RTC_WRTGR`. Boot then **leaves** USBDL download mode (DZ09 `PMU_DisableUSBDLMode`): clear `STRUP_CON0` (`PMU+0xA80`) bit4, set `CHR_CON10` (`PMIC_CTRL10`, `+0xA28`) RST bit14 / clear SET bit15 — forcing USBDL on battery power also breaks release-hold. `STRUP_CON2` (`+0xA88`) flag select `0x0D` + enable bit8 and `PMIC_CTRL9` (`+0xA24`) low byte `0x37` (charger-watchdog timeout 1024 s + WR) match the stock MAUI PMU helpers decoded at `0x100281a4`/`0x10028240`.
+2. **Pre-init white flash (`main.c`):** `backlight_set(0u)` runs at the start of `main()` before `lcd_init()`, and `delay_ms(16)` follows `lcd_display_on()` before enabling ISINK (`4u`).
+3. **AHB Cache/MPU & DMA (`boot/start.S`):** `BL1` configures the MT6261 AHB cache/MPU (`0xA0530000`); `reset_handler` writes `CACHE_OP = 3` and clears `CACHE_CON[1:0]` before `.data`/`.bss`, and `lcd_init()` / `lcd_init_forced()` default to paced PIO rendering (`dma_dead = 1u`).
+4. **`260 MHz` CPU vs `LCD_SIF` timing (`hal/lcd.c`):** `lcd_init_interface()` uses stock `132 MHz` `MPLL` SIF (`CLK_CONDH[6:4] = 0`, `0xCC34` / `0x9910`) when `MPLL` is active, and `lcd_sif_wait()` waits `32` `GPT4` ticks (`~1.23 us`) *before* toggling `LCD_SIF_CS` (and `lcd_write_rgb565()` / `lcd_read_reg()` apply it per byte).
 
 ---
 
@@ -242,3 +242,42 @@ Running `fw_flash_gfh.bin` from SPI NOR (`0x00A000` -> `0x1000A5B0`) via stock `
 6. **Charger Detection (`PMU_CHR_CON0` @ `0xA0700A00`, verified in `dump.bin` & hardware):**
    - Disassembly at `0x10004c44` confirms `RGS_CHRDET` is **`PMU_CHR_CON0` bit 5 (`1u << 5`)**, whereas `PMU_CHR_CON5` (`0xA0700A14`) bit 10 reads `0` (`0x7111`) during USB charging.
    - `main.c` polls `PMU_CHRDET()` and `USB_CTRL_FADDR` on every loop iteration so the status-bar charging bolt (`ui_frame.c`) updates immediately rather than waiting for the 2-second `VBAT` ADC poll.
+
+---
+
+## 8. Memory Map: 4 MB PSRAM at `0x00000000`
+
+The MT6261 exposes up to 4 MB of on-die PSRAM in the `0x00000000` window, selected by
+the boot-engine remap register `EMI_REMAP` (`SFI_REMAP` `0xA0510000`, low two bits):
+`0` = boot jump code, `2` = flash bank 0 / RAM bank 1, `3` = flash bank 1 / RAM bank 0
+(the `MR_FB1RB0` layout the stock firmware runs in). Flash and RAM are two address banks;
+mode 3 puts flash at `0x10000000` and RAM at `0x00000000`, which is where this firmware's
+flash image also executes from. The BROM leaves mode `0` (boot jump code at `0x0`) behind
+after boot.
+
+Evidence from the BROM disassembly ([`RuslanZS/MT6261_BootROM`](https://github.com/RuslanZS/MT6261_BootROM))
+and from `dump.bin` (this exact phone, so it is not an assumption from another model):
+
+- The BROM's RAM test at `0xFFF07380` saves `EMI_REMAP`, writes `3`, stores
+  `0x5A5A5A5A` at `0x00000000`/`0x00000004`, then restores the mode — proof that mode 3
+  is what makes `0x0` writable RAM.
+- The stock application reset code at `0x1000a6a0` copies its 128-byte vector table
+  **to `0x00000000`**, so bank 0 is writable RAM while the app runs.
+- At `0x1000a714` it loads `0x003FB000` and calls `0x1000b478`, which copies 128 bytes
+  there — i.e. `4 MB − 20 KB`, the top of the RAM. The top 20 KB is reserved (modem /
+  staging area), so firmware scratch space is `0x00000000..0x003FAFFF`.
+- The flash image keeps its own copy at `0x10000000`, confirming the bank mirror.
+
+This firmware currently uses only the 10 KB on-chip SRAM window
+(`0x70008800`..`0x7000B000`) and never touches bank 0. A 128×160 RGB565 framebuffer is
+40 KB, so the PSRAM is large enough for full-frame composition and LCD DMA output without
+disturbing the existing band renderer.
+
+`hal/irq.c`'s `irq_init()` performs the remap (`EMI_REMAP` read-modify-write to mode 3)
+before installing the exception vector table at `0x0`; it is currently **not called** at
+boot (the FreeRTOS/IRQ integration is reverted — see README status), so the remap is not
+active in the current superloop build. The BROM leaves mode `0` (boot jump code) at
+`0x0`, so a plain read reports `0` and no PSRAM — that is expected, not a failure. A
+`psram_probe` diagnostic (save remap, switch to 3, read/write-test `0x100000`/`0x200000`/
+`0x300000`, restore) previously confirmed 4 MB writable at `0x0` (`PSRAM 3>3 3/3 1`).
+See [FLASH_MAP.md](FLASH_MAP.md) section 3 for the remap semantics and the full address-space overview.

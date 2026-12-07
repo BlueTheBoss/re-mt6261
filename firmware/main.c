@@ -1,0 +1,910 @@
+#include "hal/mt6261.h"
+#include "hal/lcd.h"
+#include "hal/usb_serial.h"
+#include "hal/irq.h"
+#include "hal/keypad.h"
+#include "services/log.h"
+
+#include <stddef.h>
+
+/* Software tick counter (500 ms steps), advanced by the superloop. */
+static uint32_t g_sw_tick = 0u;
+
+void delay_ms(uint32_t ms) {
+    if ((GPT4_CON & 1u) == 0u) {
+        GPT4_CON = 1u;
+    }
+    while (ms > 0u) {
+        uint32_t chunk = (ms > 60000u) ? 60000u : ms;
+        uint32_t start = GPT4_DAT;
+        uint32_t ticks = chunk * GPT4_TICKS_MS;
+        uint32_t guard = chunk * (DELAY_LOOPS_PER_MS * 2u) + 4096u;
+        while ((uint32_t)(GPT4_DAT - start) < ticks && guard--) {
+        }
+        ms -= chunk;
+    }
+}
+
+static uint8_t bl_level = 4u;
+static uint8_t kpled_on = 0u;
+static uint32_t boot_init_ms = 0u;
+static uint32_t boot_ui_ms = 0u;
+
+extern uint32_t _stack_top;
+
+struct {
+    uint32_t magic;
+    uint32_t spsr;
+    uint32_t lr;
+    uint32_t pc;
+    uint32_t sp;
+} crash_rec __attribute__((section(".noinit"), used));
+
+/* Stack high-water mark, retained across warm resets too. */
+static uint32_t stack_low_water __attribute__((section(".noinit"), used));
+
+/* Watchdog */
+#ifndef WDT_TIMEOUT_MS
+static inline void wdt_kick(void) { (void)0u; }
+#else
+static void wdt_kick(void) {
+    WDT_MODE = (WDT_MODE | 0x2200u) & ~1u;
+    WDT_MODE = 0u;
+}
+#endif
+
+static void backlight_set(uint8_t level) {
+    bl_level = level;
+    for (uint32_t i = 0; i < PMU_ISINK_CHANNELS; i++) {
+        uint16_t v = PMU_ISINK_CON0(i);
+        v &= (uint16_t)~0x0071u;
+        if (level) {
+            v |= (uint16_t)((((uint32_t)level & 0x7u) << 4) | 0x03u);
+        }
+        PMU_ISINK_CON0(i) = v;
+    }
+}
+
+/* Dark Lofi Dusk RGB565 palette */
+#define COL_BG     LCD_BG_LOFI
+#define COL_CARD   0x10A4u
+#define COL_LINE   0x2106u
+#define COL_INK    0xDEB9u
+#define COL_MUTE   0x6B50u
+#define COL_ROSE   0xB30Du
+#define COL_AMBER  0xC48Bu
+#define COL_SAGE   0x6CCFu
+#define COL_TEAL   0x5C54u
+#define COL_PLUM   0x8B75u
+
+static void rtc_latch_power(void) {
+    /* Latch battery power hold (BL1 0x100065f8 / ROM 0x100264c4): write
+     * 0x4300 key + BBPU latch bits (0x0C), trigger RTC_WRTGR, wait CBUSY. */
+    for (uint32_t t = 0; t < 16u; t++) {
+        RTC_BBPU |= 0x430Cu;
+        RTC_WRTGR = 1u;
+        uint32_t guard = 50000u;
+        while ((RTC_BBPU & 0x0040u) && guard--) {
+        }
+        if (RTC_BBPU & 0x0004u) {
+            break;
+        }
+    }
+    /* Stock latch tail: clear RTC_PDN1 bits[3:1], then commit again.
+     * Without this the PMU drops battery power when PWRKEY is released
+     * even though BBPU bit2 reads set (live PDN1 was 0x9B67). */
+    REG16(RTC_BASE + 0x0058u) &= (uint16_t)~0x000Eu;   /* RTC_PDN1 */
+    RTC_WRTGR = 1u;
+    {
+        uint32_t guard = 50000u;
+        while ((RTC_BBPU & 0x0040u) && guard--) {
+        }
+    }
+    /* Stock RTC_SetPowerkey + OSC32CON default (DZ09 rtc.c): write the
+     * PWRKEY1/2 unlock keys and the default OSC32CON value, committing
+     * each with WRTGR. */
+    REG16(RTC_BASE + 0x0050u) = 0xA357u;   /* RTC_POWERKEY1 */
+    RTC_WRTGR = 1u;
+    {
+        uint32_t guard = 50000u;
+        while ((RTC_BBPU & 0x0040u) && guard--) {
+        }
+    }
+    REG16(RTC_BASE + 0x0054u) = 0x67D2u;   /* RTC_POWERKEY2 */
+    RTC_WRTGR = 1u;
+    {
+        uint32_t guard = 50000u;
+        while ((RTC_BBPU & 0x0040u) && guard--) {
+        }
+    }
+    REG16(RTC_BASE + 0x004Cu) = 0x040Fu;   /* RTC_OSC32CON: RSV | EMB0 | XOSCCALI(0x0F) */
+    RTC_WRTGR = 1u;
+    {
+        uint32_t guard = 50000u;
+        while ((RTC_BBPU & 0x0040u) && guard--) {
+        }
+    }
+}
+
+/* ---- Battery monitoring (AUXADC VBAT) ----
+ * Reads battery voltage via AUXADC channel, with EMA filtering.
+ * Runs in a FreeRTOS task every 2 seconds. */
+
+static void auxadc_dummy_read_all(void) {
+    for (uint8_t i = 0; i < 5u; i++) {
+        (void)AUXADC_DAT(i);
+    }
+}
+
+/* AUXADC bring-up (stock sequence).  Called once from main() before the
+ * scheduler starts, after PMIC_CTRL9 watchdog disable. */
+static void auxadc_init(void) {
+    ANALOG_CG_CLR0 = ANALOG_CG_AUXADC_BCLK | ANALOG_CG_PMU_F26M;
+    AUXADC_CON0 = 0u;
+    AUXADC_CON3 = 0x0B00u;
+    AUXADC_CON3 = 0x0300u;
+    PMU_AUXADC_CON = (uint16_t)((PMU_AUXADC_CON & 0x00FFu) | 0x6400u);
+}
+
+uint16_t auxadc_read(uint8_t ch) {
+    uint16_t mask = (uint16_t)(1u << (ch & 0x0Fu));
+    uint16_t prev_ctrl10 = PMIC_CTRL10;
+    /* Enable PMU AUXADC analog/mux channels */
+    PMIC_CTRL10 = (uint16_t)(prev_ctrl10 | PMIC_CTRL10_ADC_EN);
+    /* Stock CON1 sequence */
+    AUXADC_CON1 = 0u;
+    auxadc_dummy_read_all();
+    AUXADC_CON1 |= mask;
+    auxadc_dummy_read_all();
+    for (volatile uint32_t w = 0; w < 200u; w++) {
+    }
+    uint32_t guard = 50000u;
+    while ((AUXADC_CON3 & 1u) && guard--) {
+    }
+    uint16_t val = AUXADC_DAT(ch) & 0x0FFFu;
+    PMIC_CTRL10 = (uint16_t)(prev_ctrl10 & ~PMIC_CTRL10_ADC_EN);
+    return val;
+}
+
+/* Convert raw AUXADC reading to millivolts using stock calibration */
+uint32_t auxadc_vbat_mv(uint16_t raw) {
+    int32_t r = (int32_t)raw;
+    uint32_t fs = 22400u;  /* Full-scale mV */
+    uint32_t efuse = EFUSE_AUXADC_CAL;
+    int32_t mv;
+    if ((efuse & 0x00000002u) != 0u) {
+        int32_t slope_trim = (int32_t)((efuse >> 10) & 0x7Fu) - 64;
+        int32_t offset_trim = (int32_t)((efuse >> 2) & 0x3Fu) - 32;
+        int32_t r_cal = r + offset_trim;
+        if (r_cal < 0) r_cal = 0;
+        int32_t denom = (1024 + slope_trim) * 4;
+        mv = (r_cal * (int32_t)fs) / denom;
+    } else {
+        mv = (r * (int32_t)fs) >> 12;
+    }
+    if (mv < 0) mv = 0;
+    if (mv < 2000) mv = 0;   /* battery removed/floating */
+    return (uint32_t)mv;
+}
+
+/* ---- Simple integer to string (freestanding, no stdlib) ----
+ * Converts a uint32_t to a decimal string. Returns pointer to end of string. */
+static char *ug_u32_to_str(uint32_t val, char *buf, size_t bufsize) {
+    char tmp[10];
+    int n = 0;
+    if (val == 0u) {
+        tmp[n++] = '0';
+    } else {
+        while (val > 0u && n < (int)sizeof(tmp)) {
+            tmp[n++] = (char)('0' + (val % 10u));
+            val /= 10u;
+        }
+    }
+    size_t len = (size_t)n;
+    if (len >= bufsize) len = bufsize - 1u;
+    for (size_t i = 0; i < len; i++) {
+        buf[i] = tmp[n - 1u - i];
+    }
+    buf[len] = '\0';
+    return buf + len;
+}
+
+#if defined(FLASH_BUILD)
+static void ug_hex32(uint32_t val, char *buf, size_t bufsize) {
+    static const char hexd[] = "0123456789ABCDEF";
+    size_t i;
+    if (bufsize < 9u) { if (bufsize > 0u) buf[0] = '\0'; return; }
+    for (i = 0u; i < 8u; i++) {
+        buf[i] = hexd[(val >> (28u - i * 4u)) & 0xFu];
+    }
+    buf[8] = '\0';
+}
+
+#endif /* FLASH_BUILD */
+
+/* ---- Battery voltage label helper ----
+ * Formats the current battery voltage into a string for the status bar.
+ */
+
+/* EMA-filtered battery voltage (mV), updated by battery task */
+static uint32_t g_vbat_mv = 0u;
+static uint8_t  g_batt_valid = 0u;
+static uint8_t  g_charger = 0u;
+
+/* ---- Persistent boot diagnostics (.noinit, survives WDT reset) ----
+ * dbg_stage: last boot checkpoint reached.  dbg_run_mask: bit0=heartbeat,
+ * bit1=battery, bit2=UI, bit3=USB task entered.  On the next boot main()
+ * copies these (and crash_rec) into g_prev_* for display, then resets them. */
+static uint32_t dbg_stage    __attribute__((section(".noinit"), used));
+static uint32_t dbg_run_mask __attribute__((section(".noinit"), used));
+static uint32_t dbg_create_mask __attribute__((section(".noinit"), used));
+static uint32_t g_prev_stage;
+static uint32_t g_prev_run;
+static uint32_t g_prev_create;
+static uint32_t g_prev_crash_magic;
+static uint32_t g_prev_crash_lr;
+static uint32_t g_prev_crash_pc;
+static uint32_t g_prev_crash_sp;
+static uint32_t g_prev_crash_spsr;
+
+static void ug_batt_label(char *buf, size_t bufsize) {
+    if (g_batt_valid) {
+        size_t len = 0;
+        while (len + 1u < bufsize && g_vbat_mv / 1000u != 0u && len < 3u) {
+            /* handle thousands */
+            len++;
+        }
+        /* Simple format: just digits + "mV" */
+        char numbuf[8];
+        ug_u32_to_str((uint32_t)g_vbat_mv, numbuf, sizeof(numbuf));
+        size_t n = 0;
+        while (numbuf[n] != '\0' && n + 1u < bufsize) {
+            buf[n] = numbuf[n];
+            n++;
+        }
+        buf[n++] = 'm';
+        buf[n++] = 'V';
+        buf[n] = '\0';
+    } else {
+        buf[0] = '-';
+        buf[1] = '-';
+        buf[2] = 'm';
+        buf[3] = 'V';
+        buf[4] = '\0';
+    }
+}
+
+/* ---- USB boot/diagnostic logging ----
+ * boot_usb_log() polls usb_service() so EP0 enumeration can complete
+ * before the scheduler starts.  Safe on battery-only: with no host,
+ * tx_online stays 0 and usb_printf() discards immediately. */
+static void boot_usb_service_poll(uint32_t n) {
+    for (uint32_t i = 0u; i < n; i++) {
+        usb_service();
+    }
+}
+
+static void boot_usb_log(const char *msg) {
+    boot_usb_service_poll(50u);
+    usb_printf("[BOOT] %s stage=%u\n", msg, (uint32_t)dbg_stage);
+    boot_usb_service_poll(50u);
+}
+
+static void usb_print_diag(void) {
+    char batt[16];
+    int sch = 0;
+    uint32_t tick = g_sw_tick;
+    ug_batt_label(batt, sizeof(batt));
+    usb_printf("DIAG PSTG=%u PRUN=%u PCRE=%u CSTG=%u RUN=%u SCH=%d LED=%u TICK=%u BAT=%s CHG=%u BBPU=%04X CLR=%08X CPC=%08X CSP=%08X CSPtk=%08X\n",
+               (uint32_t)g_prev_stage, (uint32_t)g_prev_run, (uint32_t)g_prev_create,
+               (uint32_t)dbg_stage, (uint32_t)dbg_run_mask,
+               sch, (uint32_t)kpled_on,
+               tick, batt, (uint32_t)g_charger, (uint32_t)RTC_BBPU,
+               (uint32_t)g_prev_crash_lr, (uint32_t)g_prev_crash_pc,
+               (uint32_t)g_prev_crash_spsr, (uint32_t)g_prev_crash_sp);
+#if defined(FLASH_BUILD)
+    usb_debug_dump();
+#endif
+}
+
+static void usb_handle_line(const char *line) {
+    if (line[0] == 'l' && line[1] == 'o' && line[2] == 'g') {
+        os_log_dump_usb();
+    } else if (line[0] == 'i' || line[0] == 'I') {
+        usb_print_diag();
+    } else if (line[0] == 'v') {
+        usb_printf("VBAT raw=%03X mv=%u chg=%u\n", auxadc_read(AUXADC_CH_VBAT),
+                   (uint32_t)g_vbat_mv, (uint32_t)g_charger);
+        for (uint8_t ch = 0u; ch < 16u; ch++) {
+            usb_printf(" AUX%u=%03X", (uint32_t)ch, auxadc_read(ch));
+            if ((ch & 3u) == 3u) usb_puts("\n");
+        }
+        usb_puts("\n");
+    } else if (line[0] == 'k') {
+        usb_printf("KPD STA=%04X MEM=%04X %04X %04X %04X %04X\n",
+                   (uint32_t)KPD_STATUS, (uint32_t)KPD_MEM1, (uint32_t)KPD_MEM2,
+                   (uint32_t)KPD_MEM3, (uint32_t)KPD_MEM4, (uint32_t)KPD_MEM5);
+    } else if (line[0] == 'p') {
+        const char *s = line + 1;
+        uint32_t addr = 0u;
+        if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
+        while (*s) {
+            char c = *s++;
+            addr <<= 4;
+            if (c >= '0' && c <= '9') addr |= (uint32_t)(c - '0');
+            else if (c >= 'a' && c <= 'f') addr |= (uint32_t)(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') addr |= (uint32_t)(c - 'A' + 10);
+            else break;
+        }
+        addr &= ~3u;
+        usb_printf("[0x%08X]=0x%08X\n", (uint32_t)addr, (uint32_t)REG32(addr));
+    } else if (line[0] == 'l' && line[1] == '\0') {
+        kpled_on ^= 1u;
+        PMU_KPLED_CON0 = kpled_on ? 3u : 0u;
+        usb_printf("KPLED=%u\n", (uint32_t)kpled_on);
+    } else {
+        if (line[0] != '\0') {
+            usb_printf("cmds: i diag, v vbat/aux, k kpd, l kpled, log, p<hexaddr>\n");
+        }
+    }
+}
+
+static void handle_usb_cmd(void) {
+    static char line[32];
+    static uint8_t len = 0u;
+    while (usb_available()) {
+        int c = usb_getc();
+        if (c == '\r') {
+            continue;
+        }
+        if (c == '\n') {
+            line[len] = '\0';
+            usb_handle_line(line);
+            len = 0u;
+        } else if (len < (uint8_t)(sizeof(line) - 1u)) {
+            line[len++] = (char)c;
+        }
+    }
+}
+
+/* ---- µGFX Widget System (Flipper Zero + Neobrutalist + Pixel Art) ----
+ * Design: 128×160 RGB565, 8px macro-grid, 4px micro-spacing,
+ * Neobrutalist geometry with 2px ink borders and drop shadows.
+ * Screen zones:
+ *   Top Status Bar:     0,  0, 128, 16  (ink, 2px bottom border)
+ *   Main Viewport:      0, 16, 128, 124 (4px side padding)
+ *   Bottom Softkey Bar: 0, 140, 128, 20 (3 pill slots)
+ */
+
+#if defined(FLASH_BUILD)
+
+/* Widget types */
+#define UG_WIDGET_CONTAINER  0u
+#define UG_WIDGET_BUTTON     1u
+#define UG_WIDGET_LABEL      2u
+
+/* Widget base structure */
+typedef struct ug_widget {
+    uint16_t x, y;           /* Position */
+    uint16_t w, h;           /* Size */
+    uint8_t  type;           /* Widget type */
+    uint8_t  focused;        /* Focus state (1 = focused) */
+    uint16_t fill;           /* Fill color */
+    uint16_t border;         /* Border color */
+    void (*draw)(struct ug_widget *w);   /* Draw callback */
+    void (*on_click)(struct ug_widget *w); /* Click callback */
+    struct ug_widget *next;              /* Next widget in container */
+    void *user_data;                     /* User data (text, etc.) */
+} ug_widget_t;
+
+/* Container widget: holds child widgets */
+typedef struct ug_container {
+    ug_widget_t base;
+    ug_widget_t *children;   /* First child widget */
+    uint16_t pad;            /* Inner padding */
+} ug_container_t;
+
+/* Button widget: clickable with focus state */
+typedef struct ug_button {
+    ug_widget_t base;
+    const char *label;       /* Button text */
+} ug_button_t;
+
+/* Label widget: static text */
+typedef struct ug_label {
+    ug_widget_t base;
+    const char *text;        /* Label text */
+    uint8_t  text_color;     /* Text color index */
+    uint8_t  use_bg;         /* 1 = draw text on bg color */
+} ug_label_t;
+
+/* ---- Themes ----
+ * Flipper Cyber (default), Neobrutal Paper, DMG Pocket.
+ * Swapped at runtime via GWidgetStyle. */
+
+typedef struct {
+    uint16_t bg;
+    uint16_t card;
+    uint16_t primary;
+    uint16_t secondary;
+    uint16_t border;
+    uint16_t text;
+    uint16_t shadow;
+} ug_theme_t;
+
+#define UG_THEME_FLIPPER_CYBER   0u
+#define UG_THEME_NEOBRUTAL_PAPER 1u
+#define UG_THEME_DMG_POCKET      2u
+
+static const ug_theme_t ug_themes[3] = {
+    /* Flipper Cyber */
+    { 0x0842u, 0x10A4u, 0xC48Bu, 0x5C54u, 0x0000u, 0xF6B3u, 0x0000u },
+    /* Neobrutal Paper */
+    { 0xFFBFu, 0xE0E0u, 0xF800u, 0x07E0u, 0x0000u, 0x0000u, 0x0000u },
+    /* DMG Pocket */
+    { 0x7BEFu, 0x529Au, 0x0000u, 0x001Fu, 0x0000u, 0x0000u, 0x0000u },
+};
+
+static uint8_t g_ug_theme = UG_THEME_FLIPPER_CYBER;
+
+/* ---- Widget drawing primitives ----
+
+ * Draw a neobrutalist card: shadow offset (2,2), 2px ink border,
+ * optional focus accent fill. */
+
+static void ug_draw_card_ex(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                            uint16_t fill, uint8_t focused, uint16_t border) {
+    const ug_theme_t *t = &ug_themes[g_ug_theme];
+    uint16_t shadow = t->shadow;
+    uint16_t ink = t->border;
+    /* Drop shadow: 2px offset bottom-right */
+    lcd_fill_rect(x + 2u, y + 2u, w, h, shadow);
+    /* Card body */
+    lcd_fill_rect(x, y, w, h, fill);
+    /* 2px ink border */
+    lcd_fill_rect(x, y, w, 2u, border ? border : ink);           /* top */
+    lcd_fill_rect(x, y + h - 2u, w, 2u, border ? border : ink);  /* bottom */
+    lcd_fill_rect(x, y, 2u, h, border ? border : ink);           /* left */
+    lcd_fill_rect(x + w - 2u, y, 2u, h, border ? border : ink);  /* right */
+
+    if (focused) {
+        /* Focus: fill switches to primary accent */
+        lcd_fill_rect(x + 2u, y + 2u, w - 4u, h - 4u, t->primary);
+        /* 4×4 pixel chevron in left margin */
+        lcd_fill_rect(x + 4u, y + h / 2u - 2u, 4u, 4u, t->text);
+    }
+}
+
+/* ---- Widget draw callbacks ----
+
+ * Container: draw background + border, then let children draw themselves.
+ * Button: draw as card with focus support.
+ * Label: draw text string.
+ */
+
+static void __attribute__((unused)) ug_widget_draw_container(ug_widget_t *w) {
+    ug_container_t *c = (ug_container_t *)w;
+    const ug_theme_t *t = &ug_themes[g_ug_theme];
+    /* Draw container background */
+    lcd_fill_rect(w->x, w->y, w->w, w->h, w->fill);
+    /* 2px border */
+    lcd_fill_rect(w->x, w->y, w->w, 2u, w->border ? w->border : t->border);
+    lcd_fill_rect(w->x, w->y + w->h - 2u, w->w, 2u, w->border ? w->border : t->border);
+    lcd_fill_rect(w->x, w->y, 2u, w->h, w->border ? w->border : t->border);
+    lcd_fill_rect(w->x + w->w - 2u, w->y, 2u, w->h, w->border ? w->border : t->border);
+    /* Draw children */
+    ug_widget_t *child = c->children;
+    while (child != NULL) {
+        if (child->draw) child->draw(child);
+        child = child->next;
+    }
+}
+
+static void ug_widget_draw_button(ug_widget_t *w) {
+    ug_button_t *b = (ug_button_t *)w;
+    const ug_theme_t *t = &ug_themes[g_ug_theme];
+    ug_draw_card_ex(w->x, w->y, w->w, w->h, w->fill, w->focused, w->border);
+    if (b->label) {
+        uint16_t fg = w->focused ? t->text : t->text;
+        uint16_t bg = w->fill;
+        lcd_draw_string(w->x + 4u, w->y + (w->h / 2u) - 3u, b->label, fg, bg, 1);
+    }
+}
+
+static void ug_widget_draw_label(ug_widget_t *w) {
+    ug_label_t *l = (ug_label_t *)w;
+    const ug_theme_t *t = &ug_themes[g_ug_theme];
+    uint16_t fg = l->text_color ? l->text_color : t->text;
+    uint16_t bg = l->use_bg ? t->bg : w->fill;
+    lcd_draw_string(w->x, w->y, l->text, fg, bg, 1);
+}
+
+/* ---- Widget creation helpers ----
+
+ * Static allocation only (no pvPortMalloc).  Widgets are declared static
+ * at boot and linked into containers manually.
+ */
+
+static ug_widget_t g_widget_pool[8];
+static uint8_t g_widget_pool_used = 0u;
+
+static __attribute__((unused)) ug_widget_t *ug_widget_create(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                                      uint8_t type, uint16_t fill, uint16_t border,
+                                      void (*draw)(ug_widget_t *)) {
+    if (g_widget_pool_used >= 8u) return NULL;
+    ug_widget_t *widget = &g_widget_pool[g_widget_pool_used++];
+    widget->x = x;
+    widget->y = y;
+    widget->w = w;
+    widget->h = h;
+    widget->type = type;
+    widget->focused = 0u;
+    widget->fill = fill;
+    widget->border = border;
+    widget->draw = draw;
+    widget->on_click = NULL;
+    widget->next = NULL;
+    widget->user_data = NULL;
+    return widget;
+}
+
+static void __attribute__((unused)) ug_container_add_child(ug_container_t *container, ug_widget_t *child) {
+    if (container->children == NULL) {
+        container->children = child;
+    } else {
+        ug_widget_t *last = container->children;
+        while (last->next != NULL) {
+            last = last->next;
+        }
+        last->next = child;
+    }
+}
+
+/* ---- Focus management ----
+
+ * g_ug_focused: currently focused widget.
+ * ug_focus_next: move focus to next widget in container.
+ */
+
+static ug_widget_t *g_ug_focused = NULL;
+
+static void __attribute__((unused)) ug_focus_next(ug_container_t *container) {
+    if (container->children == NULL) return;
+    if (g_ug_focused == NULL) {
+        g_ug_focused = container->children;
+        g_ug_focused->focused = 1u;
+    } else {
+        g_ug_focused->focused = 0u;
+        ug_widget_t *next = g_ug_focused->next;
+        if (next == NULL) next = container->children;
+        g_ug_focused = next;
+        g_ug_focused->focused = 1u;
+    }
+}
+
+static void __attribute__((unused)) ug_focus_clear(ug_container_t *container) {
+    (void)container;
+    ug_widget_t *w = container->children;
+    while (w != NULL) {
+        w->focused = 0u;
+        w = w->next;
+    }
+    g_ug_focused = NULL;
+}
+
+/* ---- Label/button init helpers (use stack-allocated structs) ----
+
+ * These initialise stack-allocated label/button structs so we don't need
+ * heap allocation for every widget.
+ */
+
+static void __attribute__((unused)) lbl_label_init(ug_label_t *l, uint16_t x, uint16_t y,
+                            const char *text, uint8_t text_color, uint8_t use_bg) {
+    l->base.x = x;
+    l->base.y = y;
+    l->base.w = 0u;  /* width determined by text length at draw time */
+    l->base.h = 8u;  /* 8px font height */
+    l->base.type = UG_WIDGET_LABEL;
+    l->base.focused = 0u;
+    l->base.fill = 0u;
+    l->base.border = 0u;
+    l->base.draw = ug_widget_draw_label;
+    l->base.on_click = NULL;
+    l->base.next = NULL;
+    l->base.user_data = NULL;
+    l->text = text;
+    l->text_color = text_color;
+    l->use_bg = use_bg;
+}
+
+static void __attribute__((unused)) btn_label_init(ug_button_t *b, uint16_t x, uint16_t y,
+                            uint16_t w, uint16_t h, const char *label, uint16_t fill) {
+    b->base.x = x;
+    b->base.y = y;
+    b->base.w = w;
+    b->base.h = h;
+    b->base.type = UG_WIDGET_BUTTON;
+    b->base.focused = 0u;
+    b->base.fill = fill;
+    b->base.border = 0u;
+    b->base.draw = ug_widget_draw_button;
+    b->base.on_click = NULL;
+    b->base.next = NULL;
+    b->base.user_data = NULL;
+    b->label = label;
+}
+
+/* ---- Screen zones ----
+ * Top Status Bar:     0,  0, 128, 16  (ink, 2px bottom border)
+ * Main Viewport:      0, 16, 128, 124 (4px side padding)
+ * Bottom Softkey Bar: 0, 140, 128, 20 (3 pill slots)
+ */
+
+#define UG_STATUS_BAR_Y   0u
+#define UG_STATUS_BAR_H   16u
+#define UG_VIEWPORT_Y     16u
+#define UG_VIEWPORT_H     124u
+#define UG_SOFTKEY_Y      140u
+#define UG_SOFTKEY_H      20u
+
+/* ---- Global widgets (created once at boot) ----
+ * These are static to avoid repeated allocation.
+ */
+
+static ug_container_t g_status_bar __attribute__((unused));
+static ug_container_t g_viewport __attribute__((unused));
+static ug_container_t g_softkey_bar __attribute__((unused));
+static ug_widget_t   *g_widget_home __attribute__((unused));
+static ug_widget_t   *g_widget_music __attribute__((unused));
+static ug_widget_t   *g_widget_files __attribute__((unused));
+static ug_widget_t   *g_widget_setup __attribute__((unused));
+
+/* ---- Draw the complete homescreen using widgets ----
+
+ * Replaces the previous direct drawing calls. All drawing goes through
+ * widget draw callbacks, enabling focus navigation and theme swapping.
+ */
+
+static void ug_draw_homescreen(void) {
+    /* Diagnostic log screen only: blank background, spaced text lines. */
+    const uint16_t bg = 0x0000u;
+    const uint16_t fg = 0xFFFFu;
+    const uint16_t acc = 0xC48Bu;
+    char dbg[16];
+    char hx[9];
+    char batt[16];
+    uint16_t y = 18u;
+    const uint16_t x = 4u;
+    const uint16_t vx = 54u;
+
+    lcd_fill_rect(0u, 0u, LCD_WIDTH, LCD_HEIGHT, bg);
+    lcd_draw_string(x, 4u, "DIAG LOG", acc, bg, 1);
+
+    ug_u32_to_str(g_prev_stage, dbg, sizeof(dbg));
+    lcd_draw_string(x, y, "PSTAGE:", fg, bg, 1);
+    lcd_draw_string(vx, y, dbg, fg, bg, 1); y += 10u;
+
+    ug_u32_to_str(g_prev_run, dbg, sizeof(dbg));
+    lcd_draw_string(x, y, "PRUN:", fg, bg, 1);
+    lcd_draw_string(vx, y, dbg, fg, bg, 1); y += 10u;
+
+    ug_u32_to_str(g_prev_create, dbg, sizeof(dbg));
+    lcd_draw_string(x, y, "PCRE:", fg, bg, 1);
+    lcd_draw_string(vx, y, dbg, fg, bg, 1); y += 10u;
+
+    ug_u32_to_str(dbg_stage, dbg, sizeof(dbg));
+    lcd_draw_string(x, y, "CSTAGE:", fg, bg, 1);
+    lcd_draw_string(vx, y, dbg, fg, bg, 1); y += 10u;
+
+    ug_u32_to_str(dbg_run_mask, dbg, sizeof(dbg));
+    lcd_draw_string(x, y, "RUN:", fg, bg, 1);
+    lcd_draw_string(vx, y, dbg, fg, bg, 1); y += 10u;
+
+    ug_u32_to_str(0u, dbg, sizeof(dbg));   /* SCH: no kernel (reverted) */
+    lcd_draw_string(x, y, "SCH:", fg, bg, 1);
+    lcd_draw_string(vx, y, dbg, fg, bg, 1); y += 10u;
+
+    ug_u32_to_str((uint32_t)kpled_on, dbg, sizeof(dbg));
+    lcd_draw_string(x, y, "LED:", fg, bg, 1);
+    lcd_draw_string(vx, y, dbg, fg, bg, 1); y += 10u;
+
+    ug_u32_to_str(g_sw_tick, dbg, sizeof(dbg));
+    lcd_draw_string(x, y, "TICK:", fg, bg, 1);
+    lcd_draw_string(vx, y, dbg, fg, bg, 1); y += 10u;
+
+    ug_batt_label(batt, sizeof(batt));
+    lcd_draw_string(x, y, "BAT:", fg, bg, 1);
+    lcd_draw_string(vx, y, batt, fg, bg, 1); y += 10u;
+
+    ug_hex32((uint32_t)RTC_BBPU, hx, sizeof(hx));
+    lcd_draw_string(x, y, "BBPU:", fg, bg, 1);
+    lcd_draw_string(vx, y, hx, fg, bg, 1); y += 10u;
+
+    ug_hex32((uint32_t)REG16(PMU_BASE + 0x0A80u), hx, sizeof(hx));
+    lcd_draw_string(x, y, "STRUP:", fg, bg, 1);
+    lcd_draw_string(vx, y, hx, fg, bg, 1); y += 10u;
+
+    ug_hex32(g_prev_crash_lr, hx, sizeof(hx));
+    lcd_draw_string(x, y, "CLR:", fg, bg, 1);
+    lcd_draw_string(vx, y, hx, fg, bg, 1); y += 10u;
+
+    ug_hex32(g_prev_crash_pc, hx, sizeof(hx));
+    lcd_draw_string(x, y, "CPC:", fg, bg, 1);
+    lcd_draw_string(vx, y, hx, fg, bg, 1); y += 10u;
+
+    ug_hex32(g_prev_crash_spsr, hx, sizeof(hx));
+    lcd_draw_string(x, y, "CSP:", fg, bg, 1);
+    lcd_draw_string(vx, y, hx, fg, bg, 1);
+}
+
+#endif /* FLASH_BUILD */
+
+int main(void) {
+    /* Preserve previous-boot diagnostics for the homescreen, then reset. */
+    g_prev_stage = dbg_stage;
+    g_prev_run = dbg_run_mask;
+    g_prev_create = dbg_create_mask;
+    g_prev_crash_magic = crash_rec.magic;
+    g_prev_crash_spsr = crash_rec.spsr;
+    g_prev_crash_lr = crash_rec.lr;
+    g_prev_crash_pc = crash_rec.pc;
+    g_prev_crash_sp = crash_rec.sp;
+    crash_rec.magic = 0u;
+    dbg_stage = 1u;
+    dbg_run_mask = 0u;
+    dbg_create_mask = 0u;
+
+    /* Turn off ISINK backlight immediately (BL1/PMIC may light it on POR) */
+    backlight_set(0u);
+
+    /* Enable PMU 26 MHz clock before RTC/PMIC access (origin step 3). */
+    ANALOG_CG_CLR0 = ANALOG_CG_PMU_F26M;
+
+    rtc_latch_power();
+
+    /* Leave USBDL download mode (DZ09 PMU_DisableUSBDLMode): clear
+     * STRUP USBDL_EN, then CHR_CON10 RST=1/SET=0.  Entering USBDL on
+     * battery power makes the PMU drop battery hold on PWRKEY release. */
+    REG16(PMU_BASE + 0x0A80u) &= (uint16_t)~(1u << 4);   /* STRUP_CON0 RG_USBDL_EN */
+    PMIC_CTRL10 = (uint16_t)((PMIC_CTRL10 & ~(1u << 15)) | (1u << 14));
+    /* Stock PMU helper writes CHR_CON9 low byte 0x37 (watchdog timeout
+     * 1024 s + WR bit); preserve high byte. */
+    PMIC_CTRL9 = (uint16_t)((PMIC_CTRL9 & 0xFF00u) | 0x0037u);
+    /* STRUP_CON2: flag select 0x0D + flag enable (stock MAUI PMU init
+     * at dump 0x100281a4/0x10028240 sets these; without the STRUP flag
+     * the PMU drops power when PWRKEY is released despite BBPU latch). */
+    REG16(PMU_BASE + 0x0A88u) =
+        (uint16_t)((REG16(PMU_BASE + 0x0A88u) & 0xFF00u) | 0x010Du);
+
+    /* Un-gate only required clocks (LCD, SLCD, DMA, USB, PWM, GPT) */
+    CLKGATE_CTL0_CLR = CLKGATE_CTL0_LCD | CLKGATE_CTL0_SLCD;
+    CLKGATE_CTL1_CLR = CLKGATE_CTL1_DMA | CLKGATE_CTL1_USB;
+    CLKGATE_CTL2_CLR = CLKGATE_CTL2_PWM | CLKGATE_CTL2_GPT | CLKGATE_CTL2_AUXADC;
+    GPT4_CON = 1u;
+    uint32_t t0 = gpt4_now();
+
+    /* Illuminate KPLED early as hardware heartbeat (backlight stays off). */
+    kpled_on = 1u;
+    PMU_KPLED_CON0 = 3u;
+
+    usb_serial_init();
+
+    /* Let the host enumerate EP0 before proceeding (only when a host or
+     * charger can actually be present; battery-only boot skips the wait). */
+    if (USB_CTRL_FADDR != 0u || PMU_CHRDET()) {
+        uint32_t t_usb0 = gpt4_now();
+        while (USB_CTRL_FADDR == 0u &&
+               (uint32_t)(gpt4_now() - t_usb0) < 500u * GPT4_TICKS_MS) {
+            usb_service();
+        }
+    }
+    os_log_init();
+    os_log("BOOT", "usb enumerated");
+
+    /* lcd_init() applies the stock pin table before detection. */
+    lcd_panel_t panel = lcd_init();
+    uint32_t t1 = gpt4_now();
+
+    lcd_display_on();
+    /* Stock ROM: delay_ms(16) after display_on before enabling ISINK backlight */
+    delay_ms(16u);
+#if defined(FLASH_BUILD)
+    stack_low_water = (uint32_t)&_stack_top;
+
+    /* Gradual backlight ramp: instant full backlight can cause momentary
+     * battery voltage droop that trips PMIC protection. Ramp 1..4. */
+    for (uint8_t lv = 1u; lv <= 4u; lv++) {
+        backlight_set(lv);
+        delay_ms(22u);
+    }
+    bl_level = 4u;
+    PMU_KPLED_CON0 = 3u;
+    kpd_init();
+#else
+    backlight_set(4u);
+#endif
+
+    (void)lcd_read_id();
+    uint8_t pin47 = lcd_read_gpio47();
+    (void)pin47;
+    (void)panel;
+    uint32_t t2 = gpt4_now();
+    boot_init_ms = (uint32_t)(t1 - t0) / GPT4_TICKS_MS;
+    boot_ui_ms = (uint32_t)(t2 - t1) / GPT4_TICKS_MS;
+
+    /* Draw homescreen using µGFX widgets */
+#if defined(FLASH_BUILD)
+    ug_draw_homescreen();
+    dbg_stage = 3u;
+    boot_usb_log("homescreen");
+#endif
+
+    /* ---- Superloop (kernel reverted: proven boot path) ----
+     * USB service/commands every iteration, KPLED heartbeat every
+     * 500 ms, battery+charger poll every 2 s, keypad poll (FLASH). */
+    auxadc_init();
+    dbg_stage = 4u;
+    boot_usb_log("superloop");
+    {
+        uint32_t last_hb = gpt4_now();
+        uint32_t last_bat = gpt4_now();
+        uint8_t last_chg = 0xFFu;
+        /* Initial battery/charger sample so diag shows a real value. */
+        {
+            uint16_t raw = auxadc_read(AUXADC_CH_VBAT);
+            g_vbat_mv = auxadc_vbat_mv(raw);
+            if (g_vbat_mv != 0u) g_batt_valid = 1u;
+            g_charger = PMU_CHRDET() ? 1u : 0u;
+            last_chg = g_charger;
+            dbg_run_mask |= 2u;
+        }
+        for (;;) {
+            uint32_t now;
+            wdt_kick();
+            dbg_run_mask |= 8u;
+            usb_service();
+            handle_usb_cmd();
+            now = gpt4_now();
+            if ((uint32_t)(now - last_hb) >= 500u * GPT4_TICKS_MS) {
+                last_hb = now;
+                g_sw_tick++;
+                dbg_run_mask |= 1u;
+                kpled_on ^= 1u;
+                PMU_KPLED_CON0 = kpled_on ? 3u : 0u;
+#if defined(FLASH_BUILD)
+                {
+                    struct kpd_event ev;
+                    uint32_t guard = 0u;
+                    while (guard++ < 8u && kpd_poll(&ev)) {
+                        usb_printf("KPD %s %s w%u b%u\n", kpd_key_name(ev.key),
+                                   ev.pressed ? "dn" : "up",
+                                   (uint32_t)ev.word, (uint32_t)ev.bit);
+                        os_log("KPD", "%s %s", kpd_key_name(ev.key),
+                               ev.pressed ? "dn" : "up");
+                    }
+                }
+#endif
+            }
+            if ((uint32_t)(now - last_bat) >= 2000u * GPT4_TICKS_MS) {
+                uint8_t chg;
+                uint16_t raw;
+                last_bat = now;
+                dbg_run_mask |= 2u;
+                chg = PMU_CHRDET() ? 1u : 0u;
+                if (chg != last_chg) {
+                    usb_printf("CHG=%u\n", (uint32_t)chg);
+                    last_chg = chg;
+                    g_charger = chg;
+                }
+                raw = auxadc_read(AUXADC_CH_VBAT);
+                g_vbat_mv = auxadc_vbat_mv(raw);
+                if (g_vbat_mv != 0u) g_batt_valid = 1u;
+#if defined(FLASH_BUILD)
+                ug_draw_homescreen();
+#endif
+            }
+        }
+    }
+
+    return 0;
+}
