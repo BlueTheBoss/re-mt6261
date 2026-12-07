@@ -212,10 +212,13 @@ int sd_init(void) {
     CLKGATE_CTL1_CLR = CLKGATE_CTL1_MSDC;
     CLK_CONDD |= 0x01u;
     PMU_VMC_CON0 |= 0x0001u;
-    uint32_t gm3 = GPIO_MODE3;
-    gm3 &= ~((0x7u << 4) | (0x7u << 8) | (0x7u << 12));
-    gm3 |= (1u << 4) | (1u << 8) | (1u << 12); /* IO25=MCCK, IO26=MCDA0, IO27=MCCM0 */
-    GPIO_MODE3 = gm3;
+    /* Stock pinmux (board table 0x10083C14, MODE3/MODE4=0x11111111):
+     * GPIO31=MCCK (MODE3 nibble7), GPIO32=MCCM0 + GPIO33-36=MCDA0..3
+     * (MODE4 nibbles0-4). Previously muxed GPIO25-27 (camera pins) —
+     * harmless only because lcd.c sets MODE(24)/(32)=0x11111111 at boot;
+     * align to stock so sd_init does not depend on LCD init order. */
+    GPIO_MODE(24u) |= (1u << 28);
+    GPIO_MODE(32u) |= 0x00011111u;
     sd_delay_us(5000u);
 
     /* 2. Soft-reset MSDC0 (bit 1 = RST) and set ~400 kHz init clock */

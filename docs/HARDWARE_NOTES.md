@@ -217,7 +217,7 @@ Running `fw_flash_gfh.bin` from SPI NOR (`0x00A000` -> `0x1000A5B0`) via stock `
 2. **`MSDC0` / SD Card (`0xA0130000`):**
    - `0x10010656` enables **`CLK_CONDD` (`0xA001010C`) bit 0 (`|= 1`)**.
    - `0x1000e366` clears `MSDC_IOCON` bit 15 (`0x8000`), `0x10011e4c` clears `MSDC_IOCON` bits `[9:8]` (`0x0300`), `0x10010648` sets `SDC_CFG` `DTOC = 0x50` (`0x50u << 24`), `0x10010666` clears `MSDC_CFG` bits `[4:3]`, and `0x1000ec14`/`0x1000ec80` toggle `MSDC_CFG` bit 17 (`0x00020000`) as `DMAEN`.
-   - Live hardware findings: `MSDC_CFG` bit 2 (`FIFOCLR`) does not self-clear and must be cleared explicitly in software; once `sdc_cmd()` timeout loops were fixed (`g > 0u` before `g--`), `CMD0` itself times out (`SDC_STA = 0x8003`, `SDC_CMDSTA = 0`), indicating a still-missing `MSDC0` clock/mux gate.
+   - Live hardware findings: `MSDC_CFG` bit 2 (`FIFOCLR`) does not self-clear and must be cleared explicitly in software. (Earlier `CMD0` timeouts were resolved by the timeout-loop and clock-gate fixes; card now initializes — CMD0–7 OK, OCR `C0FF8000`, SDHC.) Remaining failure: CMD17 never completes (`SDC_CMDSTA=0`); static pass points at the DMA-armed data phase (stock sets DMAEN bit17 before data commands) — see `docs/STOCK_RE.md` §14.2-P6. SD pinmux is GPIO31–36 mode1 (stock board table; also set by `hal/lcd.c` MODE(24)/(32) at boot).
 
 3. **Rear Torch LED (`GPIO 1`, verified on hardware):**
    - `ISINK3` (`0xA0700C30`) is unused in `dump.bin`.

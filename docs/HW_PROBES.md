@@ -55,6 +55,19 @@ For each probe: record the exact output and paste it back.
 ## P8 — BTIF idle state
 - `pA00B0014` (STATUS), `pA00B0004` (CTRL). BT off at boot → expect 0s.
 
+## What needs the physical device (status)
+
+- **Next HW session:** SD CMD17 retest (`sd` console command with
+  microSD inserted) after the static pass in STOCK_RE §14.2-P6 —
+  if it still stalls, a DMAEN=1 variant test follows. Scheduler
+  wedge fix verification when a fix is ready (flash/RAM cycle).
+- **Parked:** camera `cam10` diagnostic (flash + `cam10` runs;
+  resume plan in STOCK_RE §14.2 camera entry).
+- **Verification only (implementation is static):** HW I²C driver,
+  FM FSPI, music/AFE (`0x82CD0000`), BTIF/BT stack — device needed
+  only to test finished drivers.
+- **Never needs the device:** GSM RE/transcription, documentation.
+
 ## Safety bounds
 - All probes read-only except: `vb1` (motor LDO, short bursts),
   `scan`/`cam` (bus traffic on camera/I2C pins — normal operation),

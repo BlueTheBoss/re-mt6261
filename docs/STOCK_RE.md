@@ -1533,6 +1533,21 @@ Run via `/dev/ttyACM0` against probe FW (payload `0x3924`). Raw log:
   Sector read fails at **CMD17 accept**: `SDC_CMDSTA=0`, `SDC_DATSTA=0`,
   `SDC_STA=0x8007` after 300k polls. Next debug: stock CMD17 write
   sequence vs ours (field-by-field), or DMA path (stock uses DMA).
+  **Static pass (no HW):** pinmux eliminated as cause — `hal/lcd.c`
+  sets MODE(24)/MODE(32)=`0x11111111` at boot (stock table
+  `0x10083C14`), so GPIO31–36 were already muxed (explains why
+  CMD0–7 worked despite `sd.c` then muxing camera pins 25–27;
+  sd.c now aligned to stock 31–36, behavior-neutral). Remaining
+  prime hypothesis: **DMA-armed data phase** — stock sets
+  `MSDC_CFG` DMAEN bit17 before issuing data commands
+  (`0x1000EC0E`, GDMA setup via ctx struct at `0xF0057CA4` family,
+  completion polled on `SDC_STA` bit4); our pure-PIO path keeps
+  DMAEN=0, and a dtype=1 CMD17 apparently never completes
+  (`SDC_CMDSTA` stays 0). Also unverified: our CMD-word
+  dtype/blklen encoding (bit11 + bits16+) vs stock's ctx+0x24
+  construction in `0x10011D20`. Next HW session: CMD17
+  diagnostic printing `SDC_STA/CMDSTA/DATSTA` transitions, then
+  DMAEN=1 variant, then full GDMA path if needed.
 - **P7 AFE base: `0x82CD0000` wins** — poke `1` sticks at `+0x210`
   there, ignored at `0x82CE0000`. (Both bases appear in stock code;
   `0x82CE0000` references are to a different block / dead configs.)
