@@ -987,7 +987,7 @@ CC/SS/SMS/GAS, SIM, GPRS) mapped against OsmocomBB protocol structures.
   The alleged reset `blx 0x1024C948` has **no direct reference**
   (dec `0x148` is ROM2's DCMG loader) — agent-5's note corrected.
 - **L1 execution evidence points to sec-main RAM** (`0xF02684CC`):
-  L1SM CIRQ handler `0xF02F3CBB` registered from primary; DCMG-C
+  L1SM handler `0xF02F3CBA` (sec-main CIRQ-0 tail: status latch @`0x8302050C`, no DPRAM reads — §13.7); DCMG-C
   helpers BL into `0xF02xxxxx`. ARM side only programs modem MMIO +
   DPRAM mailboxes: TDMA counter/delay (`0x1003A410` on
   `[0x83020000]`), `0x83070004` 8-byte entry arrays, BSI/BPI init
@@ -1041,8 +1041,10 @@ CC/SS/SMS/GAS, SIM, GPRS) mapped against OsmocomBB protocol structures.
   GDD 161): `cc_base_timer, CISS_BASE_TIMER, MM_ACCURATE/INACCURATE_TIMER,
   RAC_Base_Timer×2, SIM_BASE_TIMER1, SMS_BASE_TIMER, SMSAL_BASE_TIMER,
   RRM_BASE_TIMER` (init VAs + ID formulas verbatim in GSM-2 §4).
-- **L3 FSM internals UNKNOWN** until sec-main decodes (ALICE_2 has
-  zero IMSI/TMSI/PLMN/handover/TPDU vocabulary — V-negative).
+- **L3 FSM internals:** handler bodies now located (§13.7: ALICE_2
+  loops/dispatchers + sec-main RR FSM tables + SIM chain); full FSM
+  transcription remains future work. ALICE_2 has zero IMSI/TMSI/PLMN/
+  handover/TPDU vocabulary (V-negative).
   MMI surfaces reachable: phonebook (`mmi_phonebook_*`), UCM headset
   keys, SMS `@SMSSimCust` FS (structure only, agent-5).
 
@@ -1413,3 +1415,46 @@ run *after* that copy (call/replicate it, then dump). The scratch
 peek @`0x1024C800` also hangs the block (device-side) — non-fatal,
 history saves first. Static reconstruction from the fill source may
 make a v2 HW dump unnecessary.
+
+### 13.7 Sec-main GSM handler bodies (19_secmain_gsm_handlers) — LOCATED
+
+**Premise correction (V):** stub-pool values (`0xF036xxxx`) are **20-byte
+descriptor structs in sec-main data** `{word0=main loop, word1=init fn,
+0, 0/word3, 0}`, not code. ALICE_2 stubs and the sec-main direct cluster
+are the identical 12-byte descriptor-address stub. Following word0/word1:
+
+- **ALICE_2 bodies:** CC/CISS/MM/RATCM/SMS/SIM-dispatcher/L4 main loops
+  (shared generic KAL recv loop: recv → tag dest-mod → dispatcher(ilm) →
+  free unless `ilm+0==0x67` ownership sentinel) + dispatchers:
+  CC filter {0x343,0x342,0x33F,0x344,0x32A,0x3CFA,0x1BEB},
+  MM 0x2BF–0x2EE, CISS 0x389–0x392, RATCM 0x1D98–0x1DE0,
+  SMS 0x3EE–0x405 — with deep FSM clusters via the byte-table switch
+  helper (SRAM `0x70008BAC`, never-returning BLX + inline tables).
+- **Sec-main bodies:** RR loop (dispatch by dest-mod−43 → ctx-setter
+  `0xF0304ED4` + FSM `0xF026B600` with four msg×state tables at
+  S+0x11FF58/0x120358/0x120758/0x120DB8, state `byte[ctx+0x1D]`),
+  RSVA (two-level table tail-call `0xF026AEAC`), USB (inline), FT,
+  L1/L1_2 loops (msg thresholds 0x1363/0x3D11/0x1739…).
+- **ILM layout (confirmed in bodies):** `+0 u16 src?, +2 u16 dest-mod,
+  +4 u16 ?, +6 u16 msg_id, +8 ptr local-para, +12 ptr peer-para`.
+  Sec-main loops call the same KAL primitives via ARM veneers.
+  GSM-2 §5 numeric candidates (0x54D/0x3F69/0x3EE1/0x41E6) do **not**
+  appear in GSM dispatchers (BT/GAS only); timer IDs explained by
+  dest-mod allocation (MM 13/14, CISS 0x11/12, SIM 21/22…).
+- **L1SM** `0xF02F3CBA`: CIRQ-0 ISR tail — reads status
+  `u16[0x8302050C]`, latches to ctx+0x3C, bit-decodes → `0xF02B9F44`,
+  acks `0x8000`/`0x7E0`, TOPSM timestamps. **No DPRAM/mailbox reads**
+  (corrects GSM-1 §12.1 speech-handshake note).
+- **SIM complete chain:** ALICE_2 dispatcher `0x1025A25C` → case
+  veneers → 17 sec-main bodies (S+0x10690…0x14528); clock-gate
+  `str 0x10/0x20 → [0xA0010324]` (CTL1 CLR bits 4/5) in `0xF02F53E0`
+  — SIM clockgates **do exist** (sec-main; GSM-1's negative was
+  scoped to primary/ALICE_2); reset/ATR-receive `0xF028F2E4`; ATR
+  print + direct/indirect convention detect `0xF027FEC0`; APDU
+  builder `0xF02FDB38` (CLA `0xA0` vs `0x80` by mode) + gate
+  `0xF02FE8BA` (error 0xA03); DCMG-C SIM_DCL verified (helper
+  `0xF02ADB40`). COMP128/AES tables absent in sec-main too ⇒ A3/A8 on-card.
+- **LAPDm: still V-negative in all corpora** (strings/symbols/timers = 0
+  incl. sec-main; sole `SABM` hit is BT RFCOMM). Subsumption inside RR
+  action bodies remains **U** — the last GSM unknown short of full FSM
+  transcription from the RR tables above.
