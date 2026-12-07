@@ -1469,7 +1469,11 @@ are the identical 12-byte descriptor-address stub. Following word0/word1:
   SABM `0x3F`, UA `0x63`, DISC `0x43`, DM `0x0F`, UI `0x03`; totals
   21 (SACCH) / 23 (SDCCH/FACCH). RX air-frame parser + T200 delivery
   still U. Custom impl: `services/lapdm.c` (L1 callback seam; L1/DSP
-  remains the blocker for air-interface operation).
+  remains the blocker for air-interface operation). Addendum: send
+  helper `0xF0302660` dest mods are `0x2B+sel` / `0x31+sel` where
+  selector `0xF0305158` returns 0/1/4 by ctx identity (mods
+  43/44/47 and 49/50/53, RR group); table-base pool single hit at
+  sec+0xED8CC confirms `0xF0388150`.
 
 ### 14.2 HW probe session results (2026-12-08, device in hand)
 
