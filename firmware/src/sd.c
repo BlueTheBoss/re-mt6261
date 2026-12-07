@@ -45,10 +45,9 @@ static void msdc_clear_fifo(void) {
 }
 
 static void msdc_set_clock(uint8_t sclkf) {
-    uint32_t v = MSDC_CFG;
-    v &= ~(0xFFu << 8);
-    v |= ((uint32_t)sclkf << 8);
-    MSDC_CFG = v;
+    SDC_CFG &= ~(1u << 16); /* stock 0x10011ee8 */
+    MSDC_CFG = (MSDC_CFG & ~0xFF00u) | ((uint32_t)sclkf << 8);
+    SDC_CFG |= (1u << 16);  /* stock 0x10011f30 */
 }
 
 /* resp_type: 0=none, 1=R1/R6/R7 (48-bit), 2=R2 (136-bit), 3=R3 (48-bit no CRC), 7=R1b */
@@ -99,7 +98,7 @@ int sd_read_sector(uint32_t lba, uint8_t *buf512) {
     uint32_t sta0 = 0u;
     for (uint32_t i = 0; i < 128u; i++) {
         uint32_t g = 20000u;
-        while ((MSDC_STA & 0x02u) && g > 0u) { /* wait while BE (Buffer Empty) */
+        while ((MSDC_STA & 0x02u) && !(MSDC_STA & 0x04u) && g > 0u) { /* wait while BE and !DRQ */
             g--;
             uint32_t dsta = SDC_DATSTA;      /* clear-on-read: latch DATRDY & errors */
             if (dsta & 0x01u) datrdy = 1u;
@@ -226,12 +225,12 @@ int sd_init(void) {
     MSDC_CFG &= ~(1u << 1);
     msdc_clear_fifo();
 
-    MSDC_CLKACB_CFG &= ~(1u << 6); /* clear CLKACB bit 6 per dump.bin @ 0x100106b6 */
+    MSDC_CLKACB_CFG &= ~((1u << 7) | (1u << 6)); /* stock 0x1001063c + 0x100106b6 */
     MSDC_IOCON = 0x01280000u; /* bits 19,21,24 set per dump.bin @ 0x1000e30c; bit 15 and [9:8] clear (@ 0x1000e366, 0x10011e4c) */
     MSDC_PAD_CTL = 0x00022222u; /* exact pad drive @ MSDC+0x18 (dump.bin @ 0x1000e33c) */
-    SDC_CFG = (0x50u << 24) | 512u; /* 1-bit bus, DTOC = 0x50 (@ 0x10010648), BLKLEN = 512 */
-    msdc_set_clock(103u);  /* ~240 kHz init clock (dump.bin @ 0x10010674) */
+    SDC_CFG = (SDC_CFG & 0x00FF0000u) | (0x50u << 24) | 512u; /* keep bits 23:16, DTOC = 0x50, BLKLEN = 512 */
     MSDC_CFG = (MSDC_CFG & ~((0xFu << 24) | (1u << 17) | 0x18u)); /* FIFOTHD=0 (1 word), PIO (clear bit17 DMAEN, INTEN, bit4) */
+    msdc_set_clock(0xFFu); /* slowest divider first */
     sd_delay_us(2000u);
 
     /* 2b. 74-clock power-up pulse on MSDC_CFG bit 7 (dump.bin @ 0x1000ea5a..0x1000ea88) */
@@ -240,8 +239,16 @@ int sd_init(void) {
     MSDC_CFG &= ~0x80u;
     sd_delay_us(1000u);
 
+    os_log("SDCFG", "c=%08X s=%08X a=%08X", MSDC_CFG, SDC_CFG, MSDC_CLKACB_CFG);
+    os_log("SDIO",  "i=%08X p=%08X", MSDC_IOCON, MSDC_PAD_CTL);
+
     /* 3. CMD0: GO_IDLE_STATE */
-    if (sdc_cmd(0u, 0u, 0u, 0u, 0u) != 0) { g_sd.err = 1u; os_log("SD", "CMD0 fail"); return -1; }
+    if (sdc_cmd(0u, 0u, 0u, 0u, 0u) != 0) {
+        sd_delay_us(1000u);
+        os_log("SD", "CMD0 fail s=%08X cs=%08X", SDC_STA, SDC_CMDSTA);
+        g_sd.err = 1u;
+        return -1;
+    }
     sd_delay_us(1000u);
 
     /* 4. CMD8: SEND_IF_COND (2.7-3.6V, 0xAA check) */
@@ -272,24 +279,27 @@ int sd_init(void) {
         (void)sdc_cmd(16u, 512u, 1u, 0u, 0u);
     }
 
-    /* Keep slow reliable clock for 1-bit sector reads */
+    /* Keep slow reliable clock for 1-bit sector reads; clear SDC_CFG[16] if it was 4-bit mode */
     msdc_set_clock(64u);
+    SDC_CFG &= ~(1u << 16);
     g_sd.present = 1u;
     g_sd.iocon_lo = 0u;
 
     parse_fat32();
     if (g_sd.err == 11u) {
-        /* Try the 4 CMD/DAT sampling-edge combinations in IOCON[1:0] without blocking */
+        /* Try IOCON[7:0] combinations without blocking */
         uint32_t sec32[128];
         uint8_t *sec = (uint8_t *)sec32;
-        for (uint16_t lo = 1u; lo <= 3u; lo++) {
+        for (uint16_t lo = 1u; lo <= 255u; lo++) {
             MSDC_IOCON = (MSDC_IOCON & ~0xFFu) | (uint32_t)lo;
-            if (sd_read_sector(0u, sec) == 0 && rd16(&sec[510]) == 0xAA55u) {
+            int rr = sd_read_sector(0u, sec);
+            if (rr == 0 && rd16(&sec[510]) == 0xAA55u) {
                 g_sd.iocon_lo = (uint8_t)lo;
                 g_sd.err = 0u;
                 parse_fat32();
                 break;
             }
+            if (rr != 0 && lo >= 3u) break; /* stop early if data xfer itself timed out */
         }
     }
     if (g_sd.err) {

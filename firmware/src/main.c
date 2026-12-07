@@ -785,6 +785,8 @@ int main(void) {
     uint16_t last_vbat = 0xFFFFu;
     uint8_t screen_on = 1u;
 #if defined(FLASH_BUILD)
+    uint8_t last_chg = 0xFFu;
+    uint8_t last_usb_up = 0xFFu;
     uint8_t screen_dimmed = 0u;
     uint8_t saved_bl = g_cfg.bl_level;
     uint8_t kpd_locked = 0u;
@@ -916,6 +918,18 @@ int main(void) {
 #endif
         }
 
+#if defined(FLASH_BUILD)
+        {
+            uint8_t chg = PMU_CHRDET();
+            uint8_t usb_up = (USB_CTRL_FADDR != 0u) ? 1u : 0u;
+            if (chg != last_chg || usb_up != last_usb_up) {
+                last_chg = chg;
+                last_usb_up = usb_up;
+                if (last_vbat == 0xFFFFu) last_vbat = auxadc_read(AUXADC_CH_VBAT);
+                if (screen_on) ui_draw_vbat(last_vbat);
+            }
+        }
+#endif
         if ((uint32_t)(now_ticks - last_bat_tick) >= 2000u * GPT4_TICKS_MS) {
             last_bat_tick = now_ticks;
             uint16_t vbat = auxadc_read(AUXADC_CH_VBAT);

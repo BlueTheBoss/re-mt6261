@@ -99,9 +99,21 @@ void ui_frame_update_clock(uint8_t hh, uint8_t mm) {
     gfx_draw_str_3x5(82, 3, t, UI_COL_TEXT, UI_COL_SURFACE);
 }
 
+static void draw_charge_glyph(uint16_t x, uint16_t y, uint8_t chg) {
+    gfx_fill_rect(x, y, 3u, 5u, UI_COL_SURFACE);
+    if (!chg) return;
+    /* 3x5 lightning bolt in amber */
+    gfx_fill_rect(x + 2u, y + 0u, 1u, 1u, UI_COL_AMBER);
+    gfx_fill_rect(x + 1u, y + 1u, 2u, 1u, UI_COL_AMBER);
+    gfx_fill_rect(x + 0u, y + 2u, 3u, 1u, UI_COL_AMBER);
+    gfx_fill_rect(x + 0u, y + 3u, 2u, 1u, UI_COL_AMBER);
+    gfx_fill_rect(x + 0u, y + 4u, 1u, 1u, UI_COL_AMBER);
+}
+
 void ui_frame_update_status(uint8_t usb_up, uint16_t vbat) {
     draw_signal_glyph(106, 3, usb_up ? UI_COL_TEAL : UI_COL_MUTE);
-    uint8_t chg = (PMU_CHR_CON5 & (1u << 10)) ? 1u : 0u;
+    uint8_t chg = PMU_CHRDET();
+    draw_charge_glyph(112, 3, chg);
     uint32_t mv = auxadc_vbat_mv(vbat);
     uint8_t pct = (mv <= 3400u) ? 0u : (mv >= 4200u) ? 100u : (uint8_t)(((mv - 3400u) * 100u) / 800u);
     uint8_t bars = (uint8_t)((pct + 19u) / 20u);

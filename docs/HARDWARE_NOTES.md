@@ -225,8 +225,13 @@ Running `fw_flash_gfh.bin` from SPI NOR (`0x00A000` -> `0x1000A5B0`) via stock `
 
 4. **Speaker / Audio (`PMU_SPK` @ `0xA0700D00` + `AFE` @ `0x82200000`):**
    - `GPIO_AUDIO_PA_PIN` is moved to `GPIO 2` so audio does not collide with the `GPIO 1` torch LED.
-   - `PMU_SPK_CON0` (`0xA0700D00`) supports `RG_SPK_VOL` bits `[5:4]` (`0x0031` max) alongside `PMU_SPK_CON3 = 0x4804`, `PMU_SPK_CON6 = 0x0800`, and `PMU_SPK_CON7 = 0x0100`. Toggling `PMU_SPK_CON0` bit 0 produces audible low-volume clicks/tones; louder output requires driving the AFE audio path.
+   - `PMU_SPK_CON0` (`0xA0700D00`) supports `RG_SPK_VOL` bits `[5:4]` (`0x0031` max) alongside `PMU_SPK_CON3 = 0x4804`, `PMU_SPK_CON6 = 0x0800`, and `PMU_SPK_CON7 = 0x0100`.
+   - Verified on hardware: toggling `PMU_SPK_CON0` bit 0 (`SPK_EN`) produces audible low-volume tones, whereas keeping `SPK_EN = 1` and toggling `PMU_SPK_CON7`/`PMU_SPK_CON3` is silent because no signal is driven through the `ABBA` (`0xA073xxxx`) / `AFE` audio DAC path.
 
 5. **Cold-Boot USB CDC-ACM (`0xA0900000` + `0xA09108C0`, verified on hardware):**
    - Cold-boot sequence from `brom.bin` (`0x04b0`, `0x1466..0x1518`): enable `UPLL_CON0 |= 1` (`0xA0170140`), clear `USB_PHY_CON4` bit 15 (`0xA09108C4`), set `USB_PHY_CON0` bit 11 (`0xA09108C0`), soft-reset `USB_CTRL_RSTCTRL` (`0xA090000F`: `0x80` -> `0x00`), set `USB_CTRL_POWER = 0x11` (`0xA0900001`), and enable `USB_CTRL_CON_DPPULLUP` (`0xA0900240`).
    - With `EP0` CDC-ACM enumeration (`VID 0x0E8D`, `PID 0x0003`) and `INPKTRDY` polling in `usb_flush()`, cold SPI NOR boot enumerates as `/dev/ttyACM0`.
+
+6. **Charger Detection (`PMU_CHR_CON0` @ `0xA0700A00`, verified in `dump.bin` & hardware):**
+   - Disassembly at `0x10004c44` confirms `RGS_CHRDET` is **`PMU_CHR_CON0` bit 5 (`1u << 5`)**, whereas `PMU_CHR_CON5` (`0xA0700A14`) bit 10 reads `0` (`0x7111`) during USB charging.
+   - `main.c` polls `PMU_CHRDET()` and `USB_CTRL_FADDR` on every loop iteration so the status-bar charging bolt (`ui_frame.c`) updates immediately rather than waiting for the 2-second `VBAT` ADC poll.

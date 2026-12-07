@@ -271,7 +271,7 @@ static void neofetch_draw(void) {
     uint16_t raw = auxadc_read(AUXADC_CH_VBAT);
     uint32_t mv = auxadc_vbat_mv(raw);
     uint8_t pct = (mv <= 3400u) ? 0u : (mv >= 4200u) ? 100u : (uint8_t)(((mv - 3400u) * 100u) / 800u);
-    uint8_t chg = (PMU_CHR_CON5 & (1u << 10)) ? 1u : 0u;
+    uint8_t chg = PMU_CHRDET();
     fmt_u32(mv, b);
     gfx_draw_str_6x8(34, 87, b, UI_COL_GREEN, UI_COL_BG);
     gfx_draw_str_6x8(60, 87, "mv", UI_COL_MUTE, UI_COL_BG);

@@ -127,6 +127,8 @@
 #define PMU_CHR_CON0       REG16(PMU_BASE + 0x0A00u)
 #define PMU_CHR_CON1       REG16(PMU_BASE + 0x0A04u)
 #define PMU_CHR_CON5       REG16(PMU_BASE + 0x0A14u)
+#define PMU_CHRDET_BIT     (1u << 5) /* RGS_CHRDET in PMU_CHR_CON0 (dump.bin @ 0x10004c48) */
+#define PMU_CHRDET()       ((PMU_CHR_CON0 & PMU_CHRDET_BIT) ? 1u : 0u)
 #define PMU_AUXADC_CON     REG16(PMU_BASE + 0x0094u)
 #define PMU_ISINK_CON0(n)  REG16(PMU_BASE + 0x0C00u + (((uint32_t)(n) & 3u) << 4))
 #define PMU_ISINK_CON1(n)  REG16(PMU_BASE + 0x0C04u + (((uint32_t)(n) & 3u) << 4))

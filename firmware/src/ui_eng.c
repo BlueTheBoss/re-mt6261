@@ -183,7 +183,7 @@ static void selftest_run(uint8_t do_io) {
     u32_str(mv, b);
     uint8_t bl = 0u; while (b[bl]) bl++;
     b[bl++] = 'm'; b[bl++] = 'v';
-    if (PMU_CHR_CON5 & (1u << 10)) { b[bl++] = '+'; }
+    if (PMU_CHRDET()) { b[bl++] = '+'; }
     b[bl] = '\0';
     selftest_row(4u, "vbat:", b, (mv >= 3400u) ? UI_COL_GREEN : UI_COL_AMBER);
 
@@ -256,7 +256,7 @@ static void sensors_draw(void) {
     }
 
     /* Charger + USB */
-    uint8_t chr = (PMU_CHR_CON5 & (1u << 10)) ? 1u : 0u;
+    uint8_t chr = PMU_CHRDET();
     gfx_draw_str_6x8(4, 78, "pwr :", UI_COL_VIOLET, UI_COL_BG);
     gfx_draw_str_6x8(38, 78, chr ? "CHG+" : "BAT ", chr ? UI_COL_GREEN : UI_COL_TEXT, UI_COL_BG);
     gfx_draw_str_6x8(72, 78, USB_CTRL_FADDR ? "USB " : "NOUS", USB_CTRL_FADDR ? UI_COL_TEAL : UI_COL_MUTE, UI_COL_BG);
