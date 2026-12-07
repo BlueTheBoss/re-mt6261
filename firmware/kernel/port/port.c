@@ -162,29 +162,18 @@ void *pvPortMalloc(size_t xWantedSize) {
 }
 
 void vPortFree(void *pv) {
+    /* Unsorted head-insert, no coalescing: freed blocks are reused
+     * by first-fit malloc, but adjacent free blocks never merge.
+     * Fine for this kernel's mostly long-lived allocations; add
+     * coalescing back if dynamic churn ever fragments the heap. */
     if (pv == NULL) return;
     uint32_t blk = (uint32_t)((uint8_t *)pv - ucHeap) - HEAP_HDR_SIZE;
     if (blk >= (uint32_t)configTOTAL_HEAP_SIZE) return;
     portENTER_CRITICAL();
     if (xHeapInited == 0u) heap_init_locked();
-    uint32_t size = HEAP_W(blk) & ~HEAP_USED_BIT;
-    uint32_t prev = HEAP_NIL;
-    uint32_t cur = xFreeListHead;
-    while (cur != HEAP_NIL && cur < blk) {
-        prev = cur;
-        cur = HEAP_W(cur + 4u);
-    }
-    if (cur != HEAP_NIL && blk + size == cur) {
-        size += HEAP_W(cur) & ~HEAP_USED_BIT;
-        cur = HEAP_NIL == cur ? cur : HEAP_W(cur + 4u);
-    }
-    HEAP_W(blk) = size;
-    HEAP_W(blk + 4u) = cur;
-    if (prev == HEAP_NIL) {
-        xFreeListHead = blk;
-    } else {
-        HEAP_W(prev + 4u) = blk;
-    }
+    HEAP_W(blk) = HEAP_W(blk) & ~HEAP_USED_BIT;
+    HEAP_W(blk + 4u) = xFreeListHead;
+    xFreeListHead = blk;
     portEXIT_CRITICAL();
 }
 
@@ -210,6 +199,11 @@ void vPortTickISR(void) {
  * Handler body is ARM code in a Thumb-compiled TU, so its symbol is odd;
  * clear bit0 so LDR PC enters ARM state, not Thumb. */
 void vPortInstallSWIHandler(void) {
-    uint32_t *vt = (uint32_t *)0x00000000;
+    /* volatile + opaque address: plain store through (void*)0 is
+     * null-deref UB and GCC deletes it even when volatile (same bug
+     * as hal/irq.c vector copy — see there for the full story). */
+    uint32_t vec_addr = 0u;
+    __asm__ volatile("" : "+r"(vec_addr));
+    volatile uint32_t *vt = (volatile uint32_t *)(uintptr_t)vec_addr;
     vt[10] = (uint32_t)vPortSWIHandler & ~1u;
 }

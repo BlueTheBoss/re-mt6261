@@ -246,9 +246,12 @@ extern void fault_entry(void);
 
 void irq_init(void) {
     usb_printf("[IRQ] enter mode=%04X\n", (uint32_t)EMI_REMAP);
-    /* BROM RAM-test sequence: enable EMI at 0xA00500E0 before remapping,
-     * otherwise accesses to PSRAM at 0x0 hang/fault in RAM boot. */
-    REG32(0xA00500E0u) = 0x001F0000u;
+    /* NOTE: do NOT blind-write 0xA00500E0=0x001F0000 here. That register
+     * is a BROM PSRAM delay-calibration field (step 1 of a sweep), not
+     * an EMI enable; overwriting it can decalibrate PSRAM. In the
+     * simple_da RAM-boot path nobody initializes EMI timing — the fix
+     * is transplanting the flash-boot EMI register state (harvest via
+     * console `pA00500xx`), see docs/STOCK_RE.md §14.2 / overnight log. */
     /* 1. Ensure PSRAM is mapped at 0x0 (EMI_REMAP = 3), preserving other bits. */
     EMI_REMAP = (uint16_t)((EMI_REMAP & ~3u) | 3u);
     usb_printf("[IRQ] remapped mode=%04X\n", (uint32_t)EMI_REMAP);
@@ -256,7 +259,14 @@ void irq_init(void) {
     /* 2. Install vector instructions, then patch handler addresses.
      * Naked thunk bodies are ARM code in a Thumb TU (odd symbols), so
      * clear bit0 on every slot or LDR PC enters Thumb and garbles them. */
-    uint32_t *vt = (uint32_t *)0x00000000;
+    /* volatile + opaque address are LOAD-BEARING: a store through a
+     * provably-null pointer is UB and GCC deletes the whole copy
+     * (proven in fw_ram_sched.bin: STR r5,[r5] + UDF, no wrote0 —
+     * even with volatile alone, GCC folds the known-null address).
+     * The empty asm makes the address unprovable to the optimizer. */
+    uint32_t vec_addr = 0u;
+    __asm__ volatile("" : "+r"(vec_addr));
+    volatile uint32_t *vt = (volatile uint32_t *)(uintptr_t)vec_addr;
     usb_printf("[IRQ] pre-copy\n");
     vt[0] = vector_table[0];
     usb_printf("[IRQ] wrote0\n");

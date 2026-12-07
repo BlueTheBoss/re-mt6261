@@ -33,7 +33,7 @@ FLASH_SRCS := $(RAM_SRCS) \
 RAM_SCHED_SRCS := $(RAM_SRCS) \
                   hal/irq.c \
                   kernel/port/port.c kernel/tasks.c
-RAM_SCHED_CFLAGS := $(CFLAGS) -DFLASH_BUILD -DRAM_SCHED_TEST -DENABLE_SCHEDULER -DconfigTOTAL_HEAP_SIZE=512u -DSCHED_STACK_HB=40u -DSCHED_STACK_USB=56u -Oz
+RAM_SCHED_CFLAGS := $(CFLAGS) -DFLASH_BUILD -DRAM_SCHED_TEST -DENABLE_SCHEDULER -DconfigTOTAL_HEAP_SIZE=512u -DSCHED_STACK_HB=32u -DSCHED_STACK_USB=48u -Oz
 
 # One-shot PSRAM history dumper (docs/STOCK_RE.md §14): flash-booted payload
 # that streams the LZMA preset-dict history buffer over USB. Not in `all`.
@@ -55,8 +55,8 @@ build/fw_ram.elf: $(RAM_SRCS) boot/ram.ld | build
 build/fw_ram.bin: build/fw_ram.elf
 	$(OBJCOPY) -O binary $< $@
 
-build/fw_ram_sched.elf: $(RAM_SCHED_SRCS) boot/ram.ld | build
-	$(CC) $(RAM_SCHED_CFLAGS) -T boot/ram.ld $(RAM_SCHED_SRCS) -o $@ $(RAM_LDFLAGS)
+build/fw_ram_sched.elf: $(RAM_SCHED_SRCS) boot/ram_sched.ld | build
+	$(CC) $(RAM_SCHED_CFLAGS) -T boot/ram_sched.ld $(RAM_SCHED_SRCS) -o $@ $(RAM_LDFLAGS)
 
 build/fw_ram_sched.bin: build/fw_ram_sched.elf
 	$(OBJCOPY) -O binary $< $@

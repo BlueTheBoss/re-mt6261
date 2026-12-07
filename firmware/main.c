@@ -954,6 +954,11 @@ static ug_widget_t   *g_widget_setup __attribute__((unused));
  * widget draw callbacks, enabling focus navigation and theme swapping.
  */
 
+#ifdef RAM_SCHED_TEST
+/* Sched test is HB+USB only: stub the homescreen so LTO strips the
+ * LCD driver + UI helpers from the 10 KB RAM-sched image. */
+static void ug_draw_homescreen(void) {}
+#else
 static void ug_draw_homescreen(void) {
     /* Diagnostic log screen only: blank background, spaced text lines. */
     const uint16_t bg = 0x0000u;
@@ -1025,6 +1030,7 @@ static void ug_draw_homescreen(void) {
     lcd_draw_string(x, y, "CSP:", fg, bg, 1);
     lcd_draw_string(vx, y, hx, fg, bg, 1);
 }
+#endif /* !RAM_SCHED_TEST */
 
 #endif /* FLASH_BUILD */
 
