@@ -158,6 +158,7 @@ def main():
     hdr = r.line()
     print(f"[dump] {hdr}")
     history = r.exact(HIST_LEN)
+    r.until(b"HISTEND")
     endline = r.line()
     print(f"[dump] {endline}")
     got_fnv = int(endline.split("fnv=")[-1].strip(), 16)

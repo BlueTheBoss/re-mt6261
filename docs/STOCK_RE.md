@@ -155,8 +155,8 @@ Plain code/config between islands
   Loader: chunk-table dispatcher `0x1000F0A4`, 20 B entries, types 0–3;
   LZMA core `0x10046FE0` init / `0x10047084` loop / `0x1006145C` ARM +
   `0x100472CC` Thumb range decoder (textbook LZMA, prob init 1024).
-  A single `WAVE` header sits in the trailing plain region @`0xBD768`
-  (RIFF, zero sizes — MTK resource-template entry, not a playable file).
+  A single `WAVE` header @`0xBD768` is a **dead 44 B template**
+  (zero xrefs in primary/EXT/ALICE_2 — agent-E §2; not playable data).
 ### 3.1 MAUI module/task name tables (V)
 
 Three parallel name arrays at flash `0xBA963–0xBAE77` (index = module ID):
@@ -266,7 +266,7 @@ DZ09 `gpio.h`:
 | 48/49 | LSDA0 / LSA0DA0 | LCD serial data (main) + LCD serial addr/data |
 | 50 | LPTE (mode 1) | LCM TE (tearing) input |
 | 51 | RESETB | reset line (M; no touch driver exists — §6) |
-| 52/53 | EINT23 / EINT24 (mode 2) | EINT inputs, function UNKNOWN (agent-3: no touch driver in either corpus; agent-2's touch registration lead @`0x10055AA4` did not resolve to a touch chip) |
+| 52/53 | EINT23 / EINT24 (mode 2) | **unused** — complete helper-call census in both corpora: zero consumers (agent-E §4) |
 | 54/55 | AGPIO (mode 0) | analog-die GPIOs |
 
 Struct neighbours (V): `+0x00=0xA7C00806`, `+0x04=0x0003EEC0` (undecoded),
@@ -476,7 +476,7 @@ are **PSRAM RAM pointers** (agent-2: MAUI `.data`/tables live in PSRAM at runtim
   `0x1002D38C` (MADCTL `36:D0`), **SANGLONG ST7735S-B** `0x1002D874`
   (identical except MADCTL `D8`, selected by GPIO4 strap via
   `0x1000D014` → PIN-ID byte `[0xF00B8A77]`), GC9106 `0x1002D010`.
-  GC alt-ID candidate `0x9108` @`0x1000D014` (flagged unreliable);
+  GC alt-ID `0x9108` @`0x10029710` (clean dword pool, `cmp` @`0x100296A8` — reliable per agent-E; earlier doubt was a conflated adjacent pool);
   PIN-ID helper `0x1002DDB4` (CMD `0x0A` + GPIO47 dance → `0x9C`);
   detection loop `main_lcd_id` max 2 tries, fallback GC(0)→ST(1).
   Ops tables: GC @`0x100BFAF4` (19 slots), ST @`0x100BFB44` (20
@@ -598,7 +598,7 @@ command-timeout/DAT3 in FS driver). SIM detect: GSM boundary.
 
 **FTL format (decoded):** `0x2B5000–0x2FE000` = 75 blocks × 4 KiB.
 Block header (first 32 B, rest `0xFF`): `u16 seq/generation`, `u8 0`,
-`u8 type` (`0x39` valid / `0x3D` valid-partial / `0xFD` free), then
+`u8 type` (NOR commit stages `FF→FD→7D/BD→3D→39`, `0xFD`=free), then
 7 × u32 logical-sector entries for the block's 7 data sectors
 (512 B each): valid iff top byte `0xC0` (logical = entry & 0xFFFF),
 `0x00…` = invalidated duplicate, `0xFF…` = erased slot.
@@ -617,8 +617,16 @@ OEM `FileSys `, 512 B/sector, 1 sec/cluster, reserved 1, 1 FAT ×2,
 `0x4A210001`, label `NO NAME`. FAT @ logical 1–2, root @ 3–10
 (sectors 6–11 unmapped/erased — root actually used in logical 4–5),
 data from logical 12, 463 clusters. Census: 10 free, 1 bad (`0xFF7`),
-65 EOC, 389 links. Logical 0 (phys `0x2C3400`, 446×`'M'` + `55AA`)
-is a reserved/old-BPB sector (purpose UNKNOWN).
+65 EOC, 389 links. Logical 0 (phys `0x2C3400`) is an **MBR** (agent-E): 446×`0x4D`
+  (`M` code fill) + partition entry @+446 `{boot=0x80, type=0x01
+  FAT12, LBA=1, count=474, CHS cyl=474}` + `55AA` — explains BPB
+  `hidden=1`. EXT `bl_FTL` is only combo-partition byte→sector
+  translation; the real FTL engine is primary (mount scan
+  `0x10021B20`, repair `0x10021E50`, normalisation `0x10035588`,
+  type writer `0x10038EB4`, GC `0x100259DA`). Block types are NOR
+  bit-clearing commit stages `FF→FD→7D/BD→3D→39` (→`21`-family→`FF`
+  free); seq is a u16 global counter. Full reader/writer recipe:
+  agent-E §1.
 Root: `@SMSSimCust` dir (clus 417), `@BT` (420), `NVRAM` (2),
 `Ninja_Log.txt`/`DangerDash_Log.txt`/`AirStrike_Log.txt` (16 B ea.,
 the stock games), two JPGs (7414 B @428–442, 5856 B @443–454; real
@@ -1104,6 +1112,30 @@ End corrected: trailer15 ends `0x7C507`, plain table from `0x7C508`.
 ### 13.4 BT leftovers: ME dispatch, script parms, SCO PCM (16_bt_leftovers)
 
 ### 13.5 Misc: FTL 'M' sector, WAV table, LID semantics, GPIO52/53 (17_misc_leftovers)
+
+- **FTL logical 0 = MBR** (see §7): partition `{boot=0x80, type=0x01
+  FAT12, LBA=1, count=474}` + `55AA`; types are NOR bit-clearing
+  commit stages `FF→FD→7D/BD→3D→39`; seq = u16 global counter; GC
+  trips when mount counters exceed 1. Reader/writer recipe in
+  agent-E §1 (mount `0x10021B20`, repair `0x10021E50`).
+- **WAV @0xBD768: dead template** — zero xrefs (absolute/ADR/window)
+  in primary/EXT/ALICE_2; following bytes are other tables, not PCM.
+- **LID semantics (S):** record `{…, id@+20, recsize@+24, handler@+28}`
+  — MP0C (1100×40 B) phonebook-shaped, MP0H (24×2000 B) message-class,
+  MP1K/MP1J paired SIM stores (contents redacted); PACKALID/INFOALID
+  have no LID record (manager bookkeeping). **BT LID negative confirmed**
+  by code-xref check — BT persistence is FS-only (`@BT\DEVDB`/`COD`).
+- **GPIO52/53 unused** (zero consumers both corpora). Pin-byte[13]
+  GPIO26 CMPDN used only by ALICE_2 camera PD pulse @`0x10316814`;
+  [14]/[15] GPIO43/44 only by ALICE_2 SW-I²C init
+  @`0x102BE114→0x102CAF7C` (software I²C for camera SCCB — complement
+  to the HW controller in §4.2).
+- **GC9106 ID `0x9108` reliable** (clean dword pool @`0x10029710`,
+  `cmp` @`0x100296A8`; ST `0x89F0` @`0x100297EC`).
+- **ABIST = PMU analog BIST**: sole caller PMU test aggregator
+  `0x100203B8` via DCL dispatcher `0x1003CAE0`; short form probes
+  ABIST_CON3 bit3, long form brackets with TEST_CON0 bit5, ≤5×50 µs
+  polls. Not charger-WDT, not RTC (see §4.3 correction).
 
 ### 13.6 Music playback end-to-end (18_music_playback)
 
