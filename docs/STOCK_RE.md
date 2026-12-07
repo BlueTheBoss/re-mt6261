@@ -1458,3 +1458,38 @@ are the identical 12-byte descriptor-address stub. Following word0/word1:
   incl. sec-main; sole `SABM` hit is BT RFCOMM). Subsumption inside RR
   action bodies remains **U** — the last GSM unknown short of full FSM
   transcription from the RR tables above.
+
+### 14.2 HW probe session results (2026-12-08, device in hand)
+
+Run via `/dev/ttyACM0` against probe FW (payload `0x3924`). Raw log:
+`/tmp/opencode/probe_results2.txt` (host-side).
+
+- **P0 `i`:** CSTG=4 (superloop, scheduler correctly off), RUN=11,
+  TICK advancing, BAT=3977 mV CHG=1, USB FADDR=0x14 CFG=1.
+  `usb_debug_dump` printed only USB lines (no LCD_RDID in this build —
+  panel variant still unrecorded; both panels are driven by our FW).
+- **P1 `scan`:** **0 ACKs** on GPIO43/44 — no I²C devices on that bus.
+- **P2 `cam` / `cam2`:** I²C1 (43/44) NACK both times. SCCB bitbang
+  (30/27) **ACKs with F0=F1=0x00** both unpowered and after the
+  CMPDN-pulse + CAM-bit29 sequence → something pulls SDA low on the
+  SCCB pair (camera likely populated but not responding to ID reads
+  with the simplified sequence — exact stock PowerOn pin byte
+  `*0xF0108830` + CMMCLK mux not replicated). **Presence: probable,
+  ID unconfirmed.**
+- **P3 `v` baseline** (USB power, no headset): AUX0/1=`2DB` (VBAT/
+  ISENSE track), AUX2=`0C7`, AUX3=`12F`, AUX4=`121`, **AUX5=`000`**,
+  AUX7=`025`, AUX8=`024`, AUX6/9–15=`000`. Headset comparison pending.
+- **P4 GPIO DIN:** DIN0=`0xC001FC00` (pins 10–20,30,31 high),
+  DIN1=`0x0038F81F` (pins 32–36, 43–47, 48–49 high; SIM pins 37–42 low).
+- **P5 vibrator:** `vb1` sets VIBR_CON0 bit0 (`0C22→0C23`, peek shows
+  status bit15 set while on: `8C23`); `vb0` clears it (`0C22`).
+  **Sensation report pending from user** (motor presence unconfirmed).
+- **P6 SD:** card **detected + initialized** (CMD0–7 OK, OCR
+  `C0FF8000`, SDHC, present=1; `SDC_CFG=0x50000200` DTOC+BLKLEN ok).
+  Sector read fails at **CMD17 accept**: `SDC_CMDSTA=0`, `SDC_DATSTA=0`,
+  `SDC_STA=0x8007` after 300k polls. Next debug: stock CMD17 write
+  sequence vs ours (field-by-field), or DMA path (stock uses DMA).
+- **P7 AFE base: `0x82CD0000` wins** — poke `1` sticks at `+0x210`
+  there, ignored at `0x82CE0000`. (Both bases appear in stock code;
+  `0x82CE0000` references are to a different block / dead configs.)
+- **P8 BTIF:** STATUS+0x14=`0x60` (TX-ready idle), CTRL=0 — sane idle.
