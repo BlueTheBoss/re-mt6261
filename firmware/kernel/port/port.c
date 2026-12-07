@@ -99,22 +99,119 @@ __attribute__((naked, used)) void vPortStartFirstTask(void) {
  * ======================================================================== */
 
 static uint8_t ucHeap[ configTOTAL_HEAP_SIZE ] __attribute__((aligned(8)));
-static uint16_t usHeapNext = 0u;
+
+/* First-fit heap with free-list + coalescing (replaces the old
+ * bump allocator whose vPortFree leaked every block).
+ * Block header (8 bytes, at block start inside ucHeap):
+ *   word0: total block size in bytes (multiple of 8), bit0 = used
+ *   word1: offset of next free block, or HEAP_NIL (used blocks: 0)
+ * The free list is kept sorted by offset so vPortFree can coalesce
+ * with physical neighbours on both sides. */
+#define HEAP_HDR_SIZE   8u
+#define HEAP_NIL        0xFFFFFFFFu
+#define HEAP_USED_BIT   1u
+#define HEAP_MIN_SPLIT  16u
+
+static uint32_t xFreeListHead = HEAP_NIL;
+static uint32_t xHeapInited = 0u;
+
+static uint32_t heap_word(uint32_t off) {
+    return *(volatile uint32_t *)(ucHeap + off);
+}
+
+static void heap_set_word(uint32_t off, uint32_t v) {
+    *(volatile uint32_t *)(ucHeap + off) = v;
+}
+
+static void heap_init_locked(void) {
+    uint32_t total = ((uint32_t)configTOTAL_HEAP_SIZE) & ~7u;
+    heap_set_word(0u, total);
+    heap_set_word(4u, HEAP_NIL);
+    xFreeListHead = 0u;
+    xHeapInited = 1u;
+}
 
 void *pvPortMalloc(size_t xWantedSize) {
     uint8_t *p = NULL;
-    uint32_t size = (uint32_t)((xWantedSize + 7u) & ~7u);  /* 8-byte align every block */
+    uint32_t need = (uint32_t)(((xWantedSize + 7u) & ~(size_t)7u) +
+                               HEAP_HDR_SIZE);
     portENTER_CRITICAL();
-    if (((uint32_t)usHeapNext + size) <= (uint32_t)configTOTAL_HEAP_SIZE) {
-        p = &ucHeap[usHeapNext];
-        usHeapNext = (uint16_t)(usHeapNext + (uint16_t)size);
+    if (xHeapInited == 0u) {
+        heap_init_locked();
+    }
+    uint32_t prev = HEAP_NIL;
+    uint32_t cur = xFreeListHead;
+    while (cur != HEAP_NIL) {
+        uint32_t blk = heap_word(cur);
+        uint32_t bsize = blk & ~HEAP_USED_BIT;
+        if (bsize >= need) {
+            uint32_t next = heap_word(cur + 4u);
+            if (bsize - need >= HEAP_MIN_SPLIT) {
+                /* Split: used block at cur, remainder stays free. */
+                uint32_t rem = cur + need;
+                heap_set_word(rem, bsize - need);
+                heap_set_word(rem + 4u, next);
+                heap_set_word(cur, need | HEAP_USED_BIT);
+                heap_set_word(cur + 4u, 0u);
+                if (prev == HEAP_NIL) {
+                    xFreeListHead = rem;
+                } else {
+                    heap_set_word(prev + 4u, rem);
+                }
+            } else {
+                heap_set_word(cur, bsize | HEAP_USED_BIT);
+                heap_set_word(cur + 4u, 0u);
+                if (prev == HEAP_NIL) {
+                    xFreeListHead = next;
+                } else {
+                    heap_set_word(prev + 4u, next);
+                }
+            }
+            p = ucHeap + cur + HEAP_HDR_SIZE;
+            break;
+        }
+        prev = cur;
+        cur = heap_word(cur + 4u);
     }
     portEXIT_CRITICAL();
     return p;
 }
 
 void vPortFree(void *pv) {
-    (void)pv;
+    if (pv == NULL) return;
+    uint32_t blk = (uint32_t)((uint8_t *)pv - ucHeap) - HEAP_HDR_SIZE;
+    if (blk >= (uint32_t)configTOTAL_HEAP_SIZE) return;
+    portENTER_CRITICAL();
+    if (xHeapInited == 0u) {
+        heap_init_locked();
+    }
+    uint32_t size = heap_word(blk) & ~HEAP_USED_BIT;
+    heap_set_word(blk, size);
+    /* Insert sorted by offset, coalescing with both neighbours. */
+    uint32_t prev = HEAP_NIL;
+    uint32_t cur = xFreeListHead;
+    while (cur != HEAP_NIL && cur < blk) {
+        prev = cur;
+        cur = heap_word(cur + 4u);
+    }
+    if (cur != HEAP_NIL && blk + size == cur) {
+        size += heap_word(cur) & ~HEAP_USED_BIT;
+        heap_set_word(blk, size);
+        cur = heap_word(cur + 4u);
+    }
+    heap_set_word(blk + 4u, cur);
+    if (prev != HEAP_NIL) {
+        uint32_t psize = heap_word(prev) & ~HEAP_USED_BIT;
+        if (prev + psize == blk) {
+            heap_set_word(prev, psize + size);
+            heap_set_word(prev + 4u, cur);
+        } else {
+            heap_set_word(prev + 4u, blk);
+        }
+    } else {
+        xFreeListHead = blk;
+    }
+    portEXIT_CRITICAL();
 }
 
 /* ========================================================================
