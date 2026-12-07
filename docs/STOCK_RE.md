@@ -1458,6 +1458,18 @@ are the identical 12-byte descriptor-address stub. Following word0/word1:
   incl. sec-main; sole `SABM` hit is BT RFCOMM). Subsumption inside RR
   action bodies remains **U** — the last GSM unknown short of full FSM
   transcription from the RR tables above.
+  **CORRECTION (overnight LAPDm hunt): LAPDm IS in sec-main, unnamed.**
+  TX formatter `0xF030C86C` (sec+0xA43A0), UI sender `0xF02772D0`,
+  SABM/DISC builder `0xF02CA7D0`, 6B-handler entries
+  `0xF02D3874/38B0/39BC/3AE4/3B34`, state actions
+  `0xF0276CD4–0xF0277218`, dispatch table `0xF0388150`; feature flag
+  `L2_rand_fill_bit` at S+0x124 (setter `0xF026EED8`) gates 0x2B-pad
+  vs random fill. Wire format (V): addr `(SAPI<<2)|(CR<<1)|1`, len
+  octet `(len<<2)|1`, I `(Nr<<5)|(P<<4)|(Ns<<1)`, RR `…|1`, REJ `…|9`,
+  SABM `0x3F`, UA `0x63`, DISC `0x43`, DM `0x0F`, UI `0x03`; totals
+  21 (SACCH) / 23 (SDCCH/FACCH). RX air-frame parser + T200 delivery
+  still U. Custom impl: `services/lapdm.c` (L1 callback seam; L1/DSP
+  remains the blocker for air-interface operation).
 
 ### 14.2 HW probe session results (2026-12-08, device in hand)
 

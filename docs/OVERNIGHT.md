@@ -1,0 +1,85 @@
+# Overnight run log (2026-12-08 autonomous session)
+
+Everything below is committed locally (not pushed unless noted).
+Default flash build + RAM-sched builds verified after every chunk.
+
+## Landed
+
+- **Scheduler UB fix**: vector-table stores through (void*)0 were
+  deleted by GCC (proven: `STR r6,[r6]`+UDF in shipped binary, no
+  `wrote0`). Fixed with volatile + opaque-address asm barrier in
+  `hal/irq.c` and `kernel/port/port.c`. Removed blind
+  `0xA00500E0=0x001F0000` write (BROM delay-calibration field, not
+  an enable). Sched target now links with `boot/ram_sched.ld`
+  (origin **0x70008400** — load address changed!).
+- **Kernel heap**: first-fit free-list allocator replaces leaking
+  bump allocator (double-free guarded; no coalescing).
+- **HW I²C driver** (`hal/i2c.c`): stock transfer `0x1004903C`
+  sequence, clear→set poll. Unreferenced → stripped until used.
+- **BTIF transport** (`hal/btif.c`): polled PIO + HCI framing +
+  clock gates + HCI script sender (table `0x10066F40`) + `0xFCC4`
+  patch download from XIP flash `0x1007C9E6`. Script params are
+  NVRAM record 0x4F (not in ROM) — bring-up blocked on params.
+- **FM driver** (`hal/fm.c`): FSPI transport + stock 31-entry init
+  table @ `0x1008467A`. CTRL entries 14/15 treated as delays (U).
+- **Headset detect** (`hal/headset.c`): GPIO52/DIN1 b20, polled in
+  superloop (`HS=` logs).
+- **SD DMA read** (`hal/sd.c`): CMD17 template `0x891`, BLKLEN in
+  SDC_CFG (old `blklen<<16` in SDC_CMD removed — prime hang
+  suspect), GDMA chan 2 armed before CMD, DATSTA/GDMA-done waits.
+  PIO fallback for unaligned buffers.
+- **Audit batch**: per-mode stacks NOT done (see below); backlight
+  clock order fixed; static SD sector buffers; GPT level IRQ;
+  AFE base corrected to `0x82CD0000`; FM timeout propagation;
+  keypad de-nested (poll every iteration) + END key via
+  `[0xA0730048]` b0 (polarity assumed active-high, U); LCD DMA
+  probe wired at panel init; superloop battery EMA; WDT kick
+  implemented correctly but **still disabled** (period unverified);
+  `os_log` critical section.
+- **GSM LAPDm located** in sec-main (formatter `0xF030C86C`, UI
+  sender `0xF02772D0`, SABM/DISC `0xF02CA7D0`, dispatch table
+  `0xF0388150`) — see STOCK_RE correction. Implemented
+  `services/lapdm.c` core with L1 callback seam. RX parser/T200
+  delivery in stock still U; L1/DSP is the air-interface blocker.
+
+## Morning HW queue (exact order)
+
+0. Flash current build (`python3 lava_flasher.py` → `5`), boot,
+   sanity: KPLED blink + USB console `i`.
+1. **EMI harvest** (flash boot, superloop console `p` peeks —
+   read-only!): `pA0510000`, `pA0050000`, `pA0050008`,
+   `pA0050010`, `pA0050018`, `pA0050020` … CON/GEN range,
+   `pA00500C0`, `pA00500E0`, `pA0010320`, `pA0010324`,
+   `pA0010328`. Record all — transplant table for the sched fix.
+2. **SD test**: insert microSD, console `sd`, record result +
+   `log`. Success = mounted + file list. Failures: err −7 GDMA
+   done timeout (try other `SD_GDMA_CHAN` values 1,3,14…),
+   −8 DATSTA timeout, −9/−10 DATSTA errors. Note sector-0 sig.
+3. **Scheduler test**: `mtk_dump --wait 10 connect simple_da
+   ./firmware/build/fw_ram_sched.bin 0x70008400` (NEW address).
+   Expect `[IRQ] …` → `wrote0` → `vectors` → `gpt-started`, then
+   heartbeat. Hang at wrote0 ⇒ EMI transplant from step 1.
+4. **END key**: press END — watch for `KPD end dn/up` (polarity).
+5. **Headset**: insert/remove — watch `HS=1/0` transitions.
+6. **LCD DMA**: watch homescreen redraws (2 s) for corruption.
+7. **Camera cam10**: not yet written (dispatch was pruned). Write
+   it using `hal/i2c.c` + `+0x0C` status sampling, then flash-test.
+
+## Known unknowns / not done
+
+- Per-mode IRQ stacks (audit P0.1) — start.S loads one `_stack_top`
+  for all modes; do before any IRQ-enabled shipping use.
+- Tick ISR: still poll-based in switch-context (audit P0.3);
+  GPT1 delivery unverified. In sched test, watch tick advance.
+- Vectors at 0x0 in default (non-scheduler) flash build come from
+  BROM/EXT, not us — crash_rec may not fire (audit P1.1). Peek
+  `p0` at 0x0 in both boots to see what's actually there.
+- BT script params (NVRAM record 0x4F) — no ROM copy exists.
+- FM CTRL entries 14/15 semantics; FM tuning/RDS unmapped.
+- AFE register offsets at `0x82CD0000` unverified (base only).
+- GSM L1/DSP: the hard blocker. LAPDm RX parser + T200 in stock
+  still U. L23 (RR/MM/CC/SMS) not yet written beyond LAPDm.
+- WDT period unverified (disabled by design).
+- Probe commands (`cam9`, `scan`, `w`) still in flash build
+  (audit P6.1 suggests HW_PROBE gating — deferred, sched/RAM
+  builds depend on some of them for diagnostics).
