@@ -25,4 +25,17 @@ int hci_send_cmd(uint16_t opcode, const uint8_t *params, uint8_t plen);
 int hci_recv_event(uint8_t *code_out, uint8_t *buf, uint32_t cap,
                    uint32_t *len_out);
 
+/* Stock HCI init script (primary 0x10066F40: 11 commands) — params
+ * come from NVRAM record 0x4F at runtime in stock and are NOT in
+ * ROM (only entry0's first 2 bytes, platform ID 0x6261, are known).
+ * params47 must point to the 47-byte record image; sends all 11
+ * commands in order. Returns negative on transport timeout. */
+int bt_hci_script_run(const uint8_t *params47);
+
+/* Patch download via HCI 0xFCC4 from the flash-resident patch
+ * payload @ XIP 0x1007C9E6 (0x7228 bytes, 240 B chunks:
+ * type 0 first (first 4 data bytes zeroed), 1 middle, 2 last).
+ * Returns 0 on success. */
+int bt_patch_download(void);
+
 #endif /* HAL_BTIF_H */

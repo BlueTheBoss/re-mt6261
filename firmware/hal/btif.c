@@ -77,6 +77,69 @@ int hci_send_cmd(uint16_t opcode, const uint8_t *params, uint8_t plen) {
     return 0;
 }
 
+/* Stock script table @ primary 0x10066F40: {opcode LE u16, plen u8}
+ * ×11, extracted verbatim (bt_hci_script.bin). Params are consumed
+ * sequentially from the 47-byte record image. */
+static const uint8_t bt_script_table[33] = {
+    0x1A, 0xFC, 6,  0x7F, 0xFC, 1,  0x1B, 0xFC, 1,  0x75, 0xFC, 16,
+    0x76, 0xFC, 3,  0x0A, 0x0C, 1,  0x26, 0x0C, 2,  0x72, 0xFC, 1,
+    0x79, 0xFC, 6,  0x7A, 0xFC, 7,  0x7D, 0xFC, 2,
+};
+
+int bt_hci_script_run(const uint8_t *params47) {
+    const uint8_t *cursor = params47;
+    for (uint32_t i = 0; i < 11u; i++) {
+        uint16_t opcode = (uint16_t)bt_script_table[i * 3u] |
+                          ((uint16_t)bt_script_table[i * 3u + 1u] << 8);
+        uint8_t plen = bt_script_table[i * 3u + 2u];
+        int rc = hci_send_cmd(opcode, cursor, plen);
+        if (rc != 0) return rc;
+        cursor += plen;
+    }
+    return 0;
+}
+
+#define BT_PATCH_BASE   0x1007C9E6u
+#define BT_PATCH_LEN    0x7228u
+#define BT_PATCH_CHUNK  240u
+
+int bt_patch_download(void) {
+    static uint8_t chunk_buf[BT_PATCH_CHUNK + 8u];
+    const uint8_t *src = (const uint8_t *)(uintptr_t)BT_PATCH_BASE;
+    uint32_t offset = 0u;
+    uint8_t type = 0u;
+    while (offset < BT_PATCH_LEN) {
+        uint32_t remain = BT_PATCH_LEN - offset;
+        uint32_t n = remain < BT_PATCH_CHUNK ? remain : BT_PATCH_CHUNK;
+        uint8_t is_last = (offset + n >= BT_PATCH_LEN) ? 1u : 0u;
+        chunk_buf[0] = 0x01u;
+        chunk_buf[1] = 0xC4u;
+        chunk_buf[2] = 0xFCu;
+        chunk_buf[3] = (uint8_t)(n + 5u);
+        chunk_buf[4] = is_last ? 2u : type;
+        chunk_buf[5] = (uint8_t)n;
+        chunk_buf[6] = 0u;
+        chunk_buf[7] = 0u;
+        chunk_buf[8] = 0u;
+        for (uint32_t i = 0; i < n; i++) {
+            chunk_buf[9u + i] = src[offset + i];
+        }
+        if (type == 0u) {
+            /* Stock zeroes the first 4 data bytes of chunk 0 under
+             * its first-download flag (semantics per extraction). */
+            chunk_buf[9] = 0u;
+            chunk_buf[10] = 0u;
+            chunk_buf[11] = 0u;
+            chunk_buf[12] = 0u;
+        }
+        int rc = btif_send(chunk_buf, n + 9u);
+        if (rc != 0) return rc;
+        offset += n;
+        type = 1u;
+    }
+    return 0;
+}
+
 int hci_recv_event(uint8_t *code_out, uint8_t *buf, uint32_t cap,
                    uint32_t *len_out) {
     uint8_t hdr[3];   /* type=0x04, event code, param length */
