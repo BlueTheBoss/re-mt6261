@@ -1487,6 +1487,21 @@ Run via `/dev/ttyACM0` against probe FW (payload `0x3924`). Raw log:
   not replicated in probes. **Presence: probable, ID unconfirmed**;
   a cam6 with the HW I2C controller (`0xA0120000`, agent-3 §8 helper)
   is the remaining test if pursued.
+  **Update (cam6–cam9, HW controller `0xA0120000`):** transfer
+  `0x1004903C` + divider helper `0x100454A0` re-derived exactly
+  (TX presc-1=1/div-1=32 → `+0x20` bits8-10/bits0-5; RX
+  presc-1=7/div-1=8 → `+0x48` bits12-14/bits8-10; `+0x18` low=width;
+  start=`[+0x24]=1`; tail clears `+0x10` bits4/2). cam8 (`D1/DD`
+  by register) had wrong `+0x20`/`+0x48` fields and no control.
+  cam9 (exact fields, per-pin-group attempts + wrong-slave `0x82`
+  control): **DATA pops are constant `0000 A8 A8` on both pin
+  groups (43/44 and 27/28/30) and at the wrong slave** — controller
+  FIFO artifact, **not sensor data**; cam8's `D1/DD` are likewise
+  artifact-grade. Suspect poll race: `+0x0C` bit15 may still be
+  idle-high right after start, so DATA is popped pre-completion.
+  **PARKED (user: fix later). Resume plan:** cam10 diagnostic —
+  sample `+0x0C` waveform after start to learn busy/done bits,
+  then poll clear→set, then re-run ID reads (`BA` / `6153`).
 - **P3 `v` baseline + headset in/out (complete):** baseline AUX0/1=`2DB` (VBAT/
   ISENSE track), AUX2=`0C7`, AUX3=`12F`, AUX4=`121`, **AUX5=`000`**,
   AUX7=`025`, AUX8=`024`, AUX6/9–15=`000`. Headset in: AUX5 still `000`,
