@@ -2,6 +2,9 @@
 #include "hal/lcd.h"
 #include "hal/usb_serial.h"
 #include "hal/irq.h"
+#if defined(FLASH_BUILD)
+#include "hal/sd.h"
+#endif
 #include "hal/keypad.h"
 #include "services/log.h"
 
@@ -347,6 +350,106 @@ static void usb_print_diag(void) {
 #endif
 }
 
+/* ---- HW probe helpers (docs/STOCK_RE.md §9.5, §14) ---- */
+#ifndef RAM_SCHED_TEST
+static void probe_delay(void) {
+    uint32_t t0 = GPT4_DAT;
+    if ((GPT4_CON & 1u) == 0u) GPT4_CON = 1u;
+    while ((uint32_t)(GPT4_DAT - t0) < 130u) {
+    }
+}
+static void bb_setup_pin(uint8_t pin) {
+    REG32(GPIO_BASE + 0x0C00u + 0x10u * (pin >> 3)) &= ~(0xFu << ((pin & 7u) * 4u)); /* mode 0 GPIO */
+    REG32(GPIO_BASE + 0x0104u + 0x10u * (pin >> 5)) = (1u << (pin & 31u));          /* PULLEN_SET */
+    REG32(GPIO_BASE + 0x0504u + 0x10u * (pin >> 5)) = (1u << (pin & 31u));          /* PULLSEL_SET=up */
+    REG32(GPIO_BASE + 0x0008u + 0x10u * (pin >> 5)) = (1u << (pin & 31u));          /* DIR_CLR input */
+}
+static void bb_low(uint8_t pin) {
+    REG32(GPIO_BASE + 0x0308u + 0x10u * (pin >> 5)) = (1u << (pin & 31u));          /* DOUT_CLR */
+    REG32(GPIO_BASE + 0x0004u + 0x10u * (pin >> 5)) = (1u << (pin & 31u));          /* DIR_SET out */
+    probe_delay();
+}
+static void bb_release(uint8_t pin) {
+    REG32(GPIO_BASE + 0x0008u + 0x10u * (pin >> 5)) = (1u << (pin & 31u));          /* DIR_CLR in */
+    probe_delay();
+}
+static uint8_t bb_read(uint8_t pin) {
+    return (REG32(GPIO_BASE + 0x0400u + 0x10u * (pin >> 5)) & (1u << (pin & 31u))) ? 1u : 0u;
+}
+static void bb_start(uint8_t sda, uint8_t scl) { bb_release(sda); bb_release(scl); probe_delay(); bb_low(sda); probe_delay(); bb_low(scl); }
+static void bb_stop(uint8_t sda, uint8_t scl) { bb_low(scl); probe_delay(); bb_release(sda); probe_delay(); bb_release(scl); probe_delay(); }
+static uint8_t bb_write(uint8_t sda, uint8_t scl, uint8_t b) {
+    for (uint8_t i = 0; i < 8u; i++) {
+        if (b & 0x80u) bb_release(sda); else bb_low(sda);
+        probe_delay(); bb_release(scl); probe_delay(); bb_low(scl);
+        b <<= 1;
+    }
+    bb_release(sda); probe_delay(); bb_release(scl);
+    uint8_t ack = bb_read(sda) ? 0u : 1u;
+    probe_delay(); bb_low(scl);
+    return ack;
+}
+static uint8_t bb_read_byte(uint8_t sda, uint8_t scl, uint8_t ack) {
+    uint8_t v = 0u;
+    bb_release(sda);
+    for (uint8_t i = 0; i < 8u; i++) {
+        probe_delay(); bb_release(scl); probe_delay();
+        v = (uint8_t)((v << 1) | bb_read(sda));
+        bb_low(scl);
+    }
+    if (ack) bb_low(sda); else bb_release(sda);
+    probe_delay(); bb_release(scl); probe_delay(); bb_low(scl);
+    return v;
+}
+static uint8_t i2c_read_regs(uint8_t sda, uint8_t scl, uint8_t slave7, uint8_t reg, uint8_t *out, uint8_t n) {
+    bb_start(sda, scl);
+    if (!bb_write(sda, scl, (uint8_t)(slave7 << 1))) { bb_stop(sda, scl); return 0u; }
+    if (!bb_write(sda, scl, reg)) { bb_stop(sda, scl); return 0u; }
+    bb_start(sda, scl);
+    if (!bb_write(sda, scl, (uint8_t)((slave7 << 1) | 1u))) { bb_stop(sda, scl); return 0u; }
+    for (uint8_t i = 0; i < n; i++) {
+        out[i] = bb_read_byte(sda, scl, (uint8_t)(i + 1u < n));
+    }
+    bb_stop(sda, scl);
+    return 1u;
+}
+static void probe_i2c_scan(void) {
+    uint8_t sda = 44u, scl = 43u;
+    bb_setup_pin(sda); bb_setup_pin(scl); bb_release(sda); bb_release(scl);
+    usb_printf("I2C scan GPIO%d/%d ACKs:", scl, sda);
+    uint8_t found = 0u;
+    for (uint16_t a = 0x08u; a <= 0x77u; a++) {
+        bb_start(sda, scl);
+        if (bb_write(sda, scl, (uint8_t)(a << 1))) {
+            usb_printf(" %02X", (uint32_t)a);
+            found++;
+        }
+        bb_stop(sda, scl);
+    }
+    usb_printf(" (total %u)\n", (uint32_t)found);
+}
+static void probe_camera(void) {
+    uint8_t b[2] = {0u, 0u};
+    /* Bus 1: HW I2C pins GPIO43(SCL)/44(SDA), slave 0x40 (write 0x80). */
+    bb_setup_pin(43u); bb_setup_pin(44u);
+    if (i2c_read_regs(44u, 43u, 0x40u, 0xF0u, b, 2u)) {
+        usb_printf("CAM I2C1 0x40: F0=%02X F1=%02X (GC6133 ID=BA, GC6153 ID=6153)\n",
+                   (uint32_t)b[0], (uint32_t)b[1]);
+    } else {
+        usb_printf("CAM I2C1 0x40: NACK (no device)\n");
+    }
+    /* Bus 2: SCCB bitbang GPIO30(CMCSK)/GPIO27(CMCSD0). */
+    bb_setup_pin(30u); bb_setup_pin(27u);
+    if (i2c_read_regs(27u, 30u, 0x40u, 0xF0u, b, 2u)) {
+        usb_printf("CAM SCCB 30/27 0x40: F0=%02X F1=%02X\n",
+                   (uint32_t)b[0], (uint32_t)b[1]);
+    } else {
+        usb_printf("CAM SCCB 30/27 0x40: NACK (no device)\n");
+    }
+}
+
+#endif /* RAM_SCHED_TEST */
+
 static void usb_handle_line(const char *line) {
     if (line[0] == 'l' && line[1] == 'o' && line[2] == 'g') {
         os_log_dump_usb();
@@ -382,9 +485,57 @@ static void usb_handle_line(const char *line) {
         kpled_on ^= 1u;
         PMU_KPLED_CON0 = kpled_on ? 3u : 0u;
         usb_printf("KPLED=%u\n", (uint32_t)kpled_on);
+#ifndef RAM_SCHED_TEST
+    } else if (line[0] == 's' && line[1] == 'c' && line[2] == 'a' && line[3] == 'n') {
+        probe_i2c_scan();
+    } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm') {
+        probe_camera();
+    } else if (line[0] == 'v' && line[1] == 'b') {
+        uint16_t *vibr = (uint16_t *)(PMU_BASE + 0x01B0u);
+        if (line[2] == '1') {
+            *vibr = (uint16_t)(*vibr | 0x0801u);
+        } else {
+            *vibr = (uint16_t)(*vibr & (uint16_t)~0x0001u);
+        }
+        usb_printf("VIBR_CON0=%04X (motor should run for vb1)\n", (uint32_t)*vibr);
+        delay_ms(100u);
+    } else if (line[0] == 'w') {
+        const char *s = line + 1;
+        uint32_t addr = 0u, val = 0u;
+        while (*s && *s != '=') {
+            char c = *s++;
+            addr <<= 4;
+            if (c >= '0' && c <= '9') addr |= (uint32_t)(c - '0');
+            else if (c >= 'a' && c <= 'f') addr |= (uint32_t)(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') addr |= (uint32_t)(c - 'A' + 10);
+            else break;
+        }
+        if (*s == '=') {
+            s++;
+            while (*s) {
+                char c = *s++;
+                val <<= 4;
+                if (c >= '0' && c <= '9') val |= (uint32_t)(c - '0');
+                else if (c >= 'a' && c <= 'f') val |= (uint32_t)(c - 'a' + 10);
+                else if (c >= 'A' && c <= 'F') val |= (uint32_t)(c - 'A' + 10);
+                else break;
+            }
+            REG32(addr & ~3u) = val;
+            usb_printf("[0x%08X]=0x%08X\n", (uint32_t)(addr & ~3u), (uint32_t)REG32(addr & ~3u));
+        }
+#endif /* RAM_SCHED_TEST */
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+    } else if (line[0] == 's' && line[1] == 'd' && line[2] == '\0') {
+        int r = sd_init();
+        usb_printf("SD init r=%d present=%u mounted=%u sdhc=%u err=%u mb=%u files=%u\n",
+                   r, (uint32_t)g_sd.present, (uint32_t)g_sd.mounted,
+                   (uint32_t)g_sd.sdhc, (uint32_t)g_sd.err,
+                   (uint32_t)g_sd.mb_total, (uint32_t)g_sd.file_cnt);
+        os_log_dump_usb();
+#endif
     } else {
         if (line[0] != '\0') {
-            usb_printf("cmds: i diag, v vbat/aux, k kpd, l kpled, log, p<hexaddr>\n");
+            usb_printf("cmds: i diag, v vbat/aux, k kpd, l kpled, log, p<addr>, w<addr>=<val>, scan, cam, vb0/1, sd\n");
         }
     }
 }

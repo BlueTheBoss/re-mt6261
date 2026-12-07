@@ -1,0 +1,70 @@
+# HW probe list — Lava A3 (run with device in hand)
+
+Status: probe firmware = normal flash build (`fw_flash_gfh.bin`, payload
+0x3A4C) with extra USB-console commands. Flash via flasher `[5]`
+(power off, hold `0`/`*` while plugging in), boot normally, then open
+the console (`python3 serial_mon.py` or any tty on `/dev/ttyACM*`).
+
+Console commands: `i` diag · `v` VBAT+AUX0–15 · `k` keypad regs ·
+`l` KPLED toggle · `log` OS log · `p<hexaddr>` peek32 ·
+`w<hexaddr>=<hexval>` poke32 (careful!) · `scan` I2C scan ·
+`cam` camera ID probe · `vb0|vb1` vibrator LDO · `sd` SD init rerun.
+
+For each probe: record the exact output and paste it back.
+
+## P0 — Sanity + panel (30 s)
+- `i` → record whole DIAG line + debug dump (ISINK C00/C10/C20, LCD_RDID).
+  Panel expected: ST7735S ID `89F0` or GC9106 `9108`. Note screen variant
+  (MADCTL D0 vs D8 is strap-selected — not directly visible).
+
+## P1 — I2C scan (GPIO43/44, HW-controller pins, bitbang probe)
+- `scan` → record ACK address list.
+- Expected ACKs: camera at `0x40` **iff populated**. FM is internal
+  (no ACK expected). Any other ACK = unknown device, report it.
+
+## P2 — Camera ID probe
+- `cam` → prints I2C1 (43/44) and SCCB (30/27) results for slave `0x40`.
+- GC6133: reg `F0` = `BA`. GC6153: `F0:F1` = `6153`. Both NACK = no
+  camera populated (or SCCB on other pins — report as-is).
+
+## P3 — Headset / AUXADC channels
+- `v` three times: (a) nothing plugged, (b) headset plugged in,
+  (c) charger unplugged vs plugged (note CHG bit too).
+- Record AUX0–15 each time. Headset/ACCDET channel = the one that
+  changes only with (b). (DZ09 predicts ch5 — unproven in stock.)
+
+## P4 — GPIO idle levels
+- `pA0020400` (DIN0), `pA0020410` (DIN1) with nothing pressed.
+- Note definite 1/0 pins (loaded) vs floating (often reads 0 or 1
+  consistently on this board — record raw words, analysis offline).
+
+## P5 — Vibrator (motor may run while `vb1` active)
+- `pA07001B0` (read VIBR_CON0), then `vb1` → feel/hear motor? watch
+  `pA07001B0` again, then `vb0` → stops?
+- Report: vibrates or not, any sound/heat. Short bursts only.
+
+## P6 — SD card (insert microSD first)
+- `sd` → record result line (`present/mounted/sdhc/err`) + following
+  `log` output (SDCFG/SDIO/CMD0-fail STA values).
+
+## P7 — AFE base disambiguation (both bases appear in stock)
+- `p82CE0000`, `p82CD0000`, `p82CE0210`, `p82CD0210`
+- Floating/unmapped bus typically returns `FFFFFFFF`; the real AFE
+  returns sane register values (often 0 before audio init).
+
+## P8 — BTIF idle state
+- `pA00B0014` (STATUS), `pA00B0004` (CTRL). BT off at boot → expect 0s.
+
+## Safety bounds
+- All probes read-only except: `vb1` (motor LDO, short bursts),
+  `scan`/`cam` (bus traffic on camera/I2C pins — normal operation),
+  `w` poke (only use addresses from this list; never poke PMU/RTC
+  power registers casually), `l` (keypad LED harmless).
+- Never poke: `0xA071xxxx` (RTC), `0xA0700A80+` (STRUP), `0xA0510000`
+  (EMI_REMAP) unless explicitly instructed here.
+
+## Optional (skip unless curious)
+- Keypad spot-check: press each key, `k` after each — compare MEM bits
+  against docs/STOCK_RE.md §5.2 map.
+- `p82CE0000` vs `p82CD0000` after playing a beep (`aud` in older
+  builds) — AFE regs wake up; not needed for P7.
