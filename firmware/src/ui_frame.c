@@ -4,28 +4,19 @@
 static const char *cur_lsk = "[MENU]";
 static const char *cur_rsk = "[BACK]";
 
+/* Softkey feedback is time-based instead of a blocking busy-wait. */
+static uint8_t flash_active = 0u;
+static uint32_t flash_until = 0u;
+
+/* Last drawn status-cluster state, so a 2 s VBAT/battery poll only repaints
+ * when something actually changed (and then in a single window). */
+static uint8_t st_valid = 0u;
+static uint8_t st_usb = 0u, st_chg = 0u, st_bars = 0u;
+static uint16_t st_col = 0u;
+
 static void fmt_2d(uint8_t v, char *out) {
     out[0] = (char)('0' + (v / 10u) % 10u);
     out[1] = (char)('0' + (v % 10u));
-}
-
-static void draw_signal_glyph(uint16_t x, uint16_t y, uint16_t fg) {
-    /* 3 ascending signal bars inside 7x5 */
-    gfx_fill_rect(x, y + 3u, 1u, 2u, fg);
-    gfx_fill_rect(x + 2u, y + 2u, 1u, 3u, fg);
-    gfx_fill_rect(x + 4u, y + 0u, 1u, 5u, fg);
-}
-
-static void draw_bat_glyph(uint16_t x, uint16_t y, uint16_t fg, uint8_t bars) {
-    /* 8x5 battery icon: 7x5 body + 1x3 nub */
-    gfx_fill_rect(x, y, 7u, 1u, UI_COL_MUTE);
-    gfx_fill_rect(x, y + 4u, 7u, 1u, UI_COL_MUTE);
-    gfx_fill_rect(x, y + 1u, 1u, 3u, UI_COL_MUTE);
-    gfx_fill_rect(x + 6u, y + 1u, 1u, 3u, UI_COL_MUTE);
-    gfx_fill_rect(x + 7u, y + 1u, 1u, 3u, UI_COL_MUTE);
-    gfx_fill_rect(x + 1u, y + 1u, 5u, 3u, UI_COL_SURFACE);
-    if (bars > 5u) bars = 5u;
-    if (bars > 0u) gfx_fill_rect(x + 1u, y + 1u, bars, 3u, fg);
 }
 
 static void boot_wait_ms(uint32_t ms) {
@@ -86,8 +77,17 @@ void ui_frame_flash_softkey(uint8_t right) {
     const char *txt = right ? cur_rsk : cur_lsk;
     gfx_fill_rect(x, 150, w, 9, UI_COL_AMBER);
     gfx_draw_str_3x5((uint16_t)(x + 2u), 152, txt, UI_COL_BG, UI_COL_AMBER);
-    boot_wait_ms(65u);
-    ui_frame_set_softkeys(cur_lsk, cur_rsk);
+    /* Do not block the key handler for 65 ms: remember to restore the bar a
+     * couple of frames later from ui_frame_tick(). */
+    flash_active = 1u;
+    flash_until = GPT4_DAT + 45u * GPT4_TICKS_MS;
+}
+
+void ui_frame_tick(uint32_t now_ticks) {
+    if (flash_active && (int32_t)(now_ticks - flash_until) >= 0) {
+        flash_active = 0u;
+        ui_frame_set_softkeys(cur_lsk, cur_rsk);
+    }
 }
 
 void ui_frame_update_clock(uint8_t hh, uint8_t mm) {
@@ -99,28 +99,46 @@ void ui_frame_update_clock(uint8_t hh, uint8_t mm) {
     gfx_draw_str_3x5(82, 3, t, UI_COL_TEXT, UI_COL_SURFACE);
 }
 
-static void draw_charge_glyph(uint16_t x, uint16_t y, uint8_t chg) {
-    gfx_fill_rect(x, y, 3u, 5u, UI_COL_SURFACE);
-    if (!chg) return;
-    /* 3x5 lightning bolt in amber */
-    gfx_fill_rect(x + 2u, y + 0u, 1u, 1u, UI_COL_AMBER);
-    gfx_fill_rect(x + 1u, y + 1u, 2u, 1u, UI_COL_AMBER);
-    gfx_fill_rect(x + 0u, y + 2u, 3u, 1u, UI_COL_AMBER);
-    gfx_fill_rect(x + 0u, y + 3u, 2u, 1u, UI_COL_AMBER);
-    gfx_fill_rect(x + 0u, y + 4u, 1u, 1u, UI_COL_AMBER);
-}
-
 void ui_frame_update_status(uint8_t usb_up, uint16_t vbat) {
-    draw_signal_glyph(106, 3, usb_up ? UI_COL_TEAL : UI_COL_MUTE);
     uint8_t chg = PMU_CHRDET();
-    draw_charge_glyph(112, 3, chg);
     uint32_t mv = auxadc_vbat_mv(vbat);
     uint8_t pct = (mv <= 3400u) ? 0u : (mv >= 4200u) ? 100u : (uint8_t)(((mv - 3400u) * 100u) / 800u);
     uint8_t bars = (uint8_t)((pct + 19u) / 20u);
     if (bars == 0u && vbat > 0u) bars = 1u;
     uint16_t col = chg ? UI_COL_TEAL : (pct >= 40u) ? UI_COL_GREEN : (pct >= 15u) ? UI_COL_AMBER : UI_COL_RED;
-    draw_bat_glyph(116, 3, col, bars);
+
+    if (st_valid && usb_up == st_usb && chg == st_chg && bars == st_bars && col == st_col) {
+        return;   /* nothing visible changed */
+    }
+    st_valid = 1u; st_usb = usb_up; st_chg = chg; st_bars = bars; st_col = col;
+
+    /* Compose the whole 20x5 cluster once instead of opening 10+ windows. */
+    gfx_band_begin(106u, 3u, 20u, 5u, UI_COL_SURFACE);
+
+    uint16_t sig = usb_up ? UI_COL_TEAL : UI_COL_MUTE;
+    gfx_band_rect(106, 6, 1, 2, sig);
+    gfx_band_rect(108, 5, 1, 3, sig);
+    gfx_band_rect(110, 3, 1, 5, sig);
+
+    if (chg) {
+        gfx_band_rect(114, 3, 1, 1, UI_COL_AMBER);
+        gfx_band_rect(113, 4, 2, 1, UI_COL_AMBER);
+        gfx_band_rect(112, 5, 3, 1, UI_COL_AMBER);
+        gfx_band_rect(112, 6, 2, 1, UI_COL_AMBER);
+        gfx_band_rect(112, 7, 1, 1, UI_COL_AMBER);
+    }
+
+    gfx_band_rect(116, 3, 7, 1, UI_COL_MUTE);
+    gfx_band_rect(116, 7, 7, 1, UI_COL_MUTE);
+    gfx_band_rect(116, 4, 1, 3, UI_COL_MUTE);
+    gfx_band_rect(122, 4, 1, 3, UI_COL_MUTE);
+    gfx_band_rect(123, 4, 1, 3, UI_COL_MUTE);
+    gfx_band_rect(117, 4, 5, 3, UI_COL_SURFACE);
+    if (bars > 5u) bars = 5u;
+    if (bars > 0u) gfx_band_rect(117, 4, bars, 3, col);
+    gfx_band_flush();
 }
+
 
 void ui_frame_draw_dbg(uint32_t us, uint32_t px) {
     if (px == 0u) return;
@@ -147,7 +165,7 @@ void ui_frame_clear_view(void) {
 }
 
 void ui_frame_init(const char *mode, const char *lsk, const char *rsk) {
-    gfx_fill_rect(0, 0, LCD_WIDTH, UI_BAR_TOP_H, UI_COL_SURFACE);
+    gfx_fill_rect(36, 0, LCD_WIDTH - 36u, UI_BAR_TOP_H, UI_COL_SURFACE);
     gfx_fill_rect(0, 11, LCD_WIDTH, 1, UI_COL_BORDER);
     ui_frame_set_mode(mode);
     ui_frame_update_clock(0u, 0u);

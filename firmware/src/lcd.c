@@ -26,6 +26,16 @@ static inline void lcd_sif_wait(void) {
     LCD_SIF_CS = cs;
 }
 
+void lcd_set_sif_pace(uint32_t ticks) {
+    if (ticks < 4u) ticks = 4u;
+    if (ticks > 200u) ticks = 200u;
+    sif_wait_ticks = ticks;
+}
+
+uint32_t lcd_get_sif_pace(void) {
+    return sif_wait_ticks;
+}
+
 void lcd_write_rgb565(uint8_t hi, uint8_t lo) {
     lcd_sif_wait();
     LCD_SIF_DATA = hi;

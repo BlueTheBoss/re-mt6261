@@ -130,6 +130,10 @@ def _load_libusb():
     return lib
 
 
+class UsbGone(Exception):
+    """The device vanished (physical unplug) or the pipe was reset."""
+
+
 class LibUSBConsole:
     """Direct libusb-1.0 bulk EP IN/OUT console using active config descriptors."""
 
@@ -137,6 +141,10 @@ class LibUSBConsole:
     LIBUSB_TRANSFER_TYPE_MASK = 0x03
     LIBUSB_TRANSFER_TYPE_BULK = 2
     LIBUSB_ERROR_TIMEOUT = -7
+    LIBUSB_ERROR_NO_DEVICE = -4
+    LIBUSB_ERROR_IO = -1
+    LIBUSB_ERROR_PIPE = -9
+    LIBUSB_ERROR_NOT_FOUND = -5
 
     def __init__(self):
         self.lib = _load_libusb()
@@ -150,6 +158,7 @@ class LibUSBConsole:
         self.ep_out = None
 
     def connect(self, only_when_detached=True):
+        self.close()
         self.handle = self.lib.libusb_open_device_with_vid_pid(self.ctx, VID, PID)
         if not self.handle:
             return False
@@ -200,7 +209,12 @@ class LibUSBConsole:
                 # BROM just enumerated with option/cdc_acm; wait for mtk_dump [2] to upload fw_ram.bin
                 self.close()
                 return False
-            self.lib.libusb_detach_kernel_driver(self.handle, self.iface)
+            # Replug: Linux re-bound cdc_acm to the fresh device. Take it back so the
+            # console reattaches instead of waiting forever for a detached interface.
+            rc = self.lib.libusb_detach_kernel_driver(self.handle, self.iface)
+            if rc not in (0, self.LIBUSB_ERROR_NOT_FOUND):
+                self.close()
+                return False
 
         rc = self.lib.libusb_claim_interface(self.handle, self.iface)
         if rc != 0:
@@ -221,7 +235,10 @@ class LibUSBConsole:
         )
         if rc in (0, self.LIBUSB_ERROR_TIMEOUT) and xfer.value > 0:
             return bytes(buf[: xfer.value])
-        if rc not in (0, self.LIBUSB_ERROR_TIMEOUT):
+        if rc in (self.LIBUSB_ERROR_NO_DEVICE, self.LIBUSB_ERROR_PIPE,
+                  self.LIBUSB_ERROR_IO):
+            raise UsbGone(self.lib.libusb_strerror(rc))
+        if rc != 0 and rc != self.LIBUSB_ERROR_TIMEOUT:
             raise IOError(f"USB read error {rc}")
         return b""
 
@@ -236,17 +253,28 @@ class LibUSBConsole:
             ctypes.byref(xfer),
             500,
         )
+        if rc in (self.LIBUSB_ERROR_NO_DEVICE, self.LIBUSB_ERROR_PIPE,
+                  self.LIBUSB_ERROR_IO):
+            raise UsbGone(self.lib.libusb_strerror(rc))
         if rc != 0:
             raise IOError(f"USB write error {rc}")
         return xfer.value
 
     def close(self):
         if self.handle:
-            if self.iface is not None:
-                self.lib.libusb_release_interface(self.handle, self.iface)
-                self.iface = None
-            self.lib.libusb_close(self.handle)
+            try:
+                if self.iface is not None:
+                    self.lib.libusb_release_interface(self.handle, self.iface)
+                    self.iface = None
+            except Exception:
+                pass
+            try:
+                self.lib.libusb_close(self.handle)
+            except Exception:
+                pass
             self.handle = None
+        self.ep_in = None
+        self.ep_out = None
 
     def shutdown(self):
         self.close()
@@ -268,7 +296,11 @@ def run_libusb(con):
     try:
         tty.setraw(fd)
         while True:
-            data = con.read(256, 25)
+            try:
+                data = con.read(256, 25)
+            except UsbGone:
+                print("\r\n[USB unplugged - waiting for the device to come back]\r\n")
+                return True
             if data:
                 os.write(sys.stdout.fileno(), data)
             r, _, _ = select.select([fd], [], [], 0.005)
@@ -284,6 +316,7 @@ def run_libusb(con):
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old_tty)
         con.close()
+    return False   # Ctrl-] means "quit for real"
 
 
 def main():
@@ -292,36 +325,47 @@ def main():
         print("Usage: python3 serial_mon.py [--detach]")
         print("Waits for mtk_dump [2] to detach kernel driver and boot fw_ram.bin,")
         print("then attaches to Lava A3 USB EP1 console (0e8d:0003).")
-        print("Pass --detach if reconnecting without mtk_dump.")
+        print("Reattaches automatically after an unplug/replug.")
+        print("Pass --detach to take the interface from cdc_acm on the first attach too.")
         return 0
 
     print("Waiting for fw_ram.bin USB console (run [2] RAM-only Boot in lava_flasher.py)...")
     print("(Won't touch /dev/ttyUSB0 while BROM/mtk_dump owns it; Ctrl-C to abort)")
     con = LibUSBConsole()
+    ever_attached = False
     try:
-        saw_detached = False
         while True:
             try:
-                if con.connect(only_when_detached=not force_detach):
-                    if not force_detach and not saw_detached:
+                # First attach waits for mtk_dump to release the interface; after a
+                # replug the kernel re-binds cdc_acm, so take it back ourselves.
+                if con.connect(only_when_detached=not (force_detach or ever_attached)):
+                    if not force_detach and not ever_attached:
+                        # mtk_dump is still holding the interface; retry shortly.
                         con.close()
-                        saw_detached = True
                         time.sleep(0.35)
                         continue
-                    run_libusb(con)
-                    break
-                saw_detached = False
+                    ever_attached = True
+                    reconnect = run_libusb(con)
+                    if not reconnect:
+                        break
+                else:
+                    time.sleep(0.05)
+            except UsbGone as e:
+                print(f"\r\nUSB session ended ({e}); waiting for replug...")
+                con.close()
             except KeyboardInterrupt:
                 break
             except Exception as e:
                 print(f"\r\nUSB session ended ({e}); waiting...")
                 con.close()
-                saw_detached = False
-            time.sleep(0.2)
+                time.sleep(0.2)
     except KeyboardInterrupt:
         pass
     finally:
-        con.shutdown()
+        try:
+            con.shutdown()
+        except Exception:
+            pass
     return 0
 
 

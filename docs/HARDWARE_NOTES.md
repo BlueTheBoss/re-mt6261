@@ -225,12 +225,19 @@ Running `fw_flash_gfh.bin` from SPI NOR (`0x00A000` -> `0x1000A5B0`) via stock `
 
 4. **Speaker / Audio (`PMU_SPK` @ `0xA0700D00` + `AFE` @ `0x82200000`):**
    - `GPIO_AUDIO_PA_PIN` is moved to `GPIO 2` so audio does not collide with the `GPIO 1` torch LED.
-   - `PMU_SPK_CON0` (`0xA0700D00`) supports `RG_SPK_VOL` bits `[5:4]` (`0x0031` max) alongside `PMU_SPK_CON3 = 0x4804`, `PMU_SPK_CON6 = 0x0800`, and `PMU_SPK_CON7 = 0x0100`.
-   - Verified on hardware: toggling `PMU_SPK_CON0` bit 0 (`SPK_EN`) produces audible low-volume tones, whereas keeping `SPK_EN = 1` and toggling `PMU_SPK_CON7`/`PMU_SPK_CON3` is silent because no signal is driven through the `ABBA` (`0xA073xxxx`) / `AFE` audio DAC path.
+   - `PMU_SPK_CON0` (`0xA0700D00`): bit 0 = `SPK_EN`, `RG_SPK_VOL` = bits `[5:4]` (2-bit, 0..3). Stock PMU init (`dump.bin` @ `0x100041c0`) sets `PMU_SPK_CON3` bits 14 and 11 (`0x4800`) and `PMU_SPK_CON6` bits `[11:8] = 8` (`0x0800`); stock "speaker on" (`0x10011898`, PMU field table @ `0x10008048`) is field 58 = `CON0` bit 0 first, then field 59 = `CON7` bit 8.
+   - Ordering matters: `CON3`/`CON6`/`RG_SPK_VOL` are in the switched analog domain and are only accepted after `CON0` bit 0 (`SPK_EN`) is asserted. Writing them first leaves the block unpowered and reads `0`.
+   - Verified on hardware after the ordering fix (RAM image, `A`/`aud`): readback is `CON0=0x0031 CON3=0x4800 CON6=0x0800 CON7=0x0100` and the speaker is clearly audible. Earlier "writes do not stick" results were the pre-power write order, not a bus problem.
+   - Keeping `SPK_EN = 1` while toggling only `CON7`/`CON3` is silent because nothing drives the `ABBA` (`0xA073xxxx`) / `AFE` audio DAC path; those registers configure the amp, they do not generate a tone.
+   - UI integration: `audio_click()` on key press, `audio_notify()` on charger plug/unplug, `audio_chime()` from `aud`; all skipped when `g_cfg.profile == 1` (silent) and the amp is muted when the screen sleeps. RAM image keeps a compact `A`/`aud` ping because it does not link `audio.c`.
+   - The MT6261 has no usable "tone generator" register block: key/ring tones are PCM produced by the media DSP and fed through the AFE DAC into the analog baseband DAC/amp. Music therefore needs the AFE downlink buffer (`0x82100000`/`0x82200000`) plus the ABB DAC/amp setup, not a simple beep register.
 
 5. **Cold-Boot USB CDC-ACM (`0xA0900000` + `0xA09108C0`, verified on hardware):**
    - Cold-boot sequence from `brom.bin` (`0x04b0`, `0x1466..0x1518`): enable `UPLL_CON0 |= 1` (`0xA0170140`), clear `USB_PHY_CON4` bit 15 (`0xA09108C4`), set `USB_PHY_CON0` bit 11 (`0xA09108C0`), soft-reset `USB_CTRL_RSTCTRL` (`0xA090000F`: `0x80` -> `0x00`), set `USB_CTRL_POWER = 0x11` (`0xA0900001`), and enable `USB_CTRL_CON_DPPULLUP` (`0xA0900240`).
    - With `EP0` CDC-ACM enumeration (`VID 0x0E8D`, `PID 0x0003`) and `INPKTRDY` polling in `usb_flush()`, cold SPI NOR boot enumerates as `/dev/ttyACM0`.
+   - **Hot replug:** the host issues a bus reset on every reconnect. `usb_bus_reset()` (`usb_serial.c`) now clears `FADDR`, flushes/re-arms **EP0 as well as EP1/EP2**, re-asserts `DPPULLUP`, and rewrites `USB_CTRL_POWER = 0x11`. A polled fallback treats "configured device with `FADDR == 0`" as a reset, so enumeration recovers even if the `INTRUSB_RESET` bit is missed between polls. `SUSPEND` parks TX and `RESUME` re-arms it.
+   - **Host side matters too:** once the device re-enumerates, Linux re-binds `cdc_acm`, so `serial_mon.py` used to sit forever waiting for a "detached" interface. It now detaches the kernel driver itself on reattach (`connect()`), distinguishes real unplug (`UsbGone`) from I/O errors, and reconnects automatically.
+   - Battery-only boot no longer waits the 500 ms enumeration timeout; the wait now only runs when `USB_CTRL_FADDR != 0` or `PMU_CHRDET()` reports USB power.
 
 6. **Charger Detection (`PMU_CHR_CON0` @ `0xA0700A00`, verified in `dump.bin` & hardware):**
    - Disassembly at `0x10004c44` confirms `RGS_CHRDET` is **`PMU_CHR_CON0` bit 5 (`1u << 5`)**, whereas `PMU_CHR_CON5` (`0xA0700A14`) bit 10 reads `0` (`0x7111`) during USB charging.

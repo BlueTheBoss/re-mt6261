@@ -75,6 +75,7 @@ static void usb_set_mode(uint8_t epnum, int in) {
     }
 }
 
+/* Endpoint setup (FLASH build only: RAM boot leaves enumeration to BROM) */
 #if defined(FLASH_BUILD)
 static void usb_init_ep1(void) {
     USB_CTRL_INDEX = 1u;
@@ -94,6 +95,40 @@ static void usb_init_ep1(void) {
     USB_CTRL_EP_INCSR2 = USB_EP_INCSR2_MODE;
 
     usb_set_mode(1u, USB_MODE_OUT);
+}
+
+/* Full bus-reset recovery. A replug makes the host issue a USB reset; the
+ * core keeps FADDR/FIFO state from the previous session, so every endpoint
+ * (including EP0, which is easy to forget) must be flushed and re-armed or
+ * the next GET_DESCRIPTOR is answered from a stale FIFO and enumeration
+ * silently dies. */
+static void usb_bus_reset(void) {
+    usb_rst_cnt++;
+    ep0_state = 0u;
+    pending_addr = 0u;
+    usb_configured = 0u;
+    ep0_tx_ptr = 0;
+    ep0_tx_rem = 0u;
+
+    tx_online = 0u;
+    send_cur = 0;
+    recv_size = 0;
+    recv_offset = 0;
+
+    USB_CTRL_FADDR = 0u;
+
+    /* EP0: drop any half-finished control transfer. */
+    USB_CTRL_INDEX = 0u;
+    USB_CTRL_EP_INCSR1 = (uint8_t)(USB_EP_INCSR1_FLUSHFIFO | USB_EP_INCSR1_CLRDATATOG);
+    USB_CTRL_EP_INCSR1 = 0u;
+
+    usb_init_ep1();
+
+    /* Re-assert soft-connect and the full-speed power state. */
+    USB_CTRL_CON |= USB_CTRL_CON_DPPULLUP | USB_CTRL_CON_NULLPKT_FIX;
+    USB_CTRL_POWER = 0x11u; /* SUSPENAB | SWRSTENAB */
+    USB_CTRL_INTRUSBE = USB_INTRUSB_SUSPEND | USB_INTRUSB_RESUME | USB_INTRUSB_RESET;
+    USB_CTRL_INDEX = 0u;
 }
 
 static void ep0_send_chunk(void) {
@@ -306,21 +341,37 @@ static void usb_receive_packet(void) {
 void usb_service(void) {
     uint8_t intrusb = USB_CTRL_INTRUSB;
     (void)USB_CTRL_INTROUT;
-#if defined(FLASH_BUILD)
+
     if (intrusb & USB_INTRUSB_RESET) {
-        usb_rst_cnt++;
-        ep0_state = 0u;
-        pending_addr = 0u;
-        usb_configured = 0u;
+#if defined(FLASH_BUILD)
+        usb_bus_reset();
+        (void)USB_CTRL_INTRIN;
+        return;   /* nothing else in this sample is meaningful */
+#else
         tx_online = 0u;
         send_cur = 0;
         recv_size = 0;
-        usb_init_ep1();
+#endif
+    } else if (intrusb & USB_INTRUSB_SUSPEND) {
+        /* Host suspended the bus: stop queueing until it talks to us again */
+        tx_online = 0u;
+    } else if (intrusb & USB_INTRUSB_RESUME) {
+#if defined(FLASH_BUILD)
+        if (usb_configured) tx_online = 1u;
+#endif
     }
+
+#if defined(FLASH_BUILD)
+    /* Fallback: some replug paths never raise INTRUSB_RESET in our polling
+     * window but the core still zeroes FADDR. Treat "configured device with
+     * address 0" as a reset instead of printing into a dead endpoint. */
+    if (usb_configured && USB_CTRL_FADDR == 0u) {
+        usb_bus_reset();
+        return;
+    }
+
     (void)USB_CTRL_INTRIN;
     usb_ep0_service();
-#else
-    (void)intrusb;
 #endif
     USB_CTRL_INDEX = 1u;
     if (USB_CTRL_EP_OUTCSR1 & USB_EP_OUTCSR1_RXPKTRDY) {
@@ -358,7 +409,7 @@ void usb_serial_init(void) {
         UPLL_CON0 |= 1u;
         USB_PHY_CON4 &= ~(1u << 15);
         USB_PHY_CON0 |= (1u << 11);
-        for (volatile uint32_t w = 0; w < 60000u; w++) {
+        for (volatile uint32_t w = 0; w < 600000u; w++) {
         }
         USB_CTRL_RSTCTRL = 0x80u;
         USB_CTRL_RSTCTRL = 0x00u;
@@ -382,9 +433,7 @@ void usb_serial_init(void) {
     USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_FLUSHFIFO;
     USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_FLUSHFIFO;
     USB_CTRL_EP_INCSR2 = 0u;
-#if defined(FLASH_BUILD)
-    USB_CTRL_EP_OUTMAXP = 64u;
-#endif
+    USB_CTRL_EP_OUTMAXP = 64u; /* EP1 OUT enabled in both builds (host -> device) */
 
     usb_set_mode(1u, USB_MODE_OUT);
     usb_poll();

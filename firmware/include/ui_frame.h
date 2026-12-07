@@ -18,6 +18,7 @@ void ui_frame_init(const char *mode, const char *lsk, const char *rsk);
 void ui_frame_set_mode(const char *mode);
 void ui_frame_set_softkeys(const char *lsk, const char *rsk);
 void ui_frame_flash_softkey(uint8_t right);
+void ui_frame_tick(uint32_t now_ticks);
 void ui_frame_update_clock(uint8_t hh, uint8_t mm);
 void ui_frame_update_status(uint8_t usb_up, uint16_t vbat);
 void ui_frame_draw_dbg(uint32_t us, uint32_t px);

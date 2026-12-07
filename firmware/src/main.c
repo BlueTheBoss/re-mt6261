@@ -295,9 +295,13 @@ uint32_t auxadc_vbat_mv(uint16_t raw) {
     }
     mv += (int32_t)g_cfg.vbat_cal_mv;
     if (mv < 0) mv = 0;
+    /* Return 0 if voltage too low (battery removed/floating) */
+    if (mv < 2000) mv = 0;
     return (uint32_t)mv;
 #else
-    return ((uint32_t)raw * 22400u) >> 12;
+    uint32_t mv = ((uint32_t)raw * 22400u) >> 12;
+    if (mv < 2000) mv = 0;
+    return mv;
 #endif
 }
 
@@ -418,6 +422,52 @@ static void ui_draw_vbat(uint16_t vbat) {
 
 static uint32_t sleep_timeout_ms = 30000u;
 
+#if defined(FLASH_BUILD)
+/* Non-blocking backlight fade. The old 22 ms-per-step delay loops froze input
+ * for up to ~110 ms on every wake/sleep; the main loop now advances one step
+ * per tick instead. */
+static int8_t  bl_dir = 0;
+static uint8_t bl_lv = 0u, bl_target = 0u;
+static uint32_t bl_next = 0u;
+static uint8_t bl_pending_off = 0u;
+
+static void bl_fade_tick(uint32_t now_ticks) {
+    if (bl_dir == 0) return;
+    if ((int32_t)(now_ticks - bl_next) < 0) return;
+    bl_next = now_ticks + 22u * GPT4_TICKS_MS;
+    if (bl_lv < bl_target) bl_lv++;
+    else if (bl_lv > bl_target) bl_lv--;
+    backlight_set(bl_lv);
+    if (bl_lv == bl_target) {
+        bl_dir = 0;
+        if (bl_pending_off) {
+            bl_pending_off = 0u;
+            if (g_cfg.kpled_mode != 1u) PMU_KPLED_CON0 = 0u;
+            lcd_display_off();
+        }
+    }
+}
+
+static void bl_fade_to(uint8_t from, uint8_t to, uint8_t pending_off) {
+    bl_lv = from;
+    bl_target = to;
+    bl_pending_off = pending_off;
+    bl_dir = (to > from) ? 1 : ((to < from) ? -1 : 0);
+    bl_next = 0u;
+    backlight_set(from);
+    if (bl_dir == 0 && pending_off) {
+        bl_pending_off = 0u;
+        if (g_cfg.kpled_mode != 1u) PMU_KPLED_CON0 = 0u;
+        lcd_display_off();
+    }
+}
+
+static void bl_fade_cancel(void) {
+    bl_dir = 0;
+    bl_pending_off = 0u;
+}
+#endif
+
 typedef enum {
     SCR_HOME = 0,
     SCR_TREE,
@@ -530,6 +580,13 @@ static void handle_serial_cmd(const char *cmd, lcd_panel_t panel, uint8_t pin47)
         usb_printf("OC o%u MULT=%u CPU=%uM MPLL=%04X CONDC=%08X\n",
                    (uint32_t)idx, (uint32_t)cpu_mpll_mult, cpu_mhz,
                    (uint32_t)MPLL_CON0, CLK_CONDC);
+#if defined(FLASH_BUILD)
+    } else if (c == 's' && cmd[1] == 'p' && cmd[2] == 'd' && cmd[3] == '\0') {
+        usb_printf("SIF pace=%u ticks\n", lcd_get_sif_pace());
+    } else if (c == 's' && cmd[1] == 'p' && cmd[2] == 'd' && cmd[3] == ' ') {
+        lcd_set_sif_pace(parse_hex32(&cmd[4]));
+        usb_printf("SIF pace=%u ticks (panel timing unchanged)\n", lcd_get_sif_pace());
+#endif
     } else if (c == 'C' && cmd[1] == '\0') {
         if (CACHE_CON & 1u) {
             CACHE_OP = 3u;
@@ -585,6 +642,7 @@ static void handle_serial_cmd(const char *cmd, lcd_panel_t panel, uint8_t pin47)
         usb_printf("Backlight -> %u (C00=0x%04X C10=0x%04X C20=0x%04X)\n",
                    (uint32_t)bl_level, (uint32_t)PMU_ISINK_CON0(0u),
                    (uint32_t)PMU_ISINK_CON0(1u), (uint32_t)PMU_ISINK_CON0(2u));
+#if defined(FLASH_BUILD)
     } else if (c == 'B') {
         /* Light one channel at a time so the wiring can be identified. */
         for (uint32_t on = 0; on < PMU_ISINK_CHANNELS; on++) {
@@ -599,6 +657,7 @@ static void handle_serial_cmd(const char *cmd, lcd_panel_t panel, uint8_t pin47)
                        (uint32_t)PMU_ISINK_CON0(2u));
         }
         backlight_set(bl_level ? bl_level : 4u);
+#endif
     } else if (c == 'r' && cmd[1] == ' ') {
         uint32_t addr = parse_hex32(&cmd[2]);
         usb_printf("%08X -> %08X\n", addr, REG32(addr));
@@ -638,10 +697,35 @@ static void handle_serial_cmd(const char *cmd, lcd_panel_t panel, uint8_t pin47)
     } else if ((cmd[0] == 'u' && cmd[1] == 's' && cmd[2] == 'b' && cmd[3] == '\0') || (c == 'U' && cmd[1] == '\0')) {
         usb_debug_dump();
     } else if ((cmd[0] == 'a' && cmd[1] == 'u' && cmd[2] == 'd' && cmd[3] == '\0') || (c == 'A' && cmd[1] == '\0')) {
-        audio_beep(880u, 80u);
-        usb_printf("SPK CON0=%04X CON3=%04X CON6=%04X CON7=%04X\n",
-                   (uint32_t)REG16(PMU_BASE + 0x0D00u), (uint32_t)REG16(PMU_BASE + 0x0D0Cu),
-                   (uint32_t)REG16(PMU_BASE + 0x0D18u), (uint32_t)REG16(PMU_BASE + 0x0D1Cu));
+        audio_selftest();
+        audio_chime();
+#endif
+#if !defined(FLASH_BUILD)
+    } else if ((c == 'A' && cmd[1] == '\0') ||
+               (cmd[0] == 'a' && cmd[1] == 'u' && cmd[2] == 'd' && cmd[3] == '\0')) {
+        /* Compact speaker ping: the RAM image does not link audio.c. */
+        REG16(PMU_BASE + 0x0D00u) =
+            (uint16_t)((REG16(PMU_BASE + 0x0D00u) & (uint16_t)~0x0030u) | 0x0001u);
+        delay_ms(20u);
+        REG16(PMU_BASE + 0x0D0Cu) =
+            (uint16_t)((REG16(PMU_BASE + 0x0D0Cu) & (uint16_t)~0x48FFu) | 0x4800u);
+        REG16(PMU_BASE + 0x0D18u) =
+            (uint16_t)((REG16(PMU_BASE + 0x0D18u) & (uint16_t)~0x0F00u) | 0x0800u);
+        REG16(PMU_BASE + 0x0D1Cu) |= 0x0100u;
+        delay_ms(5u);
+        REG16(PMU_BASE + 0x0D00u) =
+            (uint16_t)((REG16(PMU_BASE + 0x0D00u) & (uint16_t)~0x0030u) | 0x0031u);
+        delay_ms(5u);
+        for (uint32_t i = 0u; i < 300u; i++) {
+            REG16(PMU_BASE + 0x0D00u) ^= 0x0001u;
+            delay_ms(1u);
+        }
+        REG16(PMU_BASE + 0x0D00u) |= 0x0001u;
+        usb_printf("SPK %04X %04X %04X %04X\n",
+                   (uint32_t)REG16(PMU_BASE + 0x0D00u),
+                   (uint32_t)REG16(PMU_BASE + 0x0D0Cu),
+                   (uint32_t)REG16(PMU_BASE + 0x0D18u),
+                   (uint32_t)REG16(PMU_BASE + 0x0D1Cu));
 #endif
     } else if (c == 'l') {
         kpled_on ^= 1u;
@@ -697,17 +781,24 @@ static void rtc_latch_power(void) {
 }
 
 int main(void) {
-    /* Turn off ISINK backlight immediately (BL1/PMIC may light it on POR) */
+    /* 1. Disable AHB cache/MPU immediately (BL1 may leave it enabled).
+     * This must happen before any PMU/RTC register access on cold boot. */
+    CACHE_CON = 0u;
+    CACHE_OP = 3u;
+
+    /* 2. Turn off ISINK backlight immediately (BL1/PMIC may light it on POR) */
     backlight_set(0u);
 
+    /* 3. Enable PMU 26 MHz clock for PMU/RTC register access */
+    ANALOG_CG_CLR0 = ANALOG_CG_PMU_F26M;
+
+    /* 4. Latch battery power hold */
     rtc_latch_power();
 
-    /* Keep power & USB alive when booted via BROM/USB (fernly/main.c);
-     * avoid forcing USBDL on standalone battery boot. */
-    if (USB_CTRL_FADDR != 0u) {
-        PMIC_CTRL10 |= 0x8000u; /* USBDL mode (preserve ADC bits) */
-    }
-    PMIC_CTRL9 = 0x0002u; /* Disable battery watchdog */
+    /* 5. Keep power & USB alive when booted via BROM/USB (fernly/main.c);
+     * always set USBDL mode on cold boot for PMU stability, not just USB. */
+    PMIC_CTRL10 |= 0x8000u; /* USBDL mode (preserve ADC bits) */
+    PMIC_CTRL9 = 0x0002u;   /* Disable battery watchdog */
 
     /* Un-gate only required clocks (LCD, SLCD, DMA, USB, PWM, GPT, AUXADC) */
     CLKGATE_CTL0_CLR = CLKGATE_CTL0_LCD | CLKGATE_CTL0_SLCD;
@@ -717,34 +808,57 @@ int main(void) {
     /* Report a retained crash record from a previous warm/WDT reset. */
     if (crash_rec.magic == 0xD341BAD1u) {
         os_log_init();
-    usb_serial_init();
-    os_log("BOOT", "cpu=%uM usb=%u", cpu_mhz, (uint32_t)USB_CTRL_FADDR);
+        usb_serial_init();
+        os_log("BOOT", "cpu=%uM usb=%u", cpu_mhz, (uint32_t)USB_CTRL_FADDR);
         usb_printf("\n-- fault reset --\n");
         usb_printf("spsr=%08X  lr(pc)=%08X  sp=%08X\n",
                    crash_rec.spsr, crash_rec.lr, crash_rec.sp);
         crash_rec.magic = 0u; /* clear once reported */
     }
+
+    /* Now that PMU/RTC setup is done, cache only the SPI NOR XIP window
+     * (FLASH build). RAM build keeps the cache off since it runs from SRAM. */
+#if defined(FLASH_BUILD)
+    cache_enable_flash();
+#endif
+
+    /* Init AUXADC */
     ANALOG_CG_CLR0 = ANALOG_CG_AUXADC_BCLK | ANALOG_CG_PMU_F26M;
     AUXADC_CON0 = 0u;
     AUXADC_CON3 = 0x0B00u;
     AUXADC_CON3 = 0x0300u;
     PMU_AUXADC_CON = (uint16_t)((PMU_AUXADC_CON & 0x00FFu) | 0x6400u);
+
     GPT4_CON = 1u;
+
     /* Bring the core up on the validated MPLL setting before touching the
      * LCD bus; lcd_init_interface() then picks the 132 MHz SIF timing. */
     cpu_boot_clock();
-    cache_enable_flash();
+
     uint32_t t0 = gpt4_now();
 
     /* Illuminate KPLED early as hardware heartbeat (backlight stays off). */
     kpled_on = 1u;
     PMU_KPLED_CON0 = 3u;
 
+#if defined(FLASH_BUILD)
     /* Record SRAM stack low-water mark (retained across warm resets). */
     stack_low_water = (uint32_t)&_stack_top;
+#endif
 
     os_log_init();
     usb_serial_init();
+
+    /* Wait for USB enumeration only when a host can actually be present.
+     * On a battery-only cold boot this avoids a pointless 500 ms pause and
+     * gets the UI on screen sooner. */
+    if (USB_CTRL_FADDR != 0u || PMU_CHRDET()) {
+        uint32_t t_usb0 = gpt4_now();
+        while (USB_CTRL_FADDR == 0u &&
+               (uint32_t)(gpt4_now() - t_usb0) < 500u * GPT4_TICKS_MS) {
+            usb_service();  /* Process USB interrupts */
+        }
+    }
     os_log("BOOT", "cpu=%uM usb=%u", cpu_mhz, (uint32_t)USB_CTRL_FADDR);
 
     /* lcd_init() applies the stock pin table (including the GPIO 47 strap
@@ -760,6 +874,7 @@ int main(void) {
         backlight_set(lv);
         delay_ms(22);
     }
+    bl_lv = g_cfg.bl_level ? g_cfg.bl_level : 4u;
     PMU_KPLED_CON0 = (g_cfg.kpled_mode == 2u) ? 0u : 3u;
     kpd_init();
     ui_boot_screen(panel, cpu_mhz);
@@ -783,6 +898,9 @@ int main(void) {
     uint32_t last_bat_tick = last_tick;
     uint32_t last_act_tick = last_tick;
     uint16_t last_vbat = 0xFFFFu;
+#if defined(FLASH_BUILD)
+    uint32_t vbat_mv_filt = 0u;
+#endif
     uint8_t screen_on = 1u;
 #if defined(FLASH_BUILD)
     uint8_t last_chg = 0xFFu;
@@ -820,6 +938,7 @@ int main(void) {
                         /* Consume the wake-up key so it doesn't trigger blind actions */
                         continue;
                     }
+                    if (g_cfg.profile != 1u) audio_click();
                     if (kpd_locked) {
                         key_id_t lk = g_cfg.lock_key ? KEY_STAR : KEY_HASH;
                         if (ev.key == lk) {
@@ -923,6 +1042,11 @@ int main(void) {
             uint8_t chg = PMU_CHRDET();
             uint8_t usb_up = (USB_CTRL_FADDR != 0u) ? 1u : 0u;
             if (chg != last_chg || usb_up != last_usb_up) {
+                /* Skip the very first sample (0xFF) so cold boot stays quiet. */
+                if (last_chg != 0xFFu && g_cfg.profile != 1u &&
+                    chg != last_chg) {
+                    audio_notify(chg ? 1 : 0);
+                }
                 last_chg = chg;
                 last_usb_up = usb_up;
                 if (last_vbat == 0xFFFFu) last_vbat = auxadc_read(AUXADC_CH_VBAT);
@@ -933,19 +1057,29 @@ int main(void) {
         if ((uint32_t)(now_ticks - last_bat_tick) >= 2000u * GPT4_TICKS_MS) {
             last_bat_tick = now_ticks;
             uint16_t vbat = auxadc_read(AUXADC_CH_VBAT);
+#if defined(FLASH_BUILD)
+            uint32_t mv = auxadc_vbat_mv(vbat);
+            /* 1/4 EMA + 16 mV deadband: raw VBAT jitters by several LSB, which
+             * used to repaint the status bar every 2 s. */
+            uint32_t filt = vbat_mv_filt ? (vbat_mv_filt * 3u + mv) / 4u : mv;
+            uint32_t delta = (filt > vbat_mv_filt) ? (filt - vbat_mv_filt)
+                                                   : (vbat_mv_filt - filt);
+            if (vbat_mv_filt == 0u || delta >= 16u || last_vbat == 0xFFFFu) {
+                vbat_mv_filt = filt;
+                last_vbat = vbat;
+                if (screen_on) ui_draw_vbat(vbat);
+            }
+#else
             if (vbat != last_vbat) {
                 last_vbat = vbat;
-                if (screen_on) {
-#if defined(FLASH_BUILD)
-                    ui_draw_vbat(vbat);
-#else
-                    draw_dec(41, 71, vbat, "   ", COL_SAGE, COL_CARD);
-#endif
-                }
+                draw_dec(41, 71, vbat, "   ", COL_SAGE, COL_CARD);
             }
+#endif
         }
 
 #if defined(FLASH_BUILD)
+        ui_frame_tick(now_ticks);
+        bl_fade_tick(now_ticks);
         if (screen_on) {
             if (g_cfg.dbg_overlay) gfx_stats_begin();
             if (cur_screen == SCR_HOME) ui_home_tick(now_ticks);
@@ -997,20 +1131,24 @@ int main(void) {
             if (!screen_on) {
                 screen_on = 1u;
                 screen_dimmed = 0u;
+                bl_fade_cancel();
                 lcd_display_on();
                 PMU_KPLED_CON0 = (g_cfg.kpled_mode == 2u) ? 0u : (g_cfg.kpled_mode == 1u || kpled_on) ? 3u : 0u;
+                /* Pre-warm the speaker amp during the wake fade so the first
+                 * key after wake clicks without the ~30 ms init settle. */
+                if (g_cfg.profile != 1u) audio_init();
                 uint8_t tgt = g_cfg.bl_level ? g_cfg.bl_level : (saved_bl ? saved_bl : 4u);
                 if (g_cfg.fade) {
-                    for (uint8_t lv = 1u; lv <= tgt; lv++) {
-                        backlight_set(lv);
-                        delay_ms(22);
-                    }
+                    bl_fade_to(bl_lv, tgt, 0u);   /* advanced by bl_fade_tick() */
                 } else {
+                    bl_lv = tgt;
                     backlight_set(tgt);
                 }
             } else if (screen_dimmed) {
                 screen_dimmed = 0u;
-                backlight_set(g_cfg.bl_level ? g_cfg.bl_level : (saved_bl ? saved_bl : 4u));
+                uint8_t tgt = g_cfg.bl_level ? g_cfg.bl_level : (saved_bl ? saved_bl : 4u);
+                bl_lv = tgt;
+                backlight_set(tgt);
             }
 #else
             if (!screen_on) {
@@ -1032,20 +1170,22 @@ int main(void) {
                 screen_on = 0u;
                 screen_dimmed = 0u;
                 saved_bl = g_cfg.bl_level ? g_cfg.bl_level : 4u;
-                if (g_cfg.fade) {
-                    for (uint8_t lv = cur_bl; lv > 0u; lv--) {
-                        backlight_set((uint8_t)(lv - 1u));
-                        delay_ms(22);
-                    }
+                if (g_cfg.fade && cur_bl > 0u) {
+                    /* Fade completes in bl_fade_tick(), which then turns the
+                     * panel and key LEDs off (bl_pending_off). */
+                    bl_fade_to(cur_bl, 0u, 1u);
                 } else {
                     backlight_set(0u);
+                    bl_lv = 0u;
+                    if (g_cfg.kpled_mode != 1u) PMU_KPLED_CON0 = 0u;
+                    lcd_display_off();
                 }
-                if (g_cfg.kpled_mode != 1u) PMU_KPLED_CON0 = 0u;
-                lcd_display_off();
+                audio_mute();   /* amp off while idle */
             } else if (g_cfg.dim_idle && !screen_dimmed && sleep_timeout_ms > 5000u &&
                        (uint64_t)idle >= (uint64_t)(sleep_timeout_ms - 5000u) * GPT4_TICKS_MS) {
                 screen_dimmed = 1u;
                 saved_bl = g_cfg.bl_level ? g_cfg.bl_level : 4u;
+                bl_lv = 1u;
                 backlight_set(1u);
             }
 #else
