@@ -1,0 +1,137 @@
+#include "hal/fm.h"
+#include "hal/mt6261.h"
+
+/* FSPI (internal FM) @ 0xA0260000. See hal/fm.h for provenance.
+ * Delay units in stock (helper dec 0xED0F4 / 0xEE03C) are not
+ * precisely known; fm_delay() is a calibrated busy loop used for
+ * the reset/table delays — approximate is acceptable for analog
+ * settling, verify on hardware. */
+
+#define FSPI_BASE   0xA0260000u
+#define FSPI_CMD    REG16(FSPI_BASE + 0x00u)
+#define FSPI_REG    REG16(FSPI_BASE + 0x04u)
+#define FSPI_VAL    REG16(FSPI_BASE + 0x08u)
+#define FSPI_RVAL   REG16(FSPI_BASE + 0x0Cu)
+#define FSPI_R14    REG16(FSPI_BASE + 0x14u)
+#define FSPI_RST30  REG16(FSPI_BASE + 0x30u)
+#define FSPI_RST48  REG16(FSPI_BASE + 0x48u)
+
+static void fm_delay(uint32_t n) {
+    /* ~1us per iteration at 26 MHz, very rough. */
+    volatile uint32_t loops = n * 26u;
+    while (loops > 0u) {
+        loops--;
+    }
+}
+
+static int fspi_spin(void) {
+    uint32_t to = 100000u;
+    while (to-- > 0u) {
+        if (FSPI_CMD == 0u) return 0;
+    }
+    return -1;
+}
+
+uint16_t fspi_read(uint8_t reg) {
+    FSPI_REG = (uint16_t)(reg + 0x100u);
+    FSPI_R14 = 0u;
+    FSPI_CMD = 1u;
+    (void)fspi_spin();
+    return FSPI_RVAL;
+}
+
+void fspi_write(uint8_t reg, uint16_t val) {
+    FSPI_REG = reg;
+    FSPI_VAL = val;
+    FSPI_CMD = 1u;
+    (void)fspi_spin();
+}
+
+static void fspi_reset(void) {
+    /* Stock dec 0x41B30 sequence (delays of 200 between steps). */
+    FSPI_RST30 = (uint16_t)(FSPI_RST30 | 3u);
+    fm_delay(200u);
+    FSPI_RST30 = (uint16_t)(FSPI_RST30 & (uint16_t)~3u);
+    fm_delay(200u);
+    FSPI_RST48 = (uint16_t)(FSPI_RST48 & (uint16_t)~3u);
+    fm_delay(200u);
+    FSPI_RST48 = (uint16_t)(FSPI_RST48 | 3u);
+    fm_delay(200u);
+}
+
+enum fm_op { FM_W, FM_D, FM_C, FM_P, FM_X };
+
+struct fm_entry {
+    uint8_t op;
+    uint8_t reg;
+    uint16_t mask;
+    uint16_t val;
+};
+
+/* Decoded from primary 0x1008467A (agent-3 §9.1 [H]):
+ * W: write reg = val | (mask ? read(reg)&mask : 0)
+ * D: delay(val)   C: read reg (check, delay 0)   P: poll reg&val
+ * X: CTRL (stock control call, semantics UNKNOWN — treated as
+ *    delay(val) placeholder; entries 14/15) */
+static const struct fm_entry fm_init_table[31] = {
+    {FM_W, 0x60, 0x0000, 0x0001}, {FM_D, 0, 0, 3},
+    {FM_W, 0x60, 0x0000, 0x0003}, {FM_W, 0x60, 0x0000, 0x0007},
+    {FM_W, 0x70, 0x0000, 0x0040}, {FM_W, 0x61, 0xEFFF, 0x0000},
+    {FM_C, 0x62, 0, 0},           {FM_W, 0x61, 0x7FFF, 0x8000},
+    {FM_W, 0x61, 0xFFFD, 0x0002}, {FM_W, 0x61, 0xFFFE, 0x0000},
+    {FM_P, 0x84, 0, 0x0001},      {FM_C, 0x83, 0, 0},
+    {FM_W, 0x61, 0x7FFF, 0x0000}, {FM_W, 0x61, 0xFFFC, 0x0001},
+    {FM_X, 0, 0, 2},              {FM_X, 0, 0, 3},
+    {FM_W, 0x90, 0x0000, 0x0040}, {FM_W, 0x90, 0x0000, 0x0000},
+    {FM_W, 0x21, 0x0000, 0xE000}, {FM_W, 0xD8, 0x0000, 0x03F0},
+    {FM_W, 0xD9, 0x0000, 0x3F04}, {FM_W, 0xDA, 0x0000, 0x0014},
+    {FM_W, 0xDB, 0x0000, 0x2A38}, {FM_W, 0x0F, 0xF800, 0x0455},
+    {FM_W, 0x6A, 0x0000, 0x0020}, {FM_W, 0x6B, 0x0000, 0x0020},
+    {FM_W, 0x60, 0x0000, 0x000F}, {FM_W, 0x61, 0xFFFD, 0x0002},
+    {FM_W, 0x61, 0xFFFE, 0x0000}, {FM_D, 0, 0, 100},
+    {FM_P, 0x64, 0, 0x0002},
+};
+
+int fm_init(void) {
+    fspi_reset();
+    /* Clock-gate clear bit14 @ 0xA0010328 (stock power-on). */
+    REG32(0xA0010328u) |= (1u << 14);
+    fm_delay(1u);
+
+    int polls_ok = 0;
+    for (uint32_t i = 0; i < 31u; i++) {
+        const struct fm_entry *e = &fm_init_table[i];
+        switch (e->op) {
+        case FM_W: {
+            uint16_t v = e->val;
+            if (e->mask != 0u) {
+                v = (uint16_t)(v | (fspi_read(e->reg) & e->mask));
+            }
+            fspi_write(e->reg, v);
+            break;
+        }
+        case FM_D:
+            fm_delay(e->val);
+            break;
+        case FM_C:
+            (void)fspi_read(e->reg);
+            break;
+        case FM_P: {
+            int ok = 0;
+            for (uint32_t t = 0; t < 1000u; t++) {
+                if ((fspi_read(e->reg) & e->val) != 0u) {
+                    ok = 1;
+                    break;
+                }
+            }
+            if (ok) polls_ok++;
+            break;
+        }
+        case FM_X:
+        default:
+            fm_delay(e->val);   /* placeholder, see table comment */
+            break;
+        }
+    }
+    return polls_ok == 2 ? 1 : 0;
+}
