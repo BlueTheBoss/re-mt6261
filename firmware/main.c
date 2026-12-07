@@ -73,13 +73,23 @@ struct {
 /* Stack high-water mark, retained across warm resets too. */
 static uint32_t stack_low_water __attribute__((section(".noinit"), used));
 
-/* Watchdog */
+/* Watchdog: correct init/kick sequence (stock: LENGTH=(255<<5)|8,
+ * enable via MODE key 0x2200, kick = 0x1971 to RESTART), but kept
+ * DISABLED by default — the resulting timeout period has not been
+ * verified on HW and enabling it blind could reset-loop the device
+ * during long scheduler delays. Define WDT_TIMEOUT_MS only after
+ * measuring the period on hardware. */
 #ifndef WDT_TIMEOUT_MS
 static inline void wdt_kick(void) { (void)0u; }
 #else
 static void wdt_kick(void) {
-    WDT_MODE = (WDT_MODE | 0x2200u) & ~1u;
-    WDT_MODE = 0u;
+    static uint8_t wdt_inited = 0u;
+    if (wdt_inited == 0u) {
+        WDT_LENGTH = (255u << 5) | 8u;
+        WDT_MODE |= 0x2201u;   /* key 0x22 in bits[15:8] + enable bit0 */
+        wdt_inited = 1u;
+    }
+    WDT_RESTART = 0x1971u;
 }
 #endif
 
@@ -1204,25 +1214,27 @@ int main(void) {
             usb_service();
             handle_usb_cmd();
             now = gpt4_now();
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+            /* Keypad poll EVERY iteration (was nested in the 500 ms
+             * heartbeat block, which could miss sub-500 ms taps). */
+            {
+                struct kpd_event ev;
+                uint32_t guard = 0u;
+                while (guard++ < 8u && kpd_poll(&ev)) {
+                    usb_printf("KPD %s %s w%u b%u\n", kpd_key_name(ev.key),
+                               ev.pressed ? "dn" : "up",
+                               (uint32_t)ev.word, (uint32_t)ev.bit);
+                    os_log("KPD", "%s %s", kpd_key_name(ev.key),
+                           ev.pressed ? "dn" : "up");
+                }
+            }
+#endif
             if ((uint32_t)(now - last_hb) >= 500u * GPT4_TICKS_MS) {
                 last_hb = now;
                 g_sw_tick++;
                 dbg_run_mask |= 1u;
                 kpled_on ^= 1u;
                 PMU_KPLED_CON0 = kpled_on ? 3u : 0u;
-#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
-                {
-                    struct kpd_event ev;
-                    uint32_t guard = 0u;
-                    while (guard++ < 8u && kpd_poll(&ev)) {
-                        usb_printf("KPD %s %s w%u b%u\n", kpd_key_name(ev.key),
-                                   ev.pressed ? "dn" : "up",
-                                   (uint32_t)ev.word, (uint32_t)ev.bit);
-                        os_log("KPD", "%s %s", kpd_key_name(ev.key),
-                               ev.pressed ? "dn" : "up");
-                    }
-                }
-#endif
             }
             if ((uint32_t)(now - last_bat) >= 2000u * GPT4_TICKS_MS) {
                 uint8_t chg;
@@ -1245,7 +1257,11 @@ int main(void) {
                 }
 #endif
                 raw = auxadc_read(AUXADC_CH_VBAT);
-                g_vbat_mv = auxadc_vbat_mv(raw);
+                {
+                    uint32_t mv = auxadc_vbat_mv(raw);
+                    /* Same EMA as vBatteryTask (was raw assignment here). */
+                    g_vbat_mv = (g_vbat_mv != 0u) ? (7u * g_vbat_mv + mv) / 8u : mv;
+                }
                 if (g_vbat_mv != 0u) g_batt_valid = 1u;
 #if defined(FLASH_BUILD)
                 ug_draw_homescreen();

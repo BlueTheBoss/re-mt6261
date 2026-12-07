@@ -329,8 +329,14 @@ static void lcd_apply_panel(lcd_panel_t panel) {
         lcd_run_seq(st7735s_init_seq, sizeof(st7735s_init_seq));
     }
     /* Clear GRAM to lofi background while Display is still OFF; caller invokes
-     * lcd_display_on() after drawing the UI so the frame appears at once. */
-    lcd_clear_pio(LCD_BG_LOFI);
+     * lcd_display_on() after drawing the UI so the frame appears at once.
+     * Probe the ROI-DMA path once here (self-disables on timeout);
+     * redraws then use DMA when it works instead of ~38 ms of PIO. */
+    if (lcd_probe_dma(0u) == 0) {
+        lcd_clear(LCD_BG_LOFI);
+    } else {
+        lcd_clear_pio(LCD_BG_LOFI);
+    }
 }
 
 void lcd_display_on(void) {

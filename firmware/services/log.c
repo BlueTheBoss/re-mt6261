@@ -49,6 +49,12 @@ void os_log_clear(void) {
 }
 
 void os_log(const char *tag, const char *fmt, ...) {
+    /* Critical section over slot select+format+publish: with the
+     * scheduler on, two tasks could otherwise format into the same
+     * slot. Released before the USB flush below. */
+    uint32_t saved_cpsr;
+    __asm__ volatile(".arm\n\tmrs %0, cpsr\n\torr r0, %0, #0x80\n\tmsr cpsr_c, r0\n\t.thumb\n"
+                     : "=r"(saved_cpsr) : : "r0", "memory");
     char *slot = log_buf[log_head];
     log_out_t o = { slot, 0u, OS_LOG_LEN };
 
@@ -125,6 +131,7 @@ void os_log(const char *tag, const char *fmt, ...) {
     log_head = (uint16_t)((log_head + 1u) % OS_LOG_CAP);
     if (log_cnt < OS_LOG_CAP) log_cnt++;
 
+    __asm__ volatile(".arm\n\tmsr cpsr_c, %0\n\t.thumb\n" :: "r"(saved_cpsr) : "memory");
     if (usb_is_connected()) {
         usb_printf("[%s]\n", slot);
     }

@@ -56,6 +56,8 @@
  * The BootROM disables the WDT with a 32-bit read-modify-write of
  * (mode | 0x2200) & ~1 at 0x5730; always access it as a word. */
 #define WDT_MODE      REG32(WDT_BASE + 0x0000u)
+#define WDT_LENGTH    REG32(WDT_BASE + 0x0004u)
+#define WDT_RESTART   REG32(WDT_BASE + 0x0008u)
 #define WDT_SWRST     REG32(WDT_BASE + 0x001Cu)
 #define WDT_SWRST_KEY 0x1209u
 

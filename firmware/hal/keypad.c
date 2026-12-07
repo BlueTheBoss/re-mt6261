@@ -49,6 +49,22 @@ void kpd_init(void) {
 }
 
 uint8_t kpd_poll(struct kpd_event *ev) {
+    /* END/POWER: not a matrix key — analog-die sense bit
+     * [0xA0730048] bit0 (stock 0x10025CAC). Polarity UNKNOWN
+     * (assumed active-high); verify on HW by pressing END. */
+    {
+        static uint8_t end_prev = 0xFFu;
+        uint8_t end_now = (REG16(0xA0730048u) & 1u) ? 1u : 0u;
+        if (end_prev == 0xFFu) end_prev = end_now;
+        if (end_now != end_prev) {
+            end_prev = end_now;
+            ev->key = KEY_END;
+            ev->pressed = end_now;
+            ev->word = 0xFFu;
+            ev->bit = 0u;
+            return 1u;
+        }
+    }
     for (uint8_t w = 0; w < 5u; w++) {
         uint16_t cur = REG16(KPD_BASE + 0x0004u + (uint32_t)w * 4u);
         uint16_t diff = (uint16_t)(cur ^ kpd_prev[w]);
