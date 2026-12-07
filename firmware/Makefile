@@ -13,7 +13,7 @@ CFLAGS  := -march=armv5te -mthumb -mthumb-interwork -Os -flto -Wall -Wextra -ffr
 LDFLAGS := -nostdlib -lgcc -flto $(LD_RWX_FLAG)
 
 RAM_SRCS   := src/start.S src/usb_serial.c src/lcd.c src/main.c
-FLASH_SRCS := $(RAM_SRCS) src/renderer.c src/fonts.c src/ui_frame.c src/keypad.c src/ui_home.c src/ui_tree.c src/ui_apps.c src/ui_time.c src/ui_misc.c src/ui_phone.c src/ui_eng.c src/ui_math.c src/ui_notes.c src/ui_games.c src/ui_settings.c src/ui_tools.c src/sd.c src/audio.c
+FLASH_SRCS := $(RAM_SRCS) src/renderer.c src/fonts.c src/ui_frame.c src/keypad.c src/ui_home.c src/ui_tree.c src/ui_apps.c src/ui_time.c src/ui_misc.c src/ui_phone.c src/ui_eng.c src/ui_math.c src/ui_notes.c src/ui_games.c src/ui_settings.c src/ui_tools.c src/sd.c src/audio.c src/log.c
 
 .PHONY: all clean
 

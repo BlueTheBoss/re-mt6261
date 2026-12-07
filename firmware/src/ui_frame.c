@@ -102,7 +102,7 @@ void ui_frame_update_clock(uint8_t hh, uint8_t mm) {
 void ui_frame_update_status(uint8_t usb_up, uint16_t vbat) {
     draw_signal_glyph(106, 3, usb_up ? UI_COL_TEAL : UI_COL_MUTE);
     uint8_t chg = (PMU_CHR_CON5 & (1u << 10)) ? 1u : 0u;
-    uint32_t mv = ((uint32_t)vbat * 5600u) >> 12;
+    uint32_t mv = auxadc_vbat_mv(vbat);
     uint8_t pct = (mv <= 3400u) ? 0u : (mv >= 4200u) ? 100u : (uint8_t)(((mv - 3400u) * 100u) / 800u);
     uint8_t bars = (uint8_t)((pct + 19u) / 20u);
     if (bars == 0u && vbat > 0u) bars = 1u;

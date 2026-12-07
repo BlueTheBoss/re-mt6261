@@ -22,9 +22,10 @@ void ui_phone_key(app_id_t app, key_id_t k);
 void ui_phone_tick(app_id_t app, uint32_t now_ticks);
 void ui_phone_close(app_id_t app, uint8_t bl_level, uint8_t kpled_on);
 
-/* ui_eng.c (Keypad, LCD, GPIO, ASCII, Colour Picker) */
+/* ui_eng.c (Keypad, LCD, GPIO, ASCII, Colour Picker, Selftest, Sensors) */
 void ui_eng_open(app_id_t app);
 void ui_eng_key(app_id_t app, key_id_t k);
+void ui_eng_tick(app_id_t app, uint32_t now_ticks);
 
 /* ui_math.c (Base, Unit, Tip, BMI, Discount) */
 void ui_math_open(app_id_t app);

@@ -11,7 +11,9 @@
 #include "ui_settings.h"
 #if defined(FLASH_BUILD)
 #include "sd.h"
+#include "audio.h"
 #endif
+#include "log.h"
 
 /*
  * MPLL / overclock configuration.
@@ -248,30 +250,55 @@ static void backlight_set(uint8_t level) {
 #define COL_TEAL   0x5C54u     /* #5888A0 deep slate teal */
 #define COL_PLUM   0x8B75u     /* #886EA8 dark dusty plum */
 
+static void auxadc_dummy_read_all(void) {
+    /* Stock ROM dummy-reads DAT(0..4) before and after setting CON1 (0x10048f28) */
+    for (uint8_t i = 0; i < 5u; i++) {
+        (void)AUXADC_DAT(i);
+    }
+}
+
 uint16_t auxadc_read(uint8_t ch) {
     uint16_t mask = (uint16_t)(1u << (ch & 0x0Fu));
-    /* Enable ABBSYS AUXADC channel bit (dump.bin @ 0x1002be46) */
-    REG16(0xA0760360u) |= mask;
-    /* Immediate trigger via AUXADC_CON0 (dump.bin @ 0x1002bde4) */
-    AUXADC_CON0 |= mask;
-    uint32_t guard = 50000u;
-    while ((AUXADC_CON0 & mask) && guard--) {
-    }
-    uint16_t v = AUXADC_DAT(ch) & 0x0FFFu;
-    if (v != 0u) return v;
-
-    /* Fallback: AUXADC_CON1 rising-edge trigger */
+    uint16_t prev_ctrl10 = PMIC_CTRL10;
+    /* Enable PMU AUXADC analog/mux channels (dump.bin @ 0x10039154 -> 0x10004040) */
+    PMIC_CTRL10 = (uint16_t)(prev_ctrl10 | PMIC_CTRL10_ADC_EN);
+    /* Stock CON1 sequence (dump.bin @ 0x1002bd48 / 0x1002bd7c / 0x10048f0c) */
     AUXADC_CON1 = 0u;
-    (void)AUXADC_DAT(ch);
-    AUXADC_CON1 = mask;
-    (void)AUXADC_DAT(ch);
-    uint32_t t0 = gpt4_now();
-    while ((uint32_t)(gpt4_now() - t0) < 50u) {
+    auxadc_dummy_read_all();
+    AUXADC_CON1 |= mask;
+    auxadc_dummy_read_all();
+    for (volatile uint32_t w = 0; w < 200u; w++) {
     }
-    guard = 50000u;
+    uint32_t guard = 50000u;
     while ((AUXADC_CON3 & 1u) && guard--) {
     }
-    return AUXADC_DAT(ch) & 0x0FFFu;
+    uint16_t val = AUXADC_DAT(ch) & 0x0FFFu;
+    PMIC_CTRL10 = (uint16_t)(prev_ctrl10 & ~PMIC_CTRL10_ADC_EN);
+    return val;
+}
+
+uint32_t auxadc_vbat_mv(uint16_t raw) {
+#if defined(FLASH_BUILD)
+    int32_t r = (int32_t)raw;
+    uint32_t fs = g_cfg.vbat_fs_mv ? (uint32_t)g_cfg.vbat_fs_mv : 22400u;
+    uint32_t efuse = EFUSE_AUXADC_CAL;
+    int32_t mv;
+    if ((efuse & 0x00000002u) != 0u) {
+        int32_t slope_trim = (int32_t)((efuse >> 10) & 0x7Fu) - 64;
+        int32_t offset_trim = (int32_t)((efuse >> 2) & 0x3Fu) - 32;
+        int32_t r_cal = r + offset_trim;
+        if (r_cal < 0) r_cal = 0;
+        int32_t denom = (1024 + slope_trim) * 4;
+        mv = (r_cal * (int32_t)fs) / denom;
+    } else {
+        mv = (r * (int32_t)fs) >> 12;
+    }
+    mv += (int32_t)g_cfg.vbat_cal_mv;
+    if (mv < 0) mv = 0;
+    return (uint32_t)mv;
+#else
+    return ((uint32_t)raw * 22400u) >> 12;
+#endif
 }
 
 #if !defined(FLASH_BUILD)
@@ -584,18 +611,37 @@ static void handle_serial_cmd(const char *cmd, lcd_panel_t panel, uint8_t pin47)
         REG32(addr) = val;
         usb_printf("%08X <- %08X (%08X)\n", addr, val, REG32(addr));
     } else if (c == 'v') {
+        AUXADC_CON1 = 0u;
+        (void)AUXADC_DAT(0u);
+        AUXADC_CON1 |= 1u;
+        uint16_t con1_rb = AUXADC_CON1;
         uint16_t raw = auxadc_read(AUXADC_CH_VBAT);
-        uint32_t mv = ((uint32_t)raw * 5600u) >> 12;
-        usb_printf("VBAT=%03X (%umV) CHR=%04X ADC=%04X/%04X/%04X D=%03X,%03X\n",
-                   (uint32_t)raw, mv, (uint32_t)PMU_CHR_CON5,
-                   (uint32_t)AUXADC_CON0, (uint32_t)AUXADC_CON1, (uint32_t)AUXADC_CON3,
-                   (uint32_t)(AUXADC_DAT(0u) & 0x0FFFu), (uint32_t)(AUXADC_DAT(1u) & 0x0FFFu));
+        uint32_t mv = auxadc_vbat_mv(raw);
+        usb_printf("VBAT=%03X (%umV) EF=%08X CON1_RB=%04X CHR=%04X ADC=%04X/%04X/%04X\nCH:",
+                   (uint32_t)raw, mv, EFUSE_AUXADC_CAL, (uint32_t)con1_rb, (uint32_t)PMU_CHR_CON5,
+                   (uint32_t)AUXADC_CON0, (uint32_t)AUXADC_CON1, (uint32_t)AUXADC_CON3);
+        for (uint8_t ch = 0; ch < 16u; ch++) {
+            usb_printf(" %X=%03X", (uint32_t)ch, (uint32_t)auxadc_read(ch));
+        }
+        usb_puts("\n");
 #if defined(FLASH_BUILD)
-    } else if (cmd[0] == 's' && cmd[1] == 'd' && cmd[2] == '\0') {
+    } else if ((cmd[0] == 's' && cmd[1] == 'd' && cmd[2] == '\0') || (c == 'S' && cmd[1] == '\0')) {
         int r = sd_init();
-        usb_printf("SD r=%d pres=%u mnt=%u err=%u mb=%u\n",
+        usb_printf("SD r=%d pres=%u mnt=%u err=%u mb=%u w0=%08X sig=%04X sta=%08X\n",
                    r, (uint32_t)g_sd.present, (uint32_t)g_sd.mounted,
-                   (uint32_t)g_sd.err, g_sd.mb_total);
+                   (uint32_t)g_sd.err, g_sd.mb_total, g_sd.w0, (uint32_t)g_sd.sig, g_sd.sta);
+        usb_printf("MSDC CFG=%08X STA=%08X IOC=%08X SDC=%08X DST=%08X\n",
+                   REG32(0xA0130000u), REG32(0xA0130004u), REG32(0xA0130014u),
+                   REG32(0xA0130020u), REG32(0xA0130044u));
+    } else if ((cmd[0] == 'l' && cmd[1] == 'o' && cmd[2] == 'g' && cmd[3] == '\0') || (c == 'L' && cmd[1] == '\0')) {
+        os_log_dump_usb();
+    } else if ((cmd[0] == 'u' && cmd[1] == 's' && cmd[2] == 'b' && cmd[3] == '\0') || (c == 'U' && cmd[1] == '\0')) {
+        usb_debug_dump();
+    } else if ((cmd[0] == 'a' && cmd[1] == 'u' && cmd[2] == 'd' && cmd[3] == '\0') || (c == 'A' && cmd[1] == '\0')) {
+        audio_beep(880u, 80u);
+        usb_printf("SPK CON0=%04X CON3=%04X CON6=%04X CON7=%04X\n",
+                   (uint32_t)REG16(PMU_BASE + 0x0D00u), (uint32_t)REG16(PMU_BASE + 0x0D0Cu),
+                   (uint32_t)REG16(PMU_BASE + 0x0D18u), (uint32_t)REG16(PMU_BASE + 0x0D1Cu));
 #endif
     } else if (c == 'l') {
         kpled_on ^= 1u;
@@ -659,7 +705,7 @@ int main(void) {
     /* Keep power & USB alive when booted via BROM/USB (fernly/main.c);
      * avoid forcing USBDL on standalone battery boot. */
     if (USB_CTRL_FADDR != 0u) {
-        PMIC_CTRL10 = 0x8000u; /* USBDL mode */
+        PMIC_CTRL10 |= 0x8000u; /* USBDL mode (preserve ADC bits) */
     }
     PMIC_CTRL9 = 0x0002u; /* Disable battery watchdog */
 
@@ -670,7 +716,9 @@ int main(void) {
 
     /* Report a retained crash record from a previous warm/WDT reset. */
     if (crash_rec.magic == 0xD341BAD1u) {
-        usb_serial_init();
+        os_log_init();
+    usb_serial_init();
+    os_log("BOOT", "cpu=%uM usb=%u", cpu_mhz, (uint32_t)USB_CTRL_FADDR);
         usb_printf("\n-- fault reset --\n");
         usb_printf("spsr=%08X  lr(pc)=%08X  sp=%08X\n",
                    crash_rec.spsr, crash_rec.lr, crash_rec.sp);
@@ -695,7 +743,9 @@ int main(void) {
     /* Record SRAM stack low-water mark (retained across warm resets). */
     stack_low_water = (uint32_t)&_stack_top;
 
+    os_log_init();
     usb_serial_init();
+    os_log("BOOT", "cpu=%uM usb=%u", cpu_mhz, (uint32_t)USB_CTRL_FADDR);
 
     /* lcd_init() applies the stock pin table (including the GPIO 47 strap
      * pull-down) before detection, so sample the strap afterwards for the
@@ -764,6 +814,10 @@ int main(void) {
             while (kpd_poll(&ev)) {
                 activity = 1u;
                 if (ev.pressed) {
+                    if (!screen_on) {
+                        /* Consume the wake-up key so it doesn't trigger blind actions */
+                        continue;
+                    }
                     if (kpd_locked) {
                         key_id_t lk = g_cfg.lock_key ? KEY_STAR : KEY_HASH;
                         if (ev.key == lk) {
@@ -891,6 +945,7 @@ int main(void) {
         }
 #endif
 
+        usb_service();
 #if defined(FLASH_BUILD)
         if (g_cfg.usb_console)
 #endif
@@ -958,12 +1013,13 @@ int main(void) {
             if (screen_sleep_req ||
                 (sleep_timeout_ms > 0u &&
                  (uint64_t)idle >= (uint64_t)sleep_timeout_ms * GPT4_TICKS_MS)) {
+                uint8_t cur_bl = screen_dimmed ? 1u : saved_bl;
                 screen_sleep_req = 0u;
                 screen_on = 0u;
                 screen_dimmed = 0u;
                 saved_bl = g_cfg.bl_level ? g_cfg.bl_level : 4u;
                 if (g_cfg.fade) {
-                    for (uint8_t lv = bl_level; lv > 0u; lv--) {
+                    for (uint8_t lv = cur_bl; lv > 0u; lv--) {
                         backlight_set((uint8_t)(lv - 1u));
                         delay_ms(22);
                     }

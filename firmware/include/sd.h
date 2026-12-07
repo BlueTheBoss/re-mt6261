@@ -17,6 +17,7 @@ typedef struct {
     uint8_t mounted;
     uint8_t sdhc;
     uint8_t err;
+    uint8_t iocon_lo;
     uint16_t sig;
     uint32_t w0;
     uint32_t sta;

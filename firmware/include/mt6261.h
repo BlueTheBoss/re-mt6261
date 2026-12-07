@@ -10,6 +10,7 @@
 /* Peripheral base addresses verified from Lava A3 MT6261 stock ROM */
 #define CONFIG_BASE   0xA0010000u
 #define IOCFG_BASE    0xA0010100u
+#define CLK_CONDD     REG32(IOCFG_BASE + 0x000Cu)
 #define GPIO_BASE     0xA0020000u
 #define WDT_BASE      0xA0030000u
 #define UART1_BASE    0xA0080000u
@@ -120,6 +121,9 @@
  * LCD then looked blank even though the keypad LED worked). */
 #define PMIC_CTRL9         REG16(PMU_BASE + 0x0A24u)
 #define PMIC_CTRL10        REG16(PMU_BASE + 0x0A28u)
+#define PMIC_CTRL10_ADC_EN 0x0070u /* bits[6:4]=7 enables PMU AUXADC mux (dump.bin @ 0x10004040) */
+#define GPIO_AUDIO_PA_PIN  2u      /* GPIO 2 (avoid colliding with torch on GPIO 1) */
+#define GPIO_TORCH_PIN     1u      /* GPIO 1 (verified rear torch LED on hardware) */
 #define PMU_CHR_CON0       REG16(PMU_BASE + 0x0A00u)
 #define PMU_CHR_CON1       REG16(PMU_BASE + 0x0A04u)
 #define PMU_CHR_CON5       REG16(PMU_BASE + 0x0A14u)
@@ -136,7 +140,9 @@
 #define AUXADC_CON3        REG16(AUXADC_BASE + 0x000Cu)
 #define AUXADC_DAT(ch)     REG16(AUXADC_BASE + 0x0010u + (((uint32_t)(ch) & 0x0Fu) << 2))
 #define AUXADC_CH_VBAT     0u
+#define EFUSE_AUXADC_CAL   REG32(0xA01C0200u)
 uint16_t auxadc_read(uint8_t ch);
+uint32_t auxadc_vbat_mv(uint16_t raw);
 
 /* RTC (MT6261) */
 #define RTC_BBPU        REG16(RTC_BASE + 0x0000u)
@@ -159,7 +165,10 @@ uint16_t auxadc_read(uint8_t ch);
 #define USB_CTRL_INTROUTE       REG8(USB_BASE + 0x09u)
 #define USB_CTRL_INTRUSBE       REG8(USB_BASE + 0x0Bu)
 #define USB_CTRL_INDEX          REG8(USB_BASE + 0x0Eu)
+#define USB_CTRL_RSTCTRL        REG8(USB_BASE + 0x0Fu)
 #define USB_CTRL_EP_INMAXP      REG8(USB_BASE + 0x10u)
+#define USB_PHY_CON0            REG32(0xA09108C0u)
+#define USB_PHY_CON4            REG32(0xA09108C4u)
 #define USB_CTRL_EP_INCSR1      REG8(USB_BASE + 0x11u)
 #define USB_CTRL_EP_INCSR2      REG8(USB_BASE + 0x12u)
 #define USB_CTRL_EP_OUTMAXP     REG8(USB_BASE + 0x13u)
@@ -173,11 +182,26 @@ uint16_t auxadc_read(uint8_t ch);
 
 #define USB_EP_INCSR1_INPKTRDY     (1u << 0)
 #define USB_EP_INCSR1_FLUSHFIFO    (1u << 3)
+#define USB_EP_INCSR1_CLRDATATOG   (1u << 6)
 #define USB_EP_INCSR2_MODE         (1u << 5)
 #define USB_EP_OUTCSR1_RXPKTRDY    (1u << 0)
+#define USB_EP_OUTCSR1_FLUSHFIFO   (1u << 4)
+#define USB_EP_OUTCSR1_CLRDATATOG  (1u << 7)
+#define USB_EP0_CSR_OUTPKTRDY      (1u << 0)
+#define USB_EP0_CSR_INPKTRDY       (1u << 1)
+#define USB_EP0_CSR_SENTSTALL      (1u << 2)
+#define USB_EP0_CSR_DATAEND        (1u << 3)
+#define USB_EP0_CSR_SETUPEND       (1u << 4)
+#define USB_EP0_CSR_SENDSTALL      (1u << 5)
+#define USB_EP0_CSR_SOUTPKTRDY     (1u << 6)
+#define USB_EP0_CSR_SSETUPEND      (1u << 7)
+#define USB_INTRUSB_SUSPEND        (1u << 0)
+#define USB_INTRUSB_RESUME         (1u << 1)
+#define USB_INTRUSB_RESET          (1u << 2)
 #define USB_INTRINE_EP0            (1u << 0)
 #define USB_INTRINE_EP1_IN         (1u << 1)
 #define USB_INTROUTE_EP1_OUT       (1u << 1)
+#define USB_CTRL_CON_DPPULLUP      (1u << 0)
 #define USB_CTRL_CON_NULLPKT_FIX   (1u << 5)
 
 /* UART1 */

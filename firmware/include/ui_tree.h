@@ -30,6 +30,7 @@ typedef enum {
     APP_FLASHLIGHT,
     APP_SOS,
     APP_PROFILE,
+    APP_SYNTH,
     /* Games */
     APP_SNAKE,
     APP_TETRIS,
@@ -59,6 +60,8 @@ typedef enum {
     APP_ASCII,
     APP_COLPICK,
     APP_SELFTEST,
+    APP_SENSORS,
+    APP_DEBUG,
     /* System & Storage */
     APP_FILES,
     APP_STORAGE,

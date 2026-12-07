@@ -202,3 +202,24 @@ Running `fw_flash_gfh.bin` from SPI NOR (`0x00A000` -> `0x1000A5B0`) via stock `
 2. **Pre-init white flash (`firmware/src/main.c`):** `backlight_set(0u)` runs at the start of `main()` before `lcd_init()`, and `delay_ms(16)` follows `lcd_display_on()` before enabling ISINK (`4u`).
 3. **AHB Cache/MPU & DMA (`firmware/src/start.S`):** `BL1` configures the MT6261 AHB cache/MPU (`0xA0530000`); `reset_handler` writes `CACHE_OP = 3` and clears `CACHE_CON[1:0]` before `.data`/`.bss`, and `lcd_init()` / `lcd_init_forced()` default to paced PIO rendering (`dma_dead = 1u`).
 4. **`260 MHz` CPU vs `LCD_SIF` timing (`firmware/src/lcd.c`):** `lcd_init_interface()` uses stock `132 MHz` `MPLL` SIF (`CLK_CONDH[6:4] = 0`, `0xCC34` / `0x9910`) when `MPLL` is active, and `lcd_sif_wait()` waits `32` `GPT4` ticks (`~1.23 us`) *before* toggling `LCD_SIF_CS` (and `lcd_write_rgb565()` / `lcd_read_reg()` apply it per byte).
+
+---
+
+## 7. Sensor & Peripheral Reverse-Engineering (`dump.bin`)
+
+1. **`VBAT` / `AUXADC` (`0xA0790000` + `PMIC_CTRL10`):**
+   - Stock `AUXADC` readers (`0x1002bd48`, `0x1002bd7c`, `0x1002bdd8`, `0x1003b07c`) call `0x10039154(1)` before sampling and `0x10039154(0)` after.
+   - `0x10039154` calls `DclPMU_Control(..., 0x060E, 7/0)` -> `0x10004040` -> field `15` in `0x10008048` (`reg_off=+0x28`, `mask=0x0070`, `shift=4` on `0xA0700A00`), which sets **`PMIC_CTRL10` (`0xA0700A28`) bits `[6:4] = 7` (`0x0070`)** to enable the PMU AUXADC analog/mux path.
+   - `0x10048f0c` / `0x10048f28` dummy-read all 5 channels `AUXADC_DAT(0..4)` both before and after setting `AUXADC_CON1 |= (1 << ch)`.
+   - `main.c` previously overwrote `PMIC_CTRL10 = 0x8000u` on USB boot and never set `0x0070u` in `auxadc_read()`.
+
+2. **`MSDC0` / SD Card (`0xA0130000`):**
+   - `0x10010656` enables **`CLK_CONDD` (`0xA001010C`) bit 0 (`|= 1`)**.
+   - `0x1000e366` clears `MSDC_IOCON` bit 15 (`0x8000`), `0x10011e4c` clears `MSDC_IOCON` bits `[9:8]` (`0x0300`), `0x10010648` sets `SDC_CFG` `DTOC = 0x50` (`0x50u << 24`), and `0x10010666` clears `MSDC_CFG` bits `[4:3]` (`0x18`, `DMAEN`/`DIR`) for non-DMA mode.
+
+3. **Rear Torch LED (`GPIO 2`):**
+   - `ISINK3` (`0xA0700C30`) is unused in `dump.bin`.
+   - Stock `0x1006010c(on)` reads `0x10083c59` = `130` (`0x82` = **`GPIO 2`**), sets Mode 0 (`GPIO_ModeSetup(2, 0)`), Output (`GPIO_InitIO(1, 2)`), and writes `1`/`0` (`GPIO_WriteIO`).
+
+4. **External Audio PA (`GPIO 1`):**
+   - Stock audio switch routine (`0x10033c44`) reads `0x10083c58` = `129` (`0x81` = **`GPIO 1`**), sets Mode 0 Output, and drives it HIGH/LOW to enable/mute the external speaker amplifier alongside `PMU_SPK` (`0xA0700D00`) and `AFE` (`0x82200000`).

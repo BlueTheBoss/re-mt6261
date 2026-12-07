@@ -1,0 +1,25 @@
+#ifndef LOG_H
+#define LOG_H
+
+#include <stdint.h>
+
+#if defined(FLASH_BUILD)
+#define OS_LOG_CAP 64u
+#define OS_LOG_LEN 48u
+
+void os_log_init(void);
+void os_log_clear(void);
+void os_log(const char *tag, const char *fmt, ...);
+uint16_t os_log_count(void);
+const char *os_log_line(uint16_t idx_from_oldest);
+void os_log_dump_usb(void);
+#else
+#define os_log_init()       ((void)0)
+#define os_log_clear()      ((void)0)
+#define os_log(tag, ...)    ((void)0)
+#define os_log_count()      (0u)
+#define os_log_line(i)      ("")
+#define os_log_dump_usb()   ((void)0)
+#endif
+
+#endif /* LOG_H */

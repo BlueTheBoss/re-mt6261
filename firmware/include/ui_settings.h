@@ -39,6 +39,10 @@ typedef struct {
     uint8_t dbg_overlay;  /* 1=on, 0=off */
     uint8_t usb_console;  /* 1=on, 0=off */
     uint8_t safe_mode;    /* 1=on, 0=off */
+
+    /* Battery calibration */
+    uint16_t vbat_fs_mv;  /* uncalibrated full-scale mV (default 5600) */
+    int16_t vbat_cal_mv;  /* additive offset in mV */
 } sys_cfg_t;
 
 #if defined(FLASH_BUILD)

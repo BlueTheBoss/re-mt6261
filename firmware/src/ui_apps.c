@@ -269,7 +269,7 @@ static void neofetch_draw(void) {
 
     gfx_draw_str_6x8(4, 87, "bat:", UI_COL_VIOLET, UI_COL_BG);
     uint16_t raw = auxadc_read(AUXADC_CH_VBAT);
-    uint32_t mv = ((uint32_t)raw * 5600u) >> 12;
+    uint32_t mv = auxadc_vbat_mv(raw);
     uint8_t pct = (mv <= 3400u) ? 0u : (mv >= 4200u) ? 100u : (uint8_t)(((mv - 3400u) * 100u) / 800u);
     uint8_t chg = (PMU_CHR_CON5 & (1u << 10)) ? 1u : 0u;
     fmt_u32(mv, b);
@@ -416,14 +416,15 @@ void ui_app_open(app_id_t app, lcd_panel_t panel, uint32_t *cpu_mhz,
         ui_math_open(app);
     } else if (app >= APP_NOTES && app <= APP_SECRET) {
         ui_notes_open(app);
-    } else if (app >= APP_FLASHLIGHT && app <= APP_PROFILE) {
+    } else if (app >= APP_FLASHLIGHT && app <= APP_SYNTH) {
         ui_phone_open(app, p_bl, p_kpled);
     } else if (app >= APP_SNAKE && app <= APP_SCORES) {
         ui_games_open(app);
     } else if (app >= APP_DICE && app <= APP_BOUNCE) {
         ui_misc_open(app);
     } else if (app == APP_KPDTEST || app == APP_LCDTEST || app == APP_GPIOVIEW ||
-               app == APP_ASCII || app == APP_COLPICK || app == APP_SELFTEST) {
+               app == APP_ASCII || app == APP_COLPICK || app == APP_SELFTEST ||
+               app == APP_SENSORS || app == APP_DEBUG) {
         ui_eng_open(app);
     } else if (app == APP_FILES || app == APP_STORAGE || app == APP_2FA || app == APP_CALENDAR) {
         ui_tools_open(app);
@@ -439,18 +440,20 @@ void ui_app_key(key_id_t key) {
     else if (cur_app >= APP_STOPWATCH && cur_app <= APP_WORLDCLK) ui_time_key(cur_app, key);
     else if (cur_app >= APP_BASECONV && cur_app <= APP_PCT) ui_math_key(cur_app, key);
     else if (cur_app >= APP_NOTES && cur_app <= APP_SECRET) ui_notes_key(cur_app, key);
-    else if (cur_app >= APP_FLASHLIGHT && cur_app <= APP_PROFILE) ui_phone_key(cur_app, key);
+    else if (cur_app >= APP_FLASHLIGHT && cur_app <= APP_SYNTH) ui_phone_key(cur_app, key);
     else if (cur_app >= APP_SNAKE && cur_app <= APP_SCORES) ui_games_key(cur_app, key);
     else if (cur_app >= APP_DICE && cur_app <= APP_BOUNCE) ui_misc_key(cur_app, key);
     else if (cur_app == APP_KPDTEST || cur_app == APP_LCDTEST || cur_app == APP_GPIOVIEW ||
-             cur_app == APP_ASCII || cur_app == APP_COLPICK || cur_app == APP_SELFTEST) ui_eng_key(cur_app, key);
+             cur_app == APP_ASCII || cur_app == APP_COLPICK || cur_app == APP_SELFTEST ||
+             cur_app == APP_SENSORS || cur_app == APP_DEBUG) ui_eng_key(cur_app, key);
     else if (cur_app == APP_FILES || cur_app == APP_STORAGE || cur_app == APP_2FA || cur_app == APP_CALENDAR)
         ui_tools_key(cur_app, key);
 }
 
 void ui_app_tick(uint32_t now_ticks) {
     if (cur_app >= APP_STOPWATCH && cur_app <= APP_WORLDCLK) { ui_time_tick(cur_app, now_ticks); return; }
-    if (cur_app >= APP_FLASHLIGHT && cur_app <= APP_PROFILE) { ui_phone_tick(cur_app, now_ticks); return; }
+    if (cur_app >= APP_FLASHLIGHT && cur_app <= APP_SYNTH) { ui_phone_tick(cur_app, now_ticks); return; }
+    if (cur_app == APP_SENSORS || cur_app == APP_DEBUG) { ui_eng_tick(cur_app, now_ticks); return; }
     if (cur_app >= APP_SNAKE && cur_app <= APP_SCORES) { ui_games_tick(cur_app, now_ticks); return; }
     if (cur_app >= APP_DICE && cur_app <= APP_BOUNCE) { ui_misc_tick(cur_app, now_ticks); return; }
     if (cur_app == APP_2FA) { ui_tools_tick(cur_app, now_ticks); return; }

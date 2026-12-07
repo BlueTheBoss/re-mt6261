@@ -45,49 +45,52 @@ static const struct tree_node nodes[] = {
     { "phone/",        "dir",  1u, 0xFFu, APP_NONE,       UI_COL_TEAL   },
     { "torch.app",     "led",  0u, 20u,   APP_FLASHLIGHT, UI_COL_AMBER  },
     { "sos_morse.app", "sos",  0u, 20u,   APP_SOS,        UI_COL_RED    },
-    /* 23: games/ */
+    { "synth.app",     "aud",  0u, 20u,   APP_SYNTH,      UI_COL_VIOLET },
+    /* 24: games/ */
     { "games/",        "dir",  1u, 0xFFu, APP_NONE,       UI_COL_TEAL   },
-    { "snake.bin",     "gam",  0u, 23u,   APP_SNAKE,      UI_COL_GREEN  },
-    { "tetris.bin",    "gam",  0u, 23u,   APP_TETRIS,     UI_COL_GREEN  },
-    { "2048.bin",      "gam",  0u, 23u,   APP_2048,       UI_COL_GREEN  },
-    { "pong.bin",      "gam",  0u, 23u,   APP_PONG,       UI_COL_GREEN  },
-    { "mines.bin",     "gam",  0u, 23u,   APP_MINES,      UI_COL_GREEN  },
-    { "sokoban.bin",   "gam",  0u, 23u,   APP_SOKOBAN,    UI_COL_GREEN  },
-    { "memory.bin",    "gam",  0u, 23u,   APP_MEMORY,     UI_COL_GREEN  },
-    { "flappy.bin",    "gam",  0u, 23u,   APP_FLAPPY,     UI_COL_GREEN  },
-    { "life.bin",      "sim",  0u, 23u,   APP_LIFE,       UI_COL_GREEN  },
-    { "scores.dat",    "hi",   0u, 23u,   APP_SCORES,     UI_COL_AMBER  },
-    /* 34: rng/ */
+    { "snake.bin",     "gam",  0u, 24u,   APP_SNAKE,      UI_COL_GREEN  },
+    { "tetris.bin",    "gam",  0u, 24u,   APP_TETRIS,     UI_COL_GREEN  },
+    { "2048.bin",      "gam",  0u, 24u,   APP_2048,       UI_COL_GREEN  },
+    { "pong.bin",      "gam",  0u, 24u,   APP_PONG,       UI_COL_GREEN  },
+    { "mines.bin",     "gam",  0u, 24u,   APP_MINES,      UI_COL_GREEN  },
+    { "sokoban.bin",   "gam",  0u, 24u,   APP_SOKOBAN,    UI_COL_GREEN  },
+    { "memory.bin",    "gam",  0u, 24u,   APP_MEMORY,     UI_COL_GREEN  },
+    { "flappy.bin",    "gam",  0u, 24u,   APP_FLAPPY,     UI_COL_GREEN  },
+    { "life.bin",      "sim",  0u, 24u,   APP_LIFE,       UI_COL_GREEN  },
+    { "scores.dat",    "hi",   0u, 24u,   APP_SCORES,     UI_COL_AMBER  },
+    /* 35: rng/ */
     { "rng/",          "dir",  1u, 0xFFu, APP_NONE,       UI_COL_TEAL   },
-    { "dice.app",      "d6",   0u, 34u,   APP_DICE,       UI_COL_TEXT   },
-    { "coin.app",      "rng",  0u, 34u,   APP_COIN,       UI_COL_TEXT   },
-    { "8ball.app",     "ask",  0u, 34u,   APP_8BALL,      UI_COL_TEXT   },
-    { "passgen.app",   "pwd",  0u, 34u,   APP_PASSGEN,    UI_COL_TEXT   },
-    /* 39: saver/ */
+    { "dice.app",      "d6",   0u, 35u,   APP_DICE,       UI_COL_TEXT   },
+    { "coin.app",      "rng",  0u, 35u,   APP_COIN,       UI_COL_TEXT   },
+    { "8ball.app",     "ask",  0u, 35u,   APP_8BALL,      UI_COL_TEXT   },
+    { "passgen.app",   "pwd",  0u, 35u,   APP_PASSGEN,    UI_COL_TEXT   },
+    /* 40: saver/ */
     { "saver/",        "dir",  1u, 0xFFu, APP_NONE,       UI_COL_TEAL   },
-    { "matrix.scr",    "fx",   0u, 39u,   APP_MATRIX,     UI_COL_GREEN  },
-    { "stars.scr",     "fx",   0u, 39u,   APP_STARFIELD,  UI_COL_BLUE   },
-    { "bounce.scr",    "fx",   0u, 39u,   APP_BOUNCE,     UI_COL_PLUM   },
-    /* 43: eng/ */
+    { "matrix.scr",    "fx",   0u, 40u,   APP_MATRIX,     UI_COL_GREEN  },
+    { "stars.scr",     "fx",   0u, 40u,   APP_STARFIELD,  UI_COL_BLUE   },
+    { "bounce.scr",    "fx",   0u, 40u,   APP_BOUNCE,     UI_COL_PLUM   },
+    /* 44: eng/ */
     { "eng/",          "dir",  1u, 0xFFu, APP_NONE,       UI_COL_TEAL   },
-    { "kpd_test.sh",   "hw",   0u, 43u,   APP_KPDTEST,    UI_COL_AMBER  },
-    { "lcd_test.sh",   "hw",   0u, 43u,   APP_LCDTEST,    UI_COL_AMBER  },
-    { "neofetch.sh",   "sys",  0u, 43u,   APP_NEOFETCH,   UI_COL_GREEN  },
-    { "gpioview.bin",  "reg",  0u, 43u,   APP_GPIOVIEW,   UI_COL_AMBER  },
-    { "hexview.bin",   "mem",  0u, 43u,   APP_HEXVIEW,    UI_COL_AMBER  },
-    { "ascii.txt",     "ref",  0u, 43u,   APP_ASCII,      UI_COL_TEXT   },
-    { "colpick.app",   "rgb",  0u, 43u,   APP_COLPICK,    UI_COL_VIOLET },
-    { "selftest.sh",   "tst",  0u, 43u,   APP_SELFTEST,   UI_COL_GREEN  },
-    /* 51: files.app, storage.app, settings.toml */
+    { "kpd_test.sh",   "hw",   0u, 44u,   APP_KPDTEST,    UI_COL_AMBER  },
+    { "lcd_test.sh",   "hw",   0u, 44u,   APP_LCDTEST,    UI_COL_AMBER  },
+    { "neofetch.sh",   "sys",  0u, 44u,   APP_NEOFETCH,   UI_COL_GREEN  },
+    { "gpioview.bin",  "reg",  0u, 44u,   APP_GPIOVIEW,   UI_COL_AMBER  },
+    { "hexview.bin",   "mem",  0u, 44u,   APP_HEXVIEW,    UI_COL_AMBER  },
+    { "ascii.txt",     "ref",  0u, 44u,   APP_ASCII,      UI_COL_TEXT   },
+    { "colpick.app",   "rgb",  0u, 44u,   APP_COLPICK,    UI_COL_VIOLET },
+    { "selftest.sh",   "tst",  0u, 44u,   APP_SELFTEST,   UI_COL_GREEN  },
+    { "sensors.app",   "adc",  0u, 44u,   APP_SENSORS,    UI_COL_TEAL   },
+    /* 54: files.app, storage.app, settings.toml */
     { "files.app",     "fs",   0u, 0xFFu, APP_FILES,      UI_COL_TEAL   },
     { "storage.app",   "mem",  0u, 0xFFu, APP_STORAGE,    UI_COL_AMBER  },
     { "settings.toml", "cfg",  0u, 0xFFu, APP_SETTINGS,   UI_COL_VIOLET },
+    { "debug.app",     "dbg",  0u, 44u,   APP_DEBUG,      UI_COL_RED    },
 };
 
 #define NUM_NODES (sizeof(nodes) / sizeof(nodes[0]))
 #define NUM_DIRS  8u
 
-static const uint8_t dir_node_ids[NUM_DIRS] = { 0u, 7u, 14u, 20u, 23u, 34u, 39u, 43u };
+static const uint8_t dir_node_ids[NUM_DIRS] = { 0u, 7u, 14u, 20u, 24u, 35u, 40u, 44u };
 static uint8_t dir_open[NUM_DIRS] = { 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
 
 static uint8_t vis_idx[NUM_NODES];

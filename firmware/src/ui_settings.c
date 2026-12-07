@@ -38,6 +38,8 @@ void cfg_reset_defaults(void) {
     g_cfg.dbg_overlay = 0u;
     g_cfg.usb_console = 1u;
     g_cfg.safe_mode = 0u;
+    g_cfg.vbat_fs_mv = 22400u;
+    g_cfg.vbat_cal_mv = 0;
     ui_accent_col = acc_cols[0];
     ui_wipe_enabled = 1u;
     ui_home_set_rain(1u);
@@ -46,8 +48,8 @@ void cfg_reset_defaults(void) {
 }
 
 void cfg_init(void) {
-    if (g_cfg.magic != 0x43464732u || g_cfg.safe_mode) {
-        if (g_cfg.magic != 0x43464732u) g_cfg.boot_cnt = 0u;
+    if (g_cfg.magic != 0x43464734u || g_cfg.safe_mode) {
+        if (g_cfg.magic != 0x43464734u) g_cfg.boot_cnt = 0u;
         cfg_reset_defaults();
     }
     g_cfg.boot_cnt++;
@@ -91,7 +93,7 @@ static void apply_bl_hw(uint8_t lv) {
     for (uint32_t i = 0; i < PMU_ISINK_CHANNELS; i++) {
         uint16_t v = PMU_ISINK_CON0(i);
         v &= (uint16_t)~0x0071u;
-        v |= (uint16_t)((((uint32_t)lv & 0x7u) << 4) | 0x03u);
+        if (lv) v |= (uint16_t)((((uint32_t)lv & 0x7u) << 4) | 0x03u);
         PMU_ISINK_CON0(i) = v;
     }
 }
