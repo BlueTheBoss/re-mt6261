@@ -460,6 +460,15 @@ void usb_putc(char c) {
     usb_putc_raw(c, 1);
 }
 
+/* Binary-safe raw write: no '\n' expansion, packets flushed at 64 B by
+ * usb_putc_raw. For dump/probe payloads that stream non-text data. */
+void usb_write_raw(const uint8_t *data, uint32_t len) {
+    for (uint32_t i = 0; i < len; i++) {
+        usb_putc_raw((char)data[i], 0);
+    }
+    usb_flush();
+}
+
 void usb_puts(const char *s) {
     while (*s) {
         if (*s == '\n') {

@@ -1085,3 +1085,93 @@ CC/SS/SMS/GAS, SIM, GPRS) mapped against OsmocomBB protocol structures.
   + chunk1). OsmocomBB mapping: MNCC socket ≈ MTK textual URCs
   (semantics map, framing doesn't); SAP-over-BT is a *different*
   protocol from MTK GAS AT transport (gsm3 §3.6).
+
+## 13. Leftover-wave results (13–18, filling in as reports land)
+
+### 13.1 Sec-main preset-dictionary reconstruction (13_secmain_dict)
+
+### 13.2 Island A format (14_island_a)
+
+### 13.3 ALICE₂ leftovers: camera slave/G2D/DMA/ISINK/headset/GDI (15_alice2_leftovers)
+
+### 13.4 BT leftovers: ME dispatch, script parms, SCO PCM (16_bt_leftovers)
+
+### 13.5 Misc: FTL 'M' sector, WAV table, LID semantics, GPIO52/53 (17_misc_leftovers)
+
+### 13.6 Music playback end-to-end (18_music_playback)
+
+## 14. What remains — and the HW RAM dump that unblocks the biggest piece
+
+Status after waves 1–12 (boot/power/LCD/sensors/USB/FS/ALICE/BT/GSM) and
+the leftover wave (§13, reports 13–18 filling in). Three categories:
+
+### 14.0 Still unknown, by cause
+
+**A. Blocked on the sec-main preset dictionary** (one HW dump unblocks):
+GSM L1 DSP code + load details beyond the MMIO sequences already
+extracted, LAPDm code, all L3 FSM internals + RR/MM/CC/SMS msg-IDs
+(only the 2 GAS strings are literal), SIM/USIM protocol (ATR/EF/APDU),
+remaining 15 language packs (Assamese…Bodo), MMI screens/menu trees,
+BT ME dispatch + script-parm filler *iff* they live in sec-main,
+music DSP internals *iff* they live in sec-main. Pointers into
+sec-main are proven (task entries, handler pools); bytes are not
+readable until decoded (§14.1). Follow-up RE after decode is queued
+in §9.7/§12.
+
+**B. Hardware-only unknowns** (firmware-invisible runtime values;
+probes in §9.5): camera PCB population + SCCB slave address (RAM
+struct), SD CMD0 timeout cause, headset AUXADC channel/thresholds,
+vibrator presence/control pin, BT script-table parm bytes (runtime
+NVRAM queue buffer), ISINK level→step curve if runtime-built,
+GC6153 ID compare value (code-side L), per-unit panel variant.
+
+**C. Not in `dump.bin` at all** (cannot be RE'd from these files):
+BL1/EXT signing key (SHA-1 trailers verify; re-signing needs the MTK
+key — hence only the unsigned slot is patchable); IMEI / RF
+calibration / BD_ADDR / link-key *values* (redacted by design —
+structure only in §7/§11); NVRAM user-data values; DSP instruction-level
+detail beyond what sec-main disassembly + MMIO evidence gives.
+
+### 14.1 HW RAM dump procedure (preset-dict capture)
+
+Kit (in-tree): `firmware/dump_main.c` + `make build/fw_dump_gfh.bin`
+(payload 0xD1C) and host `firmware/tools/psram_capture.py`.
+
+**Why flash-booted, not RAM-booted:** the history buffer
+(`0xF00E8BEC`, 0x17F8E0 B) is filled by EXT_BOOTLOADER's scatter-load
+*before* jumping to the MAUI entry at `0x1000A5B0`. A payload flashed
+into the normal unsigned slot (0xA000) therefore starts with the
+history intact and pristine (MAUI's `F_ca` decompression never runs).
+A simple_da RAM boot skips EXT entirely — the history would not exist.
+The dumper reads via the `0xF0000000` PSRAM mirror VA, so it never
+touches `EMI_REMAP` (avoids the bank-0 write wedge, §8).
+
+Steps:
+1. Build: `make -C firmware build/fw_dump_gfh.bin`
+2. Flash it to `0x00A000` like normal custom FW
+   (`docs/BUILD_AND_FLASH.md` §5, lava_flasher `[5]`). This overwrites
+   only the custom slot; signed regions and FTL/NVRAM are untouched.
+3. Keep USB plugged in and power on (dumper does the battery latch +
+   USB init itself; screen stays dark — no LCD init by design).
+4. Capture: `python3 firmware/tools/psram_capture.py`
+   - waits for enumeration (`0E8D:0003`), reads `HISTREADY` line
+     (prints `remap=`/`bbpu=` sanity: expect remap `0003` or `0000`
+     with mirror reads still valid, bbpu bit2 set),
+   - sends sync byte `G`, receives exactly `0x17F8E0` history bytes,
+     verifies the device FNV-1a against its own, reads the 256 B
+     scratch peek @`0x1024C800`,
+   - saves `firmware/build/psram_history.bin` (sha256 printed),
+   - auto-verifies: liblzma raw decode (lc2/lp0/pb2, dict 4 MiB,
+     preset = captured history) of sec-main stream
+     `dump.bin[0xC344D:0x16CC1E]` → expect `0x166FDC` bytes written to
+     `firmware/build/secmain.bin`.
+5. Restore normal FW: reflash `fw_flash_gfh.bin`.
+6. Hand `secmain.bin` back for the GSM-L1/L3 + languages follow-up (§12).
+
+Troubleshooting: no `HISTREADY` → check `lsusb` shows `0e8d:0003` and
+the device actually booted the dumper (dark screen is normal);
+FNV mismatch → re-run capture (bulk USB should be lossless);
+decode short/error → wrong region captured (check `remap=` in
+HISTREADY; mirror reads are remap-independent, so a short decode
+means the scatter-load layout differs from agent-6's model — then
+agent A's static reconstruction (§13.1) is the fallback).

@@ -35,6 +35,10 @@ RAM_SCHED_SRCS := $(RAM_SRCS) \
                   kernel/port/port.c kernel/tasks.c
 RAM_SCHED_CFLAGS := $(CFLAGS) -DFLASH_BUILD -DRAM_SCHED_TEST -DconfigTOTAL_HEAP_SIZE=640u -DSCHED_STACK_HB=48u -DSCHED_STACK_USB=64u -Oz
 
+# One-shot PSRAM history dumper (docs/STOCK_RE.md §14): flash-booted payload
+# that streams the LZMA preset-dict history buffer over USB. Not in `all`.
+DUMP_SRCS := boot/start.S hal/usb_serial.c dump_main.c
+
 .PHONY: all clean check-layers
 
 all: check-layers build/fw_ram.bin build/fw_flash_gfh.bin
@@ -64,6 +68,15 @@ build/fw_flash.bin: build/fw_flash.elf
 	$(OBJCOPY) -O binary $< $@
 
 build/fw_flash_gfh.bin: build/fw_flash.bin ../dump.bin boot/mk_gfh.py
+	python3 boot/mk_gfh.py ../dump.bin $< $@
+
+build/fw_dump.elf: $(DUMP_SRCS) boot/flash.ld | build
+	$(CC) $(CFLAGS) -DFLASH_BUILD -T boot/flash.ld $(DUMP_SRCS) -o $@ $(LDFLAGS)
+
+build/fw_dump.bin: build/fw_dump.elf
+	$(OBJCOPY) -O binary $< $@
+
+build/fw_dump_gfh.bin: build/fw_dump.bin ../dump.bin boot/mk_gfh.py
 	python3 boot/mk_gfh.py ../dump.bin $< $@
 
 clean:
