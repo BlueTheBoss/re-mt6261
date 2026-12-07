@@ -281,3 +281,34 @@ active in the current superloop build. The BROM leaves mode `0` (boot jump code)
 `psram_probe` diagnostic (save remap, switch to 3, read/write-test `0x100000`/`0x200000`/
 `0x300000`, restore) previously confirmed 4 MB writable at `0x0` (`PSRAM 3>3 3/3 1`).
 See [FLASH_MAP.md](FLASH_MAP.md) section 3 for the remap semantics and the full address-space overview.
+
+---
+
+## 9. Corrections from full-stock RE (2026-12-08, see `STOCK_RE.md` §4.3)
+
+Verified against stock disassembly by the power/clock agent; **do not
+revert to the older claims** without hardware tests:
+
+1. **`0x37` tail write**: `MAUI:0x100281A4` writes `0x37` to
+   **ABIST_CON1 (`0xA0700024`)**, not `PMIC_CTRL9 (0xA0700A24)` as §6.1
+   above (and our `rtc_latch_power`) does. Boot works on HW with the
+   current write; test writing `0x37` to `0xA0700024` additionally/
+   instead before changing the proven sequence.
+2. **Charger WDT timeout**: stock PMU init sets `CHR_CON9.TD=3`
+   (32 s per DZ09 table), not 1024 s/TD=7.
+3. **OSC32CON**: no stock write of constant `0x040F` exists; setter
+   `0x10028CC0` writes `0x1A57` → `0x2B68` → data. Our `0x040F` write
+   is DZ09-default, unverified in stock.
+4. **Clock-gate comments**: `SET` = gate **off**, `CLR` = gate **on**
+   (`mt6261.h` comments inverted; addresses correct).
+5. **VBAT math**: stock uses efuse-calibrated doubles on 12-bit DAT
+   (scale `28000000.0`); DZ09 `5600*adc/0x3FF` and our integer form
+   are approximations.
+6. **WDT width**: MAUI MODE/LENGTH accesses are 16-bit; the 32-bit
+   `(mode|0x2200)&~1` idiom is BROM/BL1 only.
+7. **`PWM_BASE 0xA0120000` is the I2C controller** on MT6261 (no PWM
+   writes exist in stock at any base); vibrator = PMU VIBR LDO
+   (`0xA07001B0` bit11 SS_BYPASS at init).
+8. **Ack helper**: `0x1003FE9C` writes EOIOH (ack), it is not Enable
+   (`0x10040A28` MASK_CLR is). Stock `SetSensitivity(code,0)` writes
+   SENS_SET (level) at almost all sites.

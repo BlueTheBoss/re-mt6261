@@ -40,10 +40,11 @@ Physical flash maps into CPU XIP address space starting at `0x10000000`.
 ### Unsigned GFH Header Patch (`boot/mk_gfh.py`)
 `EXT_BOOTLOADER` validates the main ROM GFH header at `0x1000A000` without checking a signature (`sig_type=0`):
 - `0x00`: `"MMM\x01"` + GFH `FILE_INFO` (`"FILE_INFO"` at `0x08`)
-- `0x17`: `sig_type = 0x00`
+- `0x1B`: `sig_type = 0x00` (u8; `0x17` is the top byte of `file_ver` — older docs said `0x17` by coincidence of values, see `STOCK_RE.md` §2)
 - `0x1C`: `load_addr = 0x1000A000` (little-endian `uint32`)
 - `0x20`: `file_len` (little-endian `uint32`, total bytes including `0x5B0`-byte header)
-- Execution starts at `0x1000A000 + 0x5B0 = 0x1000A5B0`.
+- `0x28`: `offset = 0x5B0`; `0x30`: `jump_offset = 0x5B0` (both must be set)
+- Execution starts at `0x1000A000 + 0x5B0 = 0x1000A5B0` (`load + jump_offset@+0x30`).
 
 ---
 

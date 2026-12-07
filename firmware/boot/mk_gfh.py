@@ -40,17 +40,24 @@ def main() -> int:
         fail(f"{stock_path}: bad GFH magic {magic!r} at 0x{GFH_OFFSET:x}")
     if bytes(hdr[8:17]) != b"FILE_INFO":
         fail(f"{stock_path}: missing FILE_INFO tag at 0x{GFH_OFFSET + 8:x}")
-    if hdr[0x17] != SIG_TYPE:
-        fail(f"{stock_path}: unexpected sig_type={hdr[0x17]} (want {SIG_TYPE})")
+    # FILE_INFO_v1 field offsets (verified vs stock headers, see
+    # docs/STOCK_RE.md §2): sig_type is a u8 at +0x1B, offset u32 at +0x28,
+    # jump_offset u32 at +0x30. (Older revisions checked +0x17/+0x28 here --
+    # those are the top byte of file_ver and `offset`; they coincide with
+    # sig/jump only in the stock header.)
+    if hdr[0x1B] != SIG_TYPE:
+        fail(f"{stock_path}: unexpected sig_type={hdr[0x1B]} (want {SIG_TYPE})")
 
     load_addr, stock_len = struct.unpack_from("<II", hdr, 0x1C)
-    jump_off = struct.unpack_from("<I", hdr, 0x28)[0]
+    hdr_off = struct.unpack_from("<I", hdr, 0x28)[0]
+    jump_off = struct.unpack_from("<I", hdr, 0x30)[0]
     if load_addr != LOAD_ADDR:
         fail(f"{stock_path}: load_addr=0x{load_addr:08x} (want 0x{LOAD_ADDR:08x})")
     if not (GFH_SIZE <= stock_len <= 0x400000):
         fail(f"{stock_path}: implausible stock file_len=0x{stock_len:x}")
-    if jump_off != GFH_SIZE:
-        fail(f"{stock_path}: jump_off=0x{jump_off:x} (want 0x{GFH_SIZE:x})")
+    if jump_off != GFH_SIZE or hdr_off != GFH_SIZE:
+        fail(f"{stock_path}: offset/jump_off=0x{hdr_off:x}/0x{jump_off:x} "
+             f"(want 0x{GFH_SIZE:x})")
 
     with open(raw_path, "rb") as f:
         payload = f.read()

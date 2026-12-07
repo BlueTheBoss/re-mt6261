@@ -17,7 +17,7 @@
 #define UART2_BASE    0xA0090000u
 #define KPD_BASE      0xA00D0000u
 #define GPT_BASE      0xA00C0000u
-#define PWM_BASE      0xA0120000u
+#define I2C_BASE      0xA0120000u /* HW I2C controller (MT6261); formerly mislabelled PWM_BASE — no PWM regs exist in stock (STOCK_RE §4.2) */
 #define LCD_BASE      0xA0450000u
 #define SFI_REMAP     0xA0510000u
 /* Boot-engine memory remap: 0=bootcode, 2=flash bank0/RAM bank1,
