@@ -578,7 +578,7 @@ Corpora searched: primary plaintext **and** ALICE_2 translated
   §4.2): [0]=GPIO1 torch, [1]=GPIO2, [2]=GPIO4 strap, [3–12]=KCOL/
   KROW pins (copied @`0x100282CC`), [13]=GPIO26 CMPDN, [14/15]=
   GPIO43/44 SCL/SDA (no primary consumers found). ISINK levels:
-  step 0..7 ← level 0..24 lookup (curve UNKNOWN). Vibrator: **no
+  step indexed by exact-match curve `{4,8,12,16,20,24,32,40,48}→{0..8}` (§13.3, solved). Vibrator: **no
   driver found in either corpus** (0 `vibrat/motor` hits; PWM bases
   0 xrefs) — only the PMU VIBR LDO rail exists (§4.3); motor control
   (if any) is in Chunk1 or absent. Probe VIBR LDO toggle (§9.5.4).
@@ -944,7 +944,7 @@ trace), **A2DP source** (phone→headset; `aud_bt_a2dp.c` glue +
 `a2dp_codec_mutex`; **SBC caps copied from peer at runtime — no static
 capability array in either corpus**; AAC/aptX 0 hits as BT codecs),
 **AVRCP/AVCTP controller** (max operand 19 B, reject byte 8, 520 B conn slots, `[AVC][TIMER]` traces),
-**HFP/HSP family SCO** (`ConnMgrCreateAudioLink` type-select `0x3C8→2 else 0`, packet byte `0x24`, retry/role-switch max 3;
+**HFP/HSP family SCO** (`ConnMgrCreateAudioLink` type-select `0x3C8→2 else 0`, packet byte `0x24`, retry/role-switch max 3; PCM routing is BT-core/DSP-side — no AP-side DAI/AFE writes in BT/SCO paths (§13.4);
 mic/speaker gains not in corpora — negative), **OBEX** parser (opcode
 `&0x7F`: PUT=2 GET=3 ABORT=0x7F rsp `0x90`; receive to `@BTRecv\`;
 CARDAV role UNKNOWN — name only), HID search-target only (UUID
@@ -1107,9 +1107,75 @@ semantics L pending ROM2 consumer. Outputs:
 `/tmp/opencode/re_work/island_a/` (packed/out/expanded + manifest).
 End corrected: trailer15 ends `0x7C507`, plain table from `0x7C508`.
 
-### 13.3 ALICE₂ leftovers: camera slave/G2D/DMA/ISINK/headset/GDI (15_alice2_leftovers)
+### 13.3 ALICE₂ leftovers: camera slave/G2D/DMA/ISINK/headset/GDI (15_alice2_leftovers) — SOLVED
 
-### 13.4 BT leftovers: ME dispatch, script parms, SCO PCM (16_bt_leftovers)
+- **Camera SCCB (V):** register fn `0x102BE138` (both PowerOns,
+  args `r0=0,r1=0x80,r2=1,r3=1,arg5=0x64`): element @`0xF014AFCC+4+dev*12`
+  = speed word `0x64`@+4 (agent-3's "+4 slave" was this), addr/data
+  widths **1/1** @+6/+7, **slave byte `0x80`** @+8 (write `0x80` /
+  read `0x81`, 7-bit `0x40`). CAM block: `[0xA0420000] |= 1<<29`
+  in both PowerOns. **GC6153 ID = `0x6153`** (regs F0:F1, pool
+  `0x102B2D30`); GC6133 ID `0xBA` (reg F0). CMMCLK: **no divider/
+  frequency setup exists** in either corpus (negative) — leave HW default.
+- **G2D base `0xA0440000`** (pools @`0x10012EC8`): reset pulse
+  `strh 0,2,0,[+8]`, IRQ28 handler `0x10013D60`, status `+0xC` bit15,
+  kick `[+0x10]=1`, `[+4]=1`, `strh 0/1,[+0]`; src block `0xA0440140`,
+  dst block `0xA0440040`; full blit sequence + opcode/format maps in
+  agent-C §2b. **IMGDEC: no MMIO block** (mutex/event names only).
+  `IDP_RESZ_CRZ` = RESIZER @`0xA0410000` (handler `0x10014E86`).
+- **DMA (`0xA0070000`, stride 0x100):** start helper `0x10039DA4`
+  layout `{+0/+4/+8/+0xC addrs, +0x10 len, +0x14 ctrl, +0x18 start
+  (1<<15), +0x1C status, +0x20 ack, +0x2C alt}`. MSDC channel =
+  ctx+0x3C byte, USB = EPctx+0x38/+0x3C — **values in RAM `.data`
+  templates, not found in code (HW probe)**. LCD uses internal ROI
+  DMA (no A007 channel); SFI/audio have no generic-DMA callers.
+- **ISINK curve SOLVED (V, corrects agent-3):** exact-match table
+  `{4,8,12,16,20,24,32,40,48} → index {0..8}` @BL `0x1000843C` /
+  MAUI `0x10066A84`; `>24 → key>>1` transform in dispatcher
+  `0x10003F68` via lookup `0x10005868`.
+- **Headset/ACCDET (V):** DCL51 path @`0x1000DE0A` polls ADIE
+  `0xA0750000+0x3C` bit31 (Ack/Enable 51 @`0x1000DE34`), no threshold
+  immediates; ALICE_2 headset handler passes `r0=5` to an unresolved
+  veneer — consistent with DZ09 ch5=ACCDET, **not proven**; thresholds U.
+- **GDI FB (V/U):** flip `0x1001ABDC` reads `*(0xF009627C+0x20)`
+  (single deref — agent-3's double-deref was a shell artifact),
+  w/h hard-coded 128/160; layer creation `0x1001C4F8` sets
+  `desc+4=0xF009627C`. No direct write to `+0x20` found in searched
+  regions; no ping-pong in primary — single-vs-double remains U.
+
+### 13.4 BT leftovers: ME dispatch, script parms, SCO PCM (16_bt_leftovers) — RESOLVED
+
+- **ME dispatch:** ROM pair tables in primary @`0x100BD458` (13
+  {builder,checker} pairs) + `0x100BD4C8` (11 pairs, FCC4 variant),
+  walked by alice Fn@+0x7EC78 via RAM copy @`0xF0058448`
+  (cursor `[q+0x34]+=8`; checker: 0=advance, `0x13`=repeat builder,
+  2=wait). Transport-start Fn@+0x7ED18 sets cursor, tail-calls
+  builder #0. Walker wrapper Fn@+0x71D42 registered in primary
+  handler list @`0xBF6E8` beside init/power twins (the three
+  no-BL-caller entries). Style-B: per-command wrappers
+  @alice+0x68300–0x688xx switch on event {1,3,4} and BL builders
+  (prior "no callers" was a BL-decoder artifact — corrected).
+  Vtable built by Fn@+0x64208 (16-u32 copy from chunk1 ops table
+  into `[*plat+0x18]`; fields +0x10/+0x34 unused in alice).
+- **Script filler:** init Fn@+0x66750 reads **NVRAM LID 79
+  (`MP33_004`), record 1, 47 bytes → q+4** via veneer `0x10037C40`
+  (record verbatim @primary `0xC1B10`; file absent from FS image →
+  chunk1 defaults). Fn@`0x103054D8` patches payload[0..5]
+  (platform ID + tick word), sets `[ctx+0x40]/[0x44]`, writes back
+  via `0x10037C30`.
+- **Read Local Version `0x1002` / BD_ADDR `0x1009`: builders proven
+  absent** in both corpora (pool + XOR-immediate censuses); only a
+  `0x1009` completion compare exists. Sender must be chunk1.
+- **SCO PCM: negative, premise corrected.** `0xA0440000` is the 2D
+  graphics block (fernly), not audio; DAI pins are not muxed to DAI
+  modes in the stock table. No DAI/PCM/AFE writes exist in any
+  BT/SCO path — SCO enqueue goes via veneer to chunk1; PCM routing
+  is BT-core/DSP-side.
+- **Power-core:** init stores `0x102BE54D` into `[ctx+0x70]`,
+  registers `ctx+0x64` via vtable+0x14; powercore overwrites with
+  Fn@+0x7ED18, timeout 1000. TOPSM `0xA0180804 |= 0x44` bits 2+6 =
+  OR-only enables (unnamed anywhere); USCNT polls are 141/29 raw
+  ticks after ×0x455>>10 scaling, guard `0xFFFF` equal-reads.
 
 ### 13.5 Misc: FTL 'M' sector, WAV table, LID semantics, GPIO52/53 (17_misc_leftovers)
 

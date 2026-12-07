@@ -165,10 +165,6 @@ def main():
     calc = fnv1a(history)
     print(f"[dump] fnv host={calc:08X} device={got_fnv:08X} "
           f"{'OK' if calc == got_fnv else 'MISMATCH'}")
-    r.until(b"SCRATCH1")
-    r.line()
-    scratch = r.exact(256)
-    print(f"[dump] scratch[0:32]={scratch[:32].hex()}")
 
     out = os.path.join(HERE, "..", "build", "psram_history.bin")
     os.makedirs(os.path.dirname(out), exist_ok=True)
@@ -176,6 +172,15 @@ def main():
     print(f"[dump] wrote {out} ({len(history)} bytes) "
           f"sha256={hashlib.sha256(history).hexdigest()}")
     print(f"[dump] first64={history[:64].hex()}")
+
+    try:
+        r.until(b"SCRATCH1")
+        r.line()
+        scratch = r.exact(256)
+        print(f"[dump] scratch[0:32]={scratch[:32].hex()}")
+        open(os.path.join(HERE, "..", "build", "psram_scratch256.bin"), "wb").write(scratch)
+    except Exception as e:
+        print(f"[dump] scratch peek skipped ({e}) — history already saved")
     verify_decode(history)
     con.close()
     return 0
