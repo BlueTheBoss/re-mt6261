@@ -105,6 +105,7 @@ static void backlight_set(uint8_t level) {
     }
 }
 
+#ifndef RAM_SCHED_TEST
 /* Rear torch LED on GPIO1 (HW-verified pin; stock byte-table names
  * pin2 — trust HW). Mode0 GPIO output, active high (assumed). */
 static uint8_t g_torch_on = 0u;
@@ -118,6 +119,7 @@ static void torch_set(uint8_t on) {
     }
     g_torch_on = on;
 }
+#endif /* !RAM_SCHED_TEST */
 
 /* Dark Lofi Dusk RGB565 palette */
 #define COL_BG     LCD_BG_LOFI
@@ -603,9 +605,11 @@ static void usb_handle_line(const char *line) {
         }
         addr &= ~3u;
         usb_printf("[0x%08X]=0x%08X\n", (uint32_t)addr, (uint32_t)REG32(addr));
+#ifndef RAM_SCHED_TEST
     } else if (line[0] == 't' && line[1] == '\0') {
         torch_set(g_torch_on ? 0u : 1u);
         usb_printf("TORCH=%u\n", (uint32_t)g_torch_on);
+#endif
     } else if (line[0] == 'l' && line[1] == '\0') {
         kpled_on ^= 1u;
         PMU_KPLED_CON0 = kpled_on ? 3u : 0u;
