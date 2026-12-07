@@ -99,10 +99,24 @@ static void backlight_set(uint8_t level) {
         uint16_t v = PMU_ISINK_CON0(i);
         v &= (uint16_t)~0x0071u;
         if (level) {
-            v |= (uint16_t)((((uint32_t)level & 0x7u) << 4) | 0x03u);
+            v |= (uint16_t)(((((uint32_t)level & 0x7u) << 4) | 0x03u));
         }
         PMU_ISINK_CON0(i) = v;
     }
+}
+
+/* Rear torch LED on GPIO1 (HW-verified pin; stock byte-table names
+ * pin2 — trust HW). Mode0 GPIO output, active high (assumed). */
+static uint8_t g_torch_on = 0u;
+static void torch_set(uint8_t on) {
+    GPIO_MODE(0u) &= ~(0xFu << 4);            /* pin1 mode0 = GPIO */
+    GPIO_DIR_SET(1u) = (1u << GPIO_TORCH_PIN);
+    if (on) {
+        GPIO_DOUT_SET(1u) = (1u << GPIO_TORCH_PIN);
+    } else {
+        GPIO_DOUT_CLR(1u) = (1u << GPIO_TORCH_PIN);
+    }
+    g_torch_on = on;
 }
 
 /* Dark Lofi Dusk RGB565 palette */
@@ -589,6 +603,9 @@ static void usb_handle_line(const char *line) {
         }
         addr &= ~3u;
         usb_printf("[0x%08X]=0x%08X\n", (uint32_t)addr, (uint32_t)REG32(addr));
+    } else if (line[0] == 't' && line[1] == '\0') {
+        torch_set(g_torch_on ? 0u : 1u);
+        usb_printf("TORCH=%u\n", (uint32_t)g_torch_on);
     } else if (line[0] == 'l' && line[1] == '\0') {
         kpled_on ^= 1u;
         PMU_KPLED_CON0 = kpled_on ? 3u : 0u;
@@ -1019,6 +1036,10 @@ static void ug_draw_homescreen(void) {
     ug_batt_label(batt, sizeof(batt));
     lcd_draw_string(x, y, "BAT:", fg, bg, 1);
     lcd_draw_string(vx, y, batt, fg, bg, 1); y += 10u;
+
+    ug_u32_to_str((uint32_t)headset_present(), dbg, sizeof(dbg));
+    lcd_draw_string(x, y, "HS:", fg, bg, 1);
+    lcd_draw_string(vx, y, dbg, fg, bg, 1); y += 10u;
 
     ug_hex32((uint32_t)RTC_BBPU, hx, sizeof(hx));
     lcd_draw_string(x, y, "BBPU:", fg, bg, 1);
