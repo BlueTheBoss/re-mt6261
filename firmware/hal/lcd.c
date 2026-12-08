@@ -7,6 +7,10 @@ static uint32_t dma_timeout_cnt = 0u;
 static uint8_t dma_dead = 0u;
 static lcd_panel_t active_panel = LCD_PANEL_ST7735S;
 static uint32_t sif_wait_ticks = 22u;
+/* Tracked panel display state for idempotent on/off below. Both
+ * init sequences end with the display OFF (no 0x29; main.c calls
+ * lcd_display_on() after GRAM clear + first draw). */
+static uint8_t lcd_display_state = 0u;
 
 /* Pace consecutive SIF transfers BEFORE touching LCD_SIF_CS, then apply stock
  * serial wait barrier (0x100255c4 / 0x10029302) so a 260-364+ MHz CPU never
@@ -330,6 +334,7 @@ static const uint8_t gc9106_init_seq[] = {
 };   /* DISPLAY ON after GRAM clear, via lcd_display_on() (see ST seq note) */
 
 static void lcd_apply_panel(lcd_panel_t panel) {
+    lcd_display_state = 0u; /* reset + init seq: display off */
     if (panel == LCD_PANEL_GC9106) {
         lcd_init_interface(LCD_PANEL_GC9106);
         lcd_hw_reset();
@@ -348,11 +353,19 @@ static void lcd_apply_panel(lcd_panel_t panel) {
 }
 
 void lcd_display_on(void) {
+    if (lcd_display_state) return; /* idempotent: skip duplicate 0x29 */
     lcd_cmd(0x29u);
+    lcd_display_state = 1u;
 }
 
 void lcd_display_off(void) {
+    if (!lcd_display_state) return; /* idempotent: skip duplicate 0x28 */
     lcd_cmd(0x28u);
+    lcd_display_state = 0u;
+}
+
+uint8_t lcd_display_is_on(void) {
+    return lcd_display_state;
 }
 
 lcd_panel_t lcd_init_forced(lcd_panel_t panel) {

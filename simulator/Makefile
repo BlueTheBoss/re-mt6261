@@ -1,0 +1,28 @@
+# Host simulator: compiles the real firmware UI sources against stub
+# HALs and renders screenshots of the panel (see README.md).
+# `./run_sim` also captures frame sequences (00_boot_*, 29_deck_glide_*,
+# 30_settings_in_*, 32_list_glide_*: one PPM+JSON per frame, 40 ms apart
+# except boot at 200 ms) so motion can be inspected frame by frame.
+CC      := gcc
+CFLAGS  := -std=c99 -O1 -g -Wall -Wextra -DFLASH_BUILD \
+           -I../firmware -I../firmware/kernel/include
+SRCS    := main.c stubs.c \
+           ../firmware/services/ui_core.c \
+           ../firmware/services/ui_input.c \
+           ../firmware/services/ui_power.c \
+           ../firmware/services/ui_shell.c
+
+all: run_sim
+
+run_sim: $(SRCS) sim_harness.h
+	$(CC) $(CFLAGS) $(SRCS) -o run_sim
+
+run: run_sim
+	mkdir -p out
+	./run_sim
+	python3 render.py out
+
+clean:
+	rm -f run_sim out/*.ppm out/*.json out/*.png out/index.html
+
+.PHONY: all run clean

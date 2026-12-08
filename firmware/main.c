@@ -19,6 +19,9 @@
 #include "hal/headset.h"
 #endif
 #include "services/log.h"
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+#include "services/ui_power.h"   /* KPLED ownership: ui_kpd_led_should_be_on() / ui_power_apply_kpd_led() */
+#endif
 
 #ifndef SCHED_STACK_HB
 #define SCHED_STACK_HB 56u
@@ -30,7 +33,7 @@
 /* 384w: proven by bisect (A1d) — the UI tick->timer->paint chain
  * overflows 256w (corrupts adjacent BAT TCB -> EP0 death at first
  * tick). Audit static estimate (616B) understated the LTO chain. */
-#define SCHED_STACK_UI 224u   /* measured peak 131w (tasks hwm) + margin */
+#define SCHED_STACK_UI 384u   /* new shell draw chains (tick->frame->scene->home->card/button/string-box) exceed 224w; old-UI peak was 131w. Re-measure with `tasks` hwm. */
 #endif
 #ifndef SCHED_STACK_USB
 /* 256w: v2 dispatch (handle_usb_cmd -> usb_handle_line_v2 -> handler
@@ -83,7 +86,20 @@ void delay_ms(uint32_t ms) {
     }
 }
 
-static uint8_t kpled_on = 0u;   /* live backlight level is lcd_bl_level (hal/lcd.c) */
+static uint8_t kpled_on = 0u;   /* diag mirror; live backlight level is lcd_bl_level (hal/lcd.c) */
+
+/* Diag readers report the resolved KPLED state. In FLASH builds
+ * ui_power owns PMU_KPLED_CON0 (mode + power state + AUTO hold)
+ * and this only reads its decision -- main.c never writes the
+ * register there. RAM diag builds link no ui_power, so they keep
+ * the heartbeat variable/blink below. */
+static uint8_t kpd_led_diag(void) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+    return ui_kpd_led_should_be_on() ? 1u : 0u;
+#else
+    return kpled_on;
+#endif
+}
 
 extern uint32_t _stack_und_top;
 extern uint32_t _noinit_end;
@@ -283,9 +299,9 @@ static char *ug_u32_to_str(uint32_t val, char *buf, size_t bufsize) {
  */
 
 /* EMA-filtered battery voltage (mV), updated by battery task */
-uint32_t g_vbat_mv = 0u;   /* extern: services/ui_app.c */
+uint32_t g_vbat_mv = 0u;   /* extern: services/ui_power.c + ui_shell.c */
 static uint8_t  g_batt_valid = 0u;
-uint8_t g_charger = 0u;   /* extern: services/ui_app.c */
+uint8_t g_charger = 0u;   /* extern: services/ui_power.c + ui_shell.c */
 
 /* ---- Persistent boot diagnostics (.noinit, survives WDT reset) ----
  * dbg_stage: last boot checkpoint reached.  dbg_run_mask: bit0=heartbeat,
@@ -391,7 +407,7 @@ static void usb_print_diag(void) {
     usb_printf("DIAG PSTG=%u PRUN=%u PCRE=%u CSTG=%u RUN=%u SCH=%d LED=%u TICK=%u BAT=%s CHG=%u BBPU=%04X CLR=%08X CPC=%08X CSP=%08X CSPtk=%08X\n",
                (uint32_t)g_prev_stage, (uint32_t)g_prev_run, (uint32_t)g_prev_create,
                (uint32_t)dbg_stage, (uint32_t)dbg_run_mask,
-               sch, (uint32_t)kpled_on,
+               sch, (uint32_t)kpd_led_diag(),
                tick, batt, (uint32_t)g_charger, (uint32_t)RTC_BBPU,
                (uint32_t)g_prev_crash_lr, (uint32_t)g_prev_crash_pc,
                (uint32_t)g_prev_crash_spsr, (uint32_t)g_prev_crash_sp);
@@ -905,7 +921,7 @@ static int usb_handle_line_v2(char *line) {
     if (V2_IS("state")) {
         usb_printf("STATE torch=%u bl=%u kpled=%u chg=%u vbat=%u lcdid=%04X\n",
                    (unsigned)torch_get(), (unsigned)lcd_backlight_get(),
-                   (unsigned)kpled_on, (unsigned)g_charger,
+                   (unsigned)kpd_led_diag(), (unsigned)g_charger,
                    (unsigned)g_vbat_mv, (unsigned)lcd_read_id());
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         usb_printf("STATE2 hs=%u sd=%u/%u audvol=%u\n",
@@ -1752,8 +1768,16 @@ static void usb_handle_line(char *line) {
         usb_printf("TORCH=%u\n", (uint32_t)torch_get());
 #endif
     } else if (line[0] == 'l' && line[1] == '\0') {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        /* KPLED is owned by ui_power in FLASH builds: 'l' no
+         * longer toggles it, it re-applies the resolved state
+         * and reports it (diag mirror kept in kpled_on). */
+        ui_power_apply_kpd_led();
+        kpled_on = kpd_led_diag();
+#else
         kpled_on ^= 1u;
         PMU_KPLED_CON0 = kpled_on ? 3u : 0u;
+#endif
         usb_printf("KPLED=%u\n", (uint32_t)kpled_on);
 #ifndef RAM_SCHED_TEST
     } else if (line[0] == 's' && line[1] == 'c' && line[2] == 'a' && line[3] == 'n') {
@@ -1845,7 +1869,7 @@ static void handle_usb_cmd(void) {
     }
 }
 
-/* UI lives in services/ (ui_homescreen + ui_kit drawer shell);
+/* UI lives in services/ (ui_core/ui_input/ui_power/ui_shell spec UI);
  * main() only boots it via ui_app_init() below. */
 
 
@@ -1943,7 +1967,9 @@ int main(void) {
     CLKGATE_CTL2_CLR = CLKGATE_CTL2_PWM | CLKGATE_CTL2_GPT | CLKGATE_CTL2_AUXADC;
     GPT4_CON = 1u;
 
-    /* Illuminate KPLED early as hardware heartbeat (backlight stays off). */
+    /* Illuminate KPLED early (backlight stays off) until
+     * ui_power takes ownership in ui_power_init() on FLASH
+     * builds; RAM diag builds keep this lamp + heartbeat blink. */
     kpled_on = 1u;
     PMU_KPLED_CON0 = 3u;
 
@@ -1984,7 +2010,8 @@ int main(void) {
         backlight_set(lv);
         delay_ms(22u);
     }
-    PMU_KPLED_CON0 = 3u;
+    /* KPLED already lit by the early boot write above; ui_power
+     * applies its resolved state from ui_power_init() on. */
 #ifndef RAM_SCHED_TEST
     kpd_init();
 #endif
@@ -2010,8 +2037,10 @@ int main(void) {
 
     /* ---- Superloop fallback (scheduler builds start tasks and
      * never return here; see ENABLE_SCHEDULER block below) ----
-     * USB service/commands every iteration, KPLED heartbeat every
-     * 500 ms, battery+charger poll every 2 s, keypad poll (FLASH). */
+     * USB service/commands every iteration, 500 ms software tick,
+     * battery+charger poll every 2 s, keypad poll (FLASH). KPLED is
+     * owned by ui_power in FLASH builds; RAM diag builds (no
+     * ui_power linked) blink it from the heartbeat paths below. */
     auxadc_init();
     dbg_stage = 4u;
     boot_usb_log("superloop");
@@ -2055,6 +2084,15 @@ int main(void) {
         dbg_stage = 10u;
         boot_usb_log("scheduler-returned");
     }
+#endif
+#if defined(FLASH_BUILD) && !defined(ENABLE_SCHEDULER) && !defined(RAM_SCHED_TEST)
+    /* Superloop fallback: the spec-UI backbuffer lives in PSRAM, which
+     * needs EMI_REMAP=3 + vectors at 0x0 (irq_init). The scheduler block
+     * above does this; mirror it here so the fallback build's UI flush
+     * does not write into the BROM boot-code window at 0x0. */
+    irq_init();
+    irq_register_gpt(gpt_tick_isr);
+    boot_usb_log("irq-init-superloop");
 #endif
     {
         uint32_t last_hb = gpt4_now();
@@ -2103,8 +2141,11 @@ int main(void) {
                 last_hb = now;
                 g_sw_tick++;
                 dbg_run_mask |= 1u;
+#if !defined(FLASH_BUILD) || defined(RAM_SCHED_TEST)
+                /* RAM diag builds have no ui_power owner. */
                 kpled_on ^= 1u;
                 PMU_KPLED_CON0 = kpled_on ? 3u : 0u;
+#endif
             }
             if ((uint32_t)(now - last_bat) >= 2000u * GPT4_TICKS_MS) {
                 uint8_t chg;
@@ -2147,7 +2188,10 @@ int main(void) {
  *  FreeRTOS Tasks
  * ======================================================================== */
 
-/* Heartbeat: toggle KPLED every 500 ms. */
+/* Heartbeat: 500 ms software tick (g_sw_tick/g_run_hb). The
+ * KPLED blink moved to ui_power in FLASH builds (it applies
+ * mode/power-state there); RAM_SCHED_TEST links no ui_power,
+ * so the diag blink remains only in that build. */
 static void vHeartbeatTask(void *pvParameters) {
     (void)pvParameters;
     static TickType_t last_wake = 0u;
@@ -2156,8 +2200,10 @@ static void vHeartbeatTask(void *pvParameters) {
         dbg_run_mask |= 1u;
         g_run_hb++;
         g_sw_tick++;
+#if !defined(FLASH_BUILD) || defined(RAM_SCHED_TEST)
         kpled_on ^= 1u;
         PMU_KPLED_CON0 = kpled_on ? 3u : 0u;
+#endif
         TASK_LOOP_END();
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(500u));
     }
@@ -2230,10 +2276,8 @@ static void vUITask(void *pvParameters) {
             os_log("KPD", "%s %s", kpd_key_name(ev.key), ev.pressed ? "dn" : "up");
             kpd_ring_push(&ev);
             ui_app_on_kpd(&ev);
-            if (ev.pressed && ev.key == KEY_0) {
-                kpled_on ^= 1u;
-                PMU_KPLED_CON0 = kpled_on ? 3u : 0u;
-            }
+            /* No KPLED toggling here (ui_power owns it): a KEY_0
+             * press lights AUTO via the shell's keypress path. */
         }
 #ifndef RAM_SCHED_TEST
         ui_app_tick();   /* single LCD writer: UI-task context (stage 2) */

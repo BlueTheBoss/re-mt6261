@@ -104,7 +104,12 @@ void audio_mute(void) {
     GPIO_DOUT_CLR(GPIO_AUDIO_PA_PIN) = (1u << GPIO_AUDIO_PA_PIN);
     PMU_SPK_CON0 &= (uint16_t)~SPK_CON0_EN;
     PMU_SPK_CON7 &= (uint16_t)~0x0100u;
-    audio_inited = 0u;   /* AFE writes removed, see audio_init (F11) */
+    /* Keep audio_inited set (perf fix): audio_beep() used to call
+     * audio_mute() after every tone, so the next keypress feedback
+     * re-ran audio_init() including ~30 ms of settle delays.
+     * The amp itself is off (EN clear above); the cached init state
+     * only skips the register re-programming. audio_init() remains
+     * idempotent via audio_inited. */
 }
 
 /* Square-wave key tone. The PMU speaker amp is switched at the tone rate
@@ -124,6 +129,7 @@ void audio_beep(uint16_t freq_hz, uint16_t dur_ms) {
     if (cycles > 4000u) cycles = 4000u;
 
     GPIO_DOUT_SET(GPIO_AUDIO_PA_PIN) = (1u << GPIO_AUDIO_PA_PIN);
+    PMU_SPK_CON7 |= 0x0100u;   /* bias/PG: cleared by audio_mute, cached init skips re-assert (bug-hunt fix) */
     PMU_SPK_CON0 = (uint16_t)((PMU_SPK_CON0 & (uint16_t)~SPK_VOL_MASK) |
                               SPK_CON0_EN | (uint16_t)((spk_vol & 3u) << 4));
 
@@ -135,13 +141,14 @@ void audio_beep(uint16_t freq_hz, uint16_t dur_ms) {
         }
     }
 
-    audio_mute();   /* amp was left ON forever after every tone (audit) */
+    audio_mute();   /* amp off after the tone; cached init kept (perf fix) */
 }
 
 /* Short square-wave "tick" for key feedback (~2 ms, 1 kHz). */
 void audio_click(void) {
     if (!audio_inited) audio_init();
 
+    PMU_SPK_CON7 |= 0x0100u;
     PMU_SPK_CON0 = (uint16_t)((PMU_SPK_CON0 & (uint16_t)~SPK_VOL_MASK) |
                               SPK_CON0_EN | (uint16_t)((spk_vol & 3u) << 4));
     for (uint8_t i = 0u; i < 4u; i++) {

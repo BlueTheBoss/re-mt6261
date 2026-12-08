@@ -1,144 +1,147 @@
-# Design language — Lava A3 UI (128×160 RGB565)
+# Design — Lava A3 hybrid UI (128×160 RGB565)
 
-Source of truth for the shipped UI (`services/ui_homescreen.c`,
-`services/ui_kit.c`, `services/ui_app.c`, `services/ui_neobrutal.c`).
-Updated for UI cleanup stages 1–4 + app deletion (`0b0136c`):
-homescreen + empty drawer shell only; all app pages deleted; deck
-cards visual-only (OK/digits open the drawer); theme cycling has no
-UI entry point.
+**Old design language, new engine and features.** Visuals follow the
+retired neobrutalist homescreen/drawer (`ui_homescreen`, `ui_kit`,
+`ui_neobrutal`, `ui_theme` — deleted files, geometry/token reference
+only via git history); underneath sits the spec UI implemented
+2026-12-08 from the master spec
+(`lava_a3_custom_os_premium_ui_system_agent_spec.md` §§1–9):
+scene stack, Settings tree, Files/Hex, Signal, Stopwatch, About,
+Text/T9, Quick Sheet, Power Menu, lock/power states, battery gauge.
 
-## Canvas & grid
+Status (2026-12-09): **HW-verified working** — the user flashed and
+ran it; slow-UI freeze fixed (UI task stack 224→384w, diff-suppressed
+flush, audio init caching). Builds + 57-shot PC simulator verified.
 
-- Panel: **128 × 160 px**, RGB565, portrait.
-- Macro-grid: **8 px** (16 × 20 tiles); micro-spacing **4 px**.
-  All layout is integer pixels; **no floating point anywhere**.
-- Safe margins: content starts at `x=4`, cards end at `x=124`.
-- Rendering is **immediate-mode PIO** (no framebuffer): full-screen
-  redraws cost tens of ms. Redraws must be dirty-region based;
-  periodic refresh budget ≤ ~50 ms per tick.
+## Files (all in `firmware/services/` unless noted)
 
-## Color tokens (RGB565)
+| File | Role |
+|---|---|
+| `ui_core.h/.c` | Renderer: PSRAM backbuffer (40,960 B) + snapshot + on-screen mirror in `.psram_bss`, dirty-rect coalescer (max 4, >65% collapses), **diff-suppressed flush** (`ui_flush_dirty_diff`: unchanged frames cost zero bus time; changed frames push only differing row runs in 32-row yielding bands), clip stack (depth 4), view offset for transitions, 4 themes (old tokens `ink/bar_bg/bar_text/accent2` added), MICRO/BODY/HERO fonts, neobrutalist primitives (`ui_draw_card_nb`, `ui_draw_card_elev`, `ui_draw_button_nb`, `ui_fill_string_box`, `ui_draw_box_border`), chamfer/Bayer/2-bit-AA primitives, gamma backlight fade, FB audio/haptic sequencer, **motion core** (ease-out/inout/spring Q8 curves, `ui_glide_t` pill glide 80 ms ease-out, `ui_press_step` press physics, boot timing API, progress/segment bars) |
+| `ui_input.h/.c` | Key FSM (PRESS/REPEAT/LONG/RELEASE, spec 4.1 timings, 12 s stuck guard, 16-slot ring) + multi-tap T9 engine with symbol picker |
+| `ui_power.h/.c` | Battery gauge (2 s samples, EMA `(7f+r)/8`, −120 mV charge offset, OCV LUT 3400–4180 mV, directional hysteresis), ACTIVE/DIMMED/SLEEP timeouts, **sequenced panel sleep/wake** (fade completes before `0x28`; `0x29` then fade-up; idempotent in `hal/lcd.c`), first-click wake/swallow law, lock flag, clean shutdown, safe mode, A/B CRC `sys_cfg_t`, **KPLED single owner** (`ui_set_kpd_led_mode` AUTO/ON/OFF; AUTO = ACTIVE + 3 s activity hold; OFF in DIMMED/SLEEP in AUTO) |
+| `ui_shell.c` + `ui_app.h` | Scene stack (max 8, 140 ms slides with incoming-strip masking), chrome (brand status bar / 130 px viewport / button softkeys), screens, overlays (bottom toast, banner, OSD, modals, quick sheet, power menu), background services (torch/stopwatch strip), boot splash (~1.1 s, skippable), USB screenshot (yielding), panic screen. Keeps the `ui_app_init/tick/on_kpd` glue `main.c` calls |
 
-Three runtime themes (`ui_theme_t` in `ui_theme.h`).
-`ui_theme_cycle()`/`ui_theme_set()` remain in `ui_neobrutal.c` but
-have **no UI entry point** (SETUP page deleted); boot default is
-CYBER. The LSK theme-cycle fallback in `ui_homescreen.c` is
-unreachable under shipped HAL wiring (`open_drawer` set):
+Rules honored in all four files: zero `float`/`double`, zero
+`malloc`/`free`, zero `delay_ms()` in UI paths (grep-verified), idle
+draw rate 0 FPS (redraw only on state/animation change; unchanged
+recompositions skip the LCD bus entirely via the diff flush).
 
-| Token | CYBER (default) | PAPER | DMG |
-|---|---|---|---|
-| `bg` (canvas) | `#181818` | `#F4F1EA` | `#9BBC0F` |
-| `surface` (cards) | `#262B33` | `#FFFFFF` | `#8BAC0F` |
-| `accent` (focus) | `#FF8200` | `#B8FF00` | `#0F380F` |
-| `accent2` (secondary) | `#00E5FF` | `#E63A36` | `#306230` |
-| `ink` (borders/shadow) | `#000000` | `#111111` | `#0F380F` |
-| `text` | `#F4F1EA` | `#111111` | `#0F380F` |
-| `text_inv` (on accent) | `#111111` | `#111111` | `#9BBC0F` |
-| `bar_bg` | `#0A0A0A` | `#111111` | `#0F380F` |
-| `bar_text` | `#FF8200` | `#B8FF00` | `#9BBC0F` |
+## Look & motion (final hybrid)
 
-Color conversion: `RGB565 = ((r>>3)<<11) | ((g>>2)<<5) | (b>>3)`
-(`HTML2COLOR` in `gfx.h`).
+- **Status bar:** `LAVA A3` wordmark + battery icon only (R-02
+  invariant); readout optional left of icon. Rim highlight row at
+  y=14 under the ink line.
+- **Home:** clock card (BODY clock in old box, date, divider,
+  `BAT/SD/AUX` telemetry), service strip (`NO TRACK` / `TMR` /
+  `TORCH ON` + spectrum + segmented progress), app-deck tiles
+  (38×42, corner brackets, press shift, FILES ghost, position
+  dots). LEFT/RIGHT glide focus (wrap snaps), digits select+launch,
+  OK launches **on release**, LSK opens drawer, RSK toggles torch.
+- **Drawer:** accent `APPS` header bar + list rows (5 visible,
+  gliding pill). List-only (grid mode removed).
+- **Softkeys:** 38×20 neo-brutal buttons at y138; empty label =
+  no pill (plain strip). Pressed follows held key; TORCH focused
+  while torch on (not while locked).
+- **Boot:** emblem (fade lut stages + spring settle), wordmark,
+  segmented progress, HERO percent; any key skips (held-key poll);
+  keys are gated behind the splash. Anim OFF → straight home;
+  REDUCED → 550 ms.
+- **Motion:** scene slides 140 ms (incoming strip bg-masked),
+  list/deck/settings pills glide 80 ms ease-out, modal/sheet
+  entrances slide +8 px, toast slides up at bottom (y124),
+  banner slides, deck press shifts 0–2 px via `ui_press_step`.
+  Close animations for modals/banner/toast are snap+remount
+  (known gap, see deviations).
+- **Power visuals:** DIMMED fades to level 1, SLEEP fades to 0
+  then panel off after 320 ms, wake = panel on + 160 ms fade-up.
+  Critical strip retitles to `CHARGING`/`CHARGED - FULL` (ok
+  color) while on charger. Battery segments round (`(pct*4+50)/100`,
+  min 1).
 
-## Typography
+## Hardware adaptations (where the spec met this board)
 
-- Built-in 5×7 1-bit font, **6 px advance / char at scale 1**,
-  7 px line height (9–11 px pitch in homescreen telemetry/value boxes).
-- `font_pixel_sm` = scale 1 — labels, cards, softkeys, menus.
-- `font_pixel_lg` = scale 2 — clock (`HH:MM`, ~60 px wide).
-- All-caps labels; values right-aligned in fixed columns
-  (homescreen telemetry x94 w24, `paint_tel_value`).
+- **Backbuffer in PSRAM, not SRAM**: SYSRAM ends at `0x7000B000`
+  (12 KB usable) — framebuffers + mirror + shell scratch live in
+  the `.psram_bss` section (`boot/flash.ld` PSRAM region
+  `0x80000–0x300000`, avoiding vectors at `0x0` and modem staging
+  at `0x3FB000`), mapped lazily by setting `EMI_REMAP=3`. The
+  superloop fallback build calls `irq_init()` for the same reason.
+  **Rule:** any new shell static >~16 B goes to `.psram_bss`;
+  small init-gated flags stay in SRAM (`.psram_bss` is `NOLOAD` —
+  C initializers there are discarded, so PSRAM statics must be
+  explicitly initialized after `ui_core_init()` maps the window).
+  SVC stack assert margin is **exactly 1024 B** — see Deviations.
+- **Endianness**: `lcd_push_pixels()` sends native RGB565 hi-byte
+  first, so `UI_LCD_BIG_ENDIAN` defaults to 0 and theme tokens are
+  stored native.
+- **Backlight**: gamma LUT (0–10 → duty 0–255) maps to the 3-bit
+  ISINK steps with ceil-to-step-1, so DIMMED (user level 1) is
+  visible instead of rounding to off.
+- **Panel sleep**: `0x28/0x29` sequenced with fades only. SLPIN
+  (0x10)/SLPOUT (~120 ms) deferred — no proven sender exists in
+  `hal/lcd.c`; needs HW timing proof on both panels.
+- **KPLED ownership**: `ui_power` is the sole writer in FLASH
+  builds (heartbeat toggling removed; `kernel/tasks.c` fault
+  strobes still write it — corruption paths only). RAM diag
+  builds keep the strobe (no `ui_power` linked there).
+- **Fonts**: MICRO/BODY are the 5×7 table (BODY = 6×9 synthesis);
+  punctuation past `Z` was authored after simulator screenshots
+  showed `?` glyphs. `[`/`]` render like parens at 5×7, so UI
+  strings avoid brackets (`ON`/`OFF`, `BIN`, `OPTS`, `SEL`).
+  Lowercase folds to uppercase in MICRO/BODY (T9 badges read
+  `LOW/CAP1/CAP/123` semantics via glyphs only — see Deviations).
+- **HAL key enum renamed** `KEY_*` → `KPD_KEY_*`
+  (`hal/keypad.h/.c`, `main.c`) so it can coexist with `ui_core.h`'s
+  `ui_key_t` enumerators in one translation unit.
 
-## Components
+## Known deviations / not-yet-possible
 
-- **Card**: flat fill + **2 px solid ink border** (double-drawn
-  1 px boxes) + `(+2,+2)` hard drop shadow in ink. Corner radius 0.
-  Shadows paint exposed SE strips only; faces fill interior only.
-- **Button**: card style; focused = `accent` fill + `text_inv` text.
-  Pressed state shifts fill `(+2,+2)` covering the shadow
-  (tactile press-into-shadow); only the vacated NW L-strips are
-  cleared to `bg`.
-- **Status bar** (top, 16 px): `bar_bg` fill, 2 px ink rule at y=14.
-  Left: brand `LAVA A3`. Right: battery outline (18×9) + nub +
-  0–4 segment fill. (SD/AUX state lives in the clock-hero telemetry
-  column, not the bar.) Steady-state updates repaint only the
-  battery interior rect.
-- **App deck**: 3 visible cards (fp 38×42, 3 px gap, hard-cut
-  window) over 5 visual-only deck entries (MUSIC/FILES/CAM/DIAG/
-  SETUP labels+icons remain; none launches a page — OK/digits open
-  the empty drawer); focused card uses accent + corner brackets;
-  position dots at y135; 16×16 icon, label below.
-- **Softkey bar**: three buttons (APPS / OPEN / TORCH on home) at y=138, h=20.
-  Drawer shows BACK/blank/blank. No other screens exist.
-- **Toast**: accent card (96×18) near top, single-step, expires
-  after 2.1 s; expiry repaints only the widgets underneath.
-- **Now-playing strip**: state icon (PLAY/PAUSE/STOP-ghost), track
-  title, 8-band mini spectrum (attack instant, release 1 px/tick,
-  peak-hold dots), 18-segment progress (delta-painted). Rendered only —
-  `hal_playing()` is always false and `hal_get_track()` always
-  returns NO TRACK/0%/static bands, so it never plays.
+- **Settings persistence is RAM-only**: `sys_cfg_t` A/B slot +
+  CRC logic is complete, but HAL NOR writes are still disabled
+  (`nor_program` returns −1 until the SFI path is HW-proven), so
+  `sys_cfg_save()` fails honestly and the UI toasts
+  `NOT SAVED (NOR RO)`. Settings reset on reboot for now.
+- **SVC stack margin is exactly 1024 B** (assert minimum):
+  re-measure the UI task high-water mark on hardware (`tasks`
+  console) after the 384w bump; trim or PSRAM-move statics before
+  adding more SRAM state.
+- **Exit animations snap**: modals/sheet/quick/power close and
+  banner/toast expiry repaint via remount (correct, not animated).
+  Overlay dimming uses Bayer 2×2 only (no 4×4 gradient dither).
+- **SD is read-only + root-only** (current HAL): Files has no
+  subdirs/rename; Hex pages the first 512 B; Format/Eject are
+  toasts. Screenshot streams BMP over USB CDC (no SD write path).
+- **USB mode** is CDC-only in this firmware (Mass Storage row
+  toasts and stays CDC); stock composite CDC+MSC is not reproduced.
+- **Vibration**: FB vibe slots toggle the PMU VIBR LDO rail, but no
+  motor is populated on this unit (STOCK_RE P5) — no felt effect.
+- **Audio**: FB tones use `audio_beep` with cached amp init
+  (CON7 bias re-asserted per beep); there is no PCM playback path
+  yet, so the media archetype ships as the Signal (VBAT
+  oscilloscope) screen instead of a music player. The service
+  strip spectrum is stopwatch-derived, not audio.
+- **Charge-done** uses a proxy (`charging && filt ≥ 4150 mV`):
+  `mt6261.h` names no PMU charge-done bit.
+- **Off-charge screen** renders whenever `ui_power` reports
+  `PWR_OFF_CHARGING`/`PWR_NO_POWER_TRICKLE`, but nothing enables
+  off-charge mode yet (boot-flow work); no pulse/peek interaction.
+- **Last Crash** reads `crash_rec`, which `main.c` copies and
+  clears before `ui_app_init`, so it shows `NO CRASH REC` after
+  normal boots until `main.c` exposes a getter. `ui_panic_show`
+  has no caller yet.
+- **Home clock** uses FONT_BODY in the old box (FONT_HERO would
+  clip); mascot deck removed with the old `home_deck` modes
+  (field retained in `sys_cfg_t` for compatibility, ignored).
+- **T9 alpha** folds to uppercase glyphs; the only live prompts
+  are numeric time/date.
 
-Layout map (homescreen): status bar y0–15 · clock hero (4,20,120×38,
-divider x72, telemetry BAT/SD/AUX column) · now-playing (4,62,120×26) ·
-deck (y92, h42) · dots y135 · softkeys (y138, h20). The drawer
-uses the unified frame: status bar · header card (4,18,120×18)
-'APPS' · body y38–137 ('NO APPS') · softkeys y138. No leaf pages.
+## PC simulator
 
-## Iconography
-
-- 16×16 1-bit sprites, MSB-first rows, 32 B each, `const` in
-  `.rodata` (XIP NOR flash, **0 B RAM**): MUSIC, FILES, CAM,
-  DIAG, SETUP (see `ui_icons.h`); rendered as horizontal runs.
-- 8×8 micro icons: PLAY (triangle), PAUSE (bars), STOP (hollow
-  square = idle/no-track ghost state).
-- Icons render in the current text color (fg per state).
-
-## Interaction rules
-
-- **Deck navigation**: LEFT/RIGHT cycle apps (wrap-around);
-  digits 1–5 select + open the (empty) drawer immediately (press).
-  UP/DOWN open the drawer.
-- **OK**: press = button shift (visual), **release = open drawer**.
-- **LSK**: open app drawer (APPS). Theme selection is on the
-  SETUP page — deleted; no theme-selection UI exists now (§Color tokens).
-- **RSK / torch switch**: toggle torch + toast `[TORCH: ON/OFF]`
-  (fires on release; torch state read from `torch_get()`).
-- **Drawer** (empty shell): APPS header + NO APPS + BACK softkey;
-  END press or LSK release → home; all other keys no-op.
-- **Pages**: none. Navigation is HOME ↔ DRAWER only; END on the
-  homescreen is ignored. Unmapped keys are ignored everywhere.
-- Homescreen actions give immediate feedback (shift, toast, or
-  screen change); in the empty drawer, other keys are silent
-  no-ops by design.
-
-## Data bindings (HAL hooks)
-
-Battery % from VBAT mV (3400→0 %, 4200→100 %); SD/AUX fields from
-FS mount state / headset-detect GPIO; clock from RTC BCD registers
-with uptime fallback pre-RTC-init. Torch = GPIO1 (single source:
-`torch_get()`), HW-verified. No pages bind to probes anymore;
-deleted-page functions survive only as USB-console/HAL paths:
-SD `sd` cmd, AUXADC `v`, peek/poke `p`/`w`, camera `cam9`, I2C
-`scan` (`main.c`). `hal/fm.c`/`hal/btif.c` remain linked with no
-UI caller (future bring-up).
-
-## Performance notes (why dirty regions exist)
-
-PIO pushes pace at 24 GPT4 ticks/byte (ST7735S) ≈ 1.84 µs/px;
-a full 128×160 repaint costs ~38 ms, so sent-pixel count is the
-budget. Rules (UI cleanup stages 1–3):
-
-- Chrome on screen entry only; steady-state = value boxes / rows /
-  slots whose cached content actually changed (idle tick: 0 px).
-  Steady-state drawer updates: battery interior only.
-- Single LCD writer: UI-task tick (50 ms loop, decimated 125 ms
-  homescreen sampling decimated to 125 ms in
-  `ui_homescreen_tick`; drawer battery repainted only on segment
-  change) or superloop (`ui_app_tick` every iteration).
-  The BAT task never draws.
-- Batched fills/string writes (no per-pixel windows); icons as
-  horizontal runs; shadows as exposed strips.
-- Task stacks sized from measured watermarks (`tasks` command):
-  HB 56w / BAT 64w / UI 224w (peak 131w) / USB 256w (peak 172w).
-  Undersizing either UI or USB stack wedges the scheduler via the
-  switch-away canary — keep >40% margin over measured peaks.
+`simulator/` (host-only, never linked into firmware) compiles the
+real UI sources against stub HALs, drives scripted key/battery/RTC
+sequences, and screenshots the panel stub — including frame
+sequences for boot, deck/list glides, scene transitions, and the
+pressed state: `make -C simulator run` → `simulator/out/*.png`
+(57 shots), `contact_sheet.png`, `index.html`. Use it to preview
+every screen before flashing.

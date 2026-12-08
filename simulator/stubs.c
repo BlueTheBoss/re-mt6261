@@ -1,0 +1,276 @@
+/* Host stub implementations of the HAL/Kernel surface used by the UI.
+ * The panel stub records exactly what lcd_set_window/lcd_push_pixels
+ * would send to the ST7735S/GC9106, so screenshots validate the real
+ * dirty-rect flush path, not just the backbuffer. */
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "sim_harness.h"
+#include "hal/lcd.h"
+#include "hal/sd.h"
+#include "hal/audio.h"
+#include "hal/torch.h"
+#include "hal/headset.h"
+#include "hal/nor.h"
+#include "hal/usb_serial.h"
+#include "services/log.h"
+
+/* Globals owned by main.c in the real firmware. */
+uint32_t g_vbat_mv = 0;
+uint8_t g_charger = 0;
+
+/* crash_rec: layout mirrors main.c/ui_shell.c shell_crash_t; zeroed
+ * (magic=0) matches post-boot state after main.c copies+clears it. */
+struct {
+    uint32_t magic, spsr, lr, pc, sp, type, cpsr;
+    uint32_t regs[13];
+    uint32_t tcb, nesting, tick;
+} crash_rec;
+
+uint16_t sim_panel[128 * 160];
+uint8_t sim_bl_level = 4;
+int sim_display_on = 1;
+int sim_headset = 0;
+int sim_usb_connected = 1;
+uint8_t sim_usb_capture[16384];
+uint32_t sim_usb_capture_len = 0;
+int sim_beep_count = 0;
+
+static uint16_t win_x0, win_y0, win_x1, win_y1, cur_x, cur_y;
+static uint8_t torch_state;
+static uint8_t audio_vol = 3;
+
+/* ---------------- LCD stub ---------------- */
+lcd_panel_t lcd_init(void) { return LCD_PANEL_ST7735S; }
+lcd_panel_t lcd_init_forced(lcd_panel_t panel) { (void)panel; return LCD_PANEL_ST7735S; }
+void lcd_display_on(void) { sim_display_on = 1; }
+void lcd_display_off(void) { sim_display_on = 0; }
+uint16_t lcd_read_id(void) { return 0x89F0u; }
+uint8_t lcd_read_gpio47(void) { return 0; }
+
+void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
+{
+    win_x0 = cur_x = x0;
+    win_y0 = cur_y = y0;
+    win_x1 = x1;
+    win_y1 = y1;
+}
+
+static void panel_put(uint16_t c)
+{
+    if (cur_x <= win_x1 && cur_y <= win_y1 && cur_x < 128 && cur_y < 160)
+        sim_panel[cur_y * 128 + cur_x] = c;
+    if (++cur_x > win_x1) {
+        cur_x = win_x0;
+        cur_y++;
+    }
+}
+
+void lcd_push_pixels(const uint16_t *px, uint32_t count)
+{
+    while (count--)
+        panel_put(*px++);
+}
+
+void lcd_push_solid(uint16_t col, uint32_t count)
+{
+    while (count--)
+        panel_put(col);
+}
+
+void lcd_write_rgb565(uint8_t hi, uint8_t lo)
+{
+    panel_put((uint16_t)((hi << 8) | lo));
+}
+
+void lcd_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t rgb565)
+{
+    for (uint32_t j = y; j < (uint32_t)y + h && j < 160; j++)
+        for (uint32_t i = x; i < (uint32_t)x + w && i < 128; i++)
+            sim_panel[j * 128 + i] = rgb565;
+}
+
+void lcd_clear(uint16_t rgb565) { lcd_fill_rect(0, 0, 128, 160, rgb565); }
+void lcd_clear_pio(uint16_t rgb565) { lcd_clear(rgb565); }
+void lcd_refresh_bus(void) { }
+void lcd_set_dma(uint8_t enable) { (void)enable; }
+uint8_t lcd_dma_enabled(void) { return 0; }
+uint32_t lcd_dma_timeouts(void) { return 0; }
+void lcd_read_reg(uint8_t cmd, uint8_t *out, uint8_t n)
+{
+    (void)cmd;
+    memset(out, 0, n);
+}
+void lcd_set_sif_pace(uint32_t ticks) { (void)ticks; }
+uint32_t lcd_get_sif_pace(void) { return 24; }
+
+void lcd_backlight_set(uint8_t level)
+{
+    sim_bl_level = (uint8_t)(level & 0x7u);
+}
+uint8_t lcd_backlight_get(void) { return sim_bl_level; }
+
+/* Panic-screen path only: box placeholder glyphs (not in shot list). */
+void lcd_draw_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg, uint8_t scale)
+{
+    if (!scale) scale = 1;
+    for (uint32_t j = 0; j < 7u * scale; j++)
+        for (uint32_t i = 0; i < 5u * scale; i++) {
+            uint32_t px = x + i, py = y + j;
+            if (px < 128 && py < 160)
+                sim_panel[py * 128 + px] =
+                    ((i == 0 || j == 0 || i + 1 == 5u * scale || j + 1 == 7u * scale) ||
+                     ((i + j) % (uint32_t)(c ? (unsigned char)c : 1) == 0)) ? fg : bg;
+        }
+}
+
+void lcd_draw_string(uint16_t x, uint16_t y, const char *s, uint16_t fg, uint16_t bg, uint8_t scale)
+{
+    while (*s && x < 120) {
+        lcd_draw_char(x, y, *s++, fg, bg, scale);
+        x = (uint16_t)(x + 6u * (scale ? scale : 1));
+    }
+}
+
+const uint8_t *lcd_font5x7_glyph(char c)
+{
+    static const uint8_t box[5] = { 0x7F, 0x41, 0x41, 0x41, 0x7F };
+    (void)c;
+    return box;
+}
+
+/* ---------------- SD stub (fake card, root dir only) ---------------- */
+sd_info_t g_sd;
+
+int sd_init(void)
+{
+    static const char *names[4] = { "DEMO.TXT", "MUSIC002.WAV", "README.TXT", "PHOTO001.BIN" };
+    static const uint32_t sizes[4] = { 1234u, 204800u, 512u, 40960u };
+    memset(&g_sd, 0, sizeof(g_sd));
+    g_sd.present = 1;
+    g_sd.mounted = 1;
+    g_sd.sdhc = 1;
+    g_sd.mb_total = 30435u;
+    g_sd.file_cnt = 4;
+    for (int i = 0; i < 4; i++) {
+        size_t n = strlen(names[i]);
+        if (n > 12) n = 12;
+        memcpy(g_sd.files[i].name, names[i], n);
+        g_sd.files[i].name[n] = '\0';
+        g_sd.files[i].size = sizes[i];
+        g_sd.files[i].first_clus = (uint32_t)(10 + i * 7);
+        g_sd.files[i].is_dir = 0;
+    }
+    return 0;
+}
+
+int sd_read_sector(uint32_t lba, uint8_t *buf512)
+{
+    for (int i = 0; i < 512; i++)
+        buf512[i] = (uint8_t)(lba * 131u + (uint32_t)i * 7u);
+    if (lba == 0) {
+        buf512[510] = 0x55u;
+        buf512[511] = 0xAAu;
+        buf512[446 + 4] = 0x0Cu; /* FAT32 LBA part type */
+    }
+    return 0;
+}
+
+int sd_read_file_head(uint8_t file_idx, uint8_t *buf512)
+{
+    static const char text[] =
+        "SIMULATOR FILE HEAD\n"
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ\n"
+        "The quick brown fox jumps over the lazy dog.\n";
+    size_t n = strlen(text);
+    for (int i = 0; i < 512; i++) {
+        uint8_t b = (i < (int)n) ? (uint8_t)text[i]
+                                 : (uint8_t)(file_idx * 17u + (uint32_t)i);
+        buf512[i] = b;
+    }
+    return 0;
+}
+
+/* ---------------- Audio / torch / headset stubs ---------------- */
+void audio_init(void) { }
+void audio_mute(void) { }
+void audio_beep(uint16_t freq_hz, uint16_t dur_ms)
+{
+    (void)freq_hz; (void)dur_ms;
+    sim_beep_count++;
+}
+void audio_click(void) { sim_beep_count++; }
+void audio_notify(int connected) { (void)connected; sim_beep_count++; }
+void audio_chime(void) { sim_beep_count++; }
+void audio_set_volume(uint8_t vol) { audio_vol = (uint8_t)(vol > 3u ? 3u : vol); }
+uint8_t audio_get_volume(void) { return audio_vol; }
+void audio_selftest(void) { }
+
+void torch_set(uint8_t on) { torch_state = on ? 1u : 0u; }
+uint8_t torch_get(void) { return torch_state; }
+void torch_toggle(void) { torch_state = (uint8_t)!torch_state; }
+
+int headset_present(void) { return sim_headset; }
+
+/* ---------------- NOR stub (erased, writes disabled like HAL) ---------------- */
+int nor_read(uint32_t off, void *buf, uint32_t len)
+{
+    (void)off;
+    memset(buf, 0xFF, len);
+    return 0;
+}
+uint32_t nor_jedec(void) { return 0; }
+int nor_sector_erase(uint32_t off) { (void)off; return -1; }
+int nor_program(uint32_t off, const void *buf, uint32_t len)
+{
+    (void)off; (void)buf; (void)len;
+    return -1;
+}
+
+/* ---------------- USB stub ---------------- */
+void usb_serial_init(void) { }
+void usb_service(void) { }
+int usb_is_connected(void) { return sim_usb_connected; }
+int usb_is_configured(void) { return sim_usb_connected; }
+void usb_flush(void) { }
+void usb_putc(char c) { (void)c; }
+void usb_write_raw(const uint8_t *data, uint32_t len)
+{
+    uint32_t room = (uint32_t)sizeof(sim_usb_capture) - sim_usb_capture_len;
+    uint32_t n = len < room ? len : room;
+    memcpy(sim_usb_capture + sim_usb_capture_len, data, n);
+    sim_usb_capture_len += n;
+}
+void usb_puts(const char *s) { (void)s; }
+int usb_available(void) { return 0; }
+int usb_getc(void) { return -1; }
+void usb_printf(const char *fmt, ...)
+{
+    if (!getenv("SIM_VERBOSE")) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+}
+void usb_debug_dump(void) { }
+
+/* ---------------- os_log stub ---------------- */
+static uint16_t log_count;
+void os_log_init(void) { log_count = 0; }
+void os_log_clear(void) { log_count = 0; }
+void os_log(const char *tag, const char *fmt, ...)
+{
+    (void)tag; (void)fmt;
+    if (log_count < 0xFFFFu) log_count++;
+}
+uint16_t os_log_count(void) { return log_count; }
+uint32_t os_log_seq_next(void) { return log_count; }
+uint32_t os_log_oldest_seq(void) { return 0; }
+const char *os_log_line(uint16_t idx_from_oldest)
+{
+    (void)idx_from_oldest;
+    return "";
+}
+void os_log_dump_usb(void) { }

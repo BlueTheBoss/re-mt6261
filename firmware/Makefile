@@ -26,7 +26,7 @@ FLASH_SRCS := $(RAM_SRCS) \
               hal/headset.c \
               hal/keypad.c hal/i2c.c hal/btif.c hal/fm.c \
               hal/sd.c hal/audio.c hal/irq.c services/log.c services/lapdm.c \
-              services/gdisp.c services/ui_neobrutal.c services/ui_kit.c services/ui_homescreen.c services/ui_app.c \
+              services/ui_core.c services/ui_input.c services/ui_power.c services/ui_shell.c \
               kernel/port/port.c kernel/port/port_arm.S kernel/port/mem.S kernel/tasks.c kernel/queue.c kernel/semaphore.c
 
 # RAM scheduler test: FLASH_BUILD code linked into the SRAM window with a

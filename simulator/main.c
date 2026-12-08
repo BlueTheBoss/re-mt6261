@@ -1,0 +1,439 @@
+/* Host simulator: drives the real firmware UI (ui_app_init/tick/on_kpd)
+ * with scripted key/timing/battery sequences and screenshots the panel
+ * stub framebuffer after each step. Output: simulator/out/<name>.ppm (+json),
+ * converted to PNG + contact sheet by render.py.
+ *
+ * MMIO trick: the real hal/mt6261.h register macros dereference
+ * absolute 0xA0xxxxxx addresses. We mmap that window anonymously so
+ * GPT4/RTC/PMU/SFI accesses land in RAM; GPT4_DAT is advanced by
+ * sim_advance() to make gpt4_now_ms() return simulated time. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+
+#include "sim_harness.h"
+#include "hal/mt6261.h"
+#include "services/ui_app.h"
+#include "services/ui_core.h"
+#include "services/ui_power.h"
+
+/* Globals owned by main.c in the real firmware, defined by stubs.c. */
+extern uint32_t g_vbat_mv;
+extern uint8_t g_charger;
+
+uint32_t sim_now_ms = 0;
+
+void sim_init_mmio(void)
+{
+    void *p = mmap((void *)(uintptr_t)0xA0000000u, 0x01000000u,
+                   PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
+                   -1, 0);
+    if (p == MAP_FAILED) {
+        perror("mmap MMIO window 0xA0000000");
+        exit(1);
+    }
+    memset(p, 0, 0x01000000u);
+}
+
+void sim_advance(uint32_t ms)
+{
+    while (ms) {
+        uint32_t step = ms >= 10u ? 10u : ms;
+        sim_now_ms += step;
+        GPT4_DAT = sim_now_ms * GPT4_TICKS_MS;
+        ui_app_tick();
+        ms -= step;
+    }
+}
+
+/* Advance `frames` animation frames of `step_ms` each. Semantics are
+ * exactly sim_advance(step_ms) repeated (10 ms UI ticks inside). */
+void sim_advance_frames(int frames, uint32_t step_ms)
+{
+    for (int i = 0; i < frames; i++)
+        sim_advance(step_ms);
+}
+
+void sim_key_down(key_id_t key)
+{
+    struct kpd_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.key = key;
+    ev.pressed = 1;
+    ui_app_on_kpd(&ev);
+}
+
+void sim_key_up(key_id_t key)
+{
+    struct kpd_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.key = key;
+    ev.pressed = 0;
+    ui_app_on_kpd(&ev);
+}
+
+void sim_tap(key_id_t key)
+{
+    sim_key_down(key);
+    sim_advance(40);
+    sim_key_up(key);
+    sim_advance(160);
+}
+
+void sim_hold(key_id_t key, uint32_t hold_ms)
+{
+    sim_key_down(key);
+    sim_advance(hold_ms);
+    sim_key_up(key);
+    sim_advance(120);
+}
+
+void sim_set_battery(uint32_t mv, uint8_t charger)
+{
+    g_vbat_mv = mv;
+    g_charger = charger;
+}
+
+static uint16_t rtc_bcd(uint32_t v)
+{
+    return (uint16_t)(((v / 10u) << 4) | (v % 10u));
+}
+
+void sim_set_rtc(uint32_t hh, uint32_t mm, uint32_t ss,
+                 uint32_t dd, uint32_t mo, uint32_t yy)
+{
+    RTC_TC_HOU = rtc_bcd(hh);
+    RTC_TC_MIN = rtc_bcd(mm);
+    RTC_TC_SEC = rtc_bcd(ss);
+    RTC_TC_DOM = rtc_bcd(dd);
+    RTC_TC_MTH = rtc_bcd(mo);
+    RTC_TC_YEA = rtc_bcd(yy);
+}
+
+static void sim_write_shot(const char *name)
+{
+    char path[256];
+    snprintf(path, sizeof(path), "out/%s.ppm", name);
+    FILE *f = fopen(path, "wb");
+    if (!f) { perror(path); exit(1); }
+    fprintf(f, "P6\n128 160\n255\n");
+    for (int i = 0; i < 128 * 160; i++) {
+        uint16_t c = sim_panel[i];
+        unsigned r = (c >> 11) & 31u, g = (c >> 5) & 63u, b = c & 31u;
+        uint8_t rgb[3];
+        rgb[0] = (uint8_t)((r << 3) | (r >> 2));
+        rgb[1] = (uint8_t)((g << 2) | (g >> 4));
+        rgb[2] = (uint8_t)((b << 3) | (b >> 2));
+        fwrite(rgb, 1, 3, f);
+    }
+    fclose(f);
+    snprintf(path, sizeof(path), "out/%s.json", name);
+    f = fopen(path, "w");
+    if (!f) { perror(path); exit(1); }
+    fprintf(f, "{\"bl_level\":%u,\"display_on\":%d,\"now_ms\":%u,"
+               "\"vbat_mv\":%u,\"charger\":%u,\"headset\":%d}",
+            sim_bl_level, sim_display_on, sim_now_ms,
+            g_vbat_mv, g_charger, sim_headset);
+    fclose(f);
+    printf("shot %-24s t=%ums bl=%u disp=%d vbat=%u chg=%u\n",
+           name, sim_now_ms, sim_bl_level, sim_display_on, g_vbat_mv, g_charger);
+}
+
+void sim_shot(const char *name)
+{
+    sim_write_shot(name);
+}
+
+/* Frame sequence for inspecting motion: <prefix>_00 now, then one frame
+ * every step_ms (33 ms ≈ 30 fps is typical; the scenarios below use
+ * 40 ms). No advance after the final frame. */
+void sim_shot_seq(const char *prefix, int count, uint32_t step_ms)
+{
+    for (int i = 0; i < count; i++) {
+        char name[64];
+        if (i > 0)
+            sim_advance_frames(1, step_ms);
+        snprintf(name, sizeof(name), "%s_%02d", prefix, i);
+        sim_write_shot(name);
+    }
+}
+
+int main(void)
+{
+    mkdir("out", 0777);
+    sim_init_mmio();
+    sim_set_battery(3940u, 0u);
+    sim_set_rtc(19u, 7u, 0u, 8u, 12u, 26u);
+
+    ui_app_init();
+    /* Boot splash (~1100 ms in the premium pass; ui_app_init already drew
+     * frame 1): capture t=0,200,...,1000 ms. The 00_ prefix sorts these
+     * before 01_home_deck in render.py's lexical glob, and the trailing
+     * 500 ms advance keeps shot 01 at exactly t=1500 as before. */
+    sim_shot_seq("00_boot", 6, 200);
+    sim_advance(500);
+    sim_shot("01_home_deck");
+
+    /* Deck focus: RIGHT moves FILES -> SIG (wrap via LEFT x2). */
+    sim_tap(KPD_KEY_RIGHT);
+    sim_shot("02_home_deck_right");
+    sim_tap(KPD_KEY_RIGHT);
+    sim_tap(KPD_KEY_RIGHT); /* TIMER */
+    sim_tap(KPD_KEY_LEFT);  /* SETUP */
+
+    /* Themes (direct public API ui_theme_set). */
+    ui_theme_set(1); sim_advance(500); sim_shot("03_theme_flipper");
+    ui_theme_set(2); sim_advance(500); sim_shot("04_theme_paper");
+    ui_theme_set(3); sim_advance(500); sim_shot("05_theme_phosphor");
+    ui_theme_set(0); sim_advance(500);
+
+    /* Torch toggle on Home (RSK): card highlight + toast. */
+    sim_tap(KPD_KEY_RSK);
+    sim_shot("06_torch_on");
+    sim_tap(KPD_KEY_RSK);
+    sim_advance(1300); /* toast expiry -> remount repaint */
+
+    /* Launcher drawer (list only): LSK opens, DOWN moves. */
+    sim_tap(KPD_KEY_LSK);
+    sim_advance(300);
+    sim_shot("07_launcher_list");
+    sim_tap(KPD_KEY_DOWN);
+    sim_advance(300);
+    sim_shot("08_launcher_focus");
+    sim_tap(KPD_KEY_END); /* go home */
+    sim_advance(300);
+
+    /* Apps via Home digit launch (deterministic):
+     * 1=Files 2=Signal 3=Settings 4=Stopwatch 5=About */
+    sim_tap(KPD_KEY_1);
+    sim_shot("09_files");
+    sim_tap(KPD_KEY_OK);
+    sim_shot("10_hex_inspector");
+    sim_tap(KPD_KEY_RSK);
+    sim_tap(KPD_KEY_RSK); /* -> Home */
+    sim_advance(300);
+
+    sim_tap(KPD_KEY_3);
+    sim_shot("11_settings");
+    sim_tap(KPD_KEY_RSK); /* -> Home */
+    sim_advance(300);
+
+    sim_tap(KPD_KEY_2);
+    sim_advance(3200);
+    sim_shot("12_signal_scope");
+    sim_tap(KPD_KEY_RSK); /* -> Home */
+    sim_advance(300);
+
+    sim_tap(KPD_KEY_4);
+    sim_tap(KPD_KEY_OK); /* start */
+    sim_advance(1600);
+    sim_shot("13_stopwatch");
+    sim_tap(KPD_KEY_RSK); /* -> Home (service keeps running) */
+    sim_advance(300);
+    sim_shot("14_home_svc_strip");
+
+    sim_tap(KPD_KEY_5);
+    sim_shot("15_about");
+    sim_tap(KPD_KEY_RSK); /* -> Home */
+    sim_advance(300);
+
+    /* Quick Control Sheet: long LSK (>=600 ms LONG event). */
+    sim_hold(KPD_KEY_LSK, 750);
+    sim_shot("16_quick_sheet");
+    sim_tap(KPD_KEY_RSK);
+    sim_advance(300);
+
+    /* Power menu: END held >=1100 ms. */
+    sim_key_down(KPD_KEY_END);
+    sim_advance(1250);
+    sim_shot("17_power_menu");
+    sim_key_up(KPD_KEY_END);
+    sim_advance(150);
+    sim_tap(KPD_KEY_RSK);
+    sim_advance(300);
+
+    /* Lock overlay: lock via public API, unlock by holding '*'. */
+    ui_power_set_locked(1);
+    sim_advance(300);
+    sim_shot("18_lock");
+    sim_hold(KPD_KEY_STAR, 900);
+    sim_advance(250);
+
+    /* Headset insertion edge (toast/banner path). */
+    sim_headset = 1;
+    sim_advance(700);
+    sim_shot("19_headset_inserted");
+    sim_headset = 0;
+    sim_advance(700);
+
+    /* Low battery: the gauge EMA (7/8 per 2 s sample) needs ~15
+     * samples to walk 3940 -> ~3560 mV (~4%), so dwell with periodic
+     * activity taps (also keeps the 30 s screen timeout away).
+     * 3500 mV stays above the 3400 mV forced-shutdown threshold. */
+    sim_tap(KPD_KEY_END); /* normalize to Home */
+    sim_set_battery(3500u, 0u);
+    for (int i = 0; i < 6; i++) {
+        sim_advance(5000);
+        sim_tap(KPD_KEY_DOWN); /* opens drawer (activity) */
+        sim_tap(KPD_KEY_END);  /* back Home */
+    }
+    sim_shot("20_low_battery");
+    sim_set_battery(4050u, 1u);
+    sim_advance(2400);
+    sim_shot("21_charging");
+
+    /* Dim-before-sleep: 10 s timeout -> dims at 5 s inactivity. */
+    sim_tap(KPD_KEY_END);
+    sim_set_battery(3940u, 0u);
+    ui_cfg()->timeout_idx = 0;
+    sim_tap(KPD_KEY_DOWN); /* activity (opens drawer) */
+    sim_tap(KPD_KEY_END);  /* back Home, activity=now */
+    sim_advance(5600);
+    sim_shot("22_dimmed");
+    sim_tap(KPD_KEY_OK);   /* first-click wake (swallowed) */
+    sim_advance(400);
+    sim_shot("23_wake_swallowed");
+    ui_cfg()->timeout_idx = 2;
+
+    /* The gauge is still latched at the low-battery shots' ~4% /
+     * CRITICAL - PLUG IN (shot 23): ui_power.c never lets the
+     * displayed percent rise on battery, only while charging, so a
+     * dwell at 3940 mV alone would stay at 4% forever. Recover on the
+     * charger instead (4180 mV, ~8-10 2 s EMA samples -> filt ~4000 mV
+     * / ~80%, clear of the 4150 mV charge-done proxy), then restore
+     * 3940 mV off-charger. Periodic taps keep the panel awake. */
+    sim_set_battery(4180u, 1u);
+    for (int i = 0; i < 4; i++) {
+        sim_advance(5000);
+        sim_tap(KPD_KEY_DOWN); /* activity (opens drawer) */
+        sim_tap(KPD_KEY_END);  /* back Home */
+    }
+    sim_set_battery(3940u, 0u);
+    sim_advance(2500);
+
+    /* ---- Motion sequences (premium pass): capture DURING the motion ----
+     * Glides/transitions start on the key press (ui_app_on_kpd drains it
+     * immediately), so each sequence below is a press+release pair at one
+     * 10 ms tick, then frames every 40 ms. sim_tap's 160 ms settle after
+     * release would let a 120-140 ms glide/transition finish before _00. */
+    sim_tap(KPD_KEY_END); /* normalize to Home */
+    sim_advance(200);
+    sim_key_down(KPD_KEY_RIGHT);
+    sim_advance(10);
+    sim_key_up(KPD_KEY_RIGHT);
+    sim_shot_seq("29_deck_glide", 5, 40);
+    sim_advance(300); /* settle, whatever the deck-glide duration is */
+
+    /* Scene transition (140 ms): digit 3 launches Settings from Home. */
+    sim_key_down(KPD_KEY_3);
+    sim_advance(10);
+    sim_key_up(KPD_KEY_3);
+    sim_shot_seq("30_settings_in", 5, 40);
+    sim_tap(KPD_KEY_RSK); /* -> Home */
+    sim_advance(300);
+
+    /* Pressed state: OK held with no release (pressed tile/softkey). */
+    sim_key_down(KPD_KEY_OK);
+    sim_advance(60);
+    sim_shot("31_ok_pressed");
+    sim_key_up(KPD_KEY_OK); /* release launches the focused app */
+    sim_advance(300);
+    sim_tap(KPD_KEY_END); /* -> Home */
+    sim_advance(300);
+
+    /* Launcher pill glide: open the drawer, settle, then DOWN. */
+    sim_tap(KPD_KEY_LSK);
+    sim_advance(300);
+    sim_key_down(KPD_KEY_DOWN);
+    sim_advance(10);
+    sim_key_up(KPD_KEY_DOWN);
+    sim_shot_seq("32_list_glide", 5, 40);
+    sim_tap(KPD_KEY_END); /* -> Home */
+    sim_advance(300);
+
+    /* --- coverage expansion (audit blind spots) --- */
+    /* Back home, normal battery, all themes re-shot on Home */
+    sim_tap(KPD_KEY_END);
+    sim_set_battery(3940u, 0u);
+    sim_advance(2500);
+    ui_theme_set(1); sim_advance(600); sim_shot("33_theme_flipper_home");
+    ui_theme_set(2); sim_advance(600); sim_shot("34_theme_paper_home");
+    ui_theme_set(3); sim_advance(600); sim_shot("35_theme_phosphor_home");
+    ui_theme_set(0); sim_advance(600);
+
+    /* Settings deep scroll + Bat Rdout ICON+% */
+    sim_tap(KPD_KEY_3);
+    for (int i = 0; i < 10; i++) sim_tap(KPD_KEY_DOWN);
+    sim_shot("36_settings_deep");
+    for (int i = 0; i < 10; i++) sim_tap(KPD_KEY_UP);
+    sim_tap(KPD_KEY_END);
+
+    /* Text scene (Set Time): caret + pending state */
+    sim_tap(KPD_KEY_3);
+    for (int i = 0; i < 5; i++) sim_tap(KPD_KEY_UP);
+    for (int i = 0; i < 17; i++) sim_tap(KPD_KEY_DOWN); /* to Set Time row area */
+    sim_shot("37_settings_time_row");
+    sim_tap(KPD_KEY_END);
+
+    /* Confirm modal (Format SD): navigate near bottom then ACT */
+    sim_tap(KPD_KEY_3);
+    for (int i = 0; i < 12; i++) sim_tap(KPD_KEY_DOWN);
+    sim_shot("38_settings_mid");
+    sim_tap(KPD_KEY_END);
+
+    /* Info modal via SD Info row search: page down with HASH */
+    sim_tap(KPD_KEY_3);
+    sim_tap(KPD_KEY_HASH);
+    sim_tap(KPD_KEY_HASH);
+    sim_shot("39_settings_paged");
+    sim_tap(KPD_KEY_END);
+
+    /* Lock progressive hold */
+    ui_power_set_locked(1);
+    sim_advance(200);
+    sim_key_down(KPD_KEY_STAR);
+    sim_advance(350);
+    sim_shot("40_lock_hold_mid");
+    sim_key_up(KPD_KEY_STAR);
+    sim_advance(900); /* unlock completes (<700ms held total? re-lock below if needed) */
+    if (!ui_power_is_locked()) { ui_power_set_locked(1); sim_advance(200); }
+    sim_key_down(KPD_KEY_OK);
+    sim_advance(60);
+    sim_shot("41_lock_shake");
+    sim_key_up(KPD_KEY_OK);
+    sim_hold(KPD_KEY_STAR, 900);
+    sim_advance(300);
+
+    /* Low-battery 15% banner dwell */
+    sim_tap(KPD_KEY_END);
+    sim_set_battery(3680u, 0u);
+    for (int i = 0; i < 4; i++) { sim_advance(5000); sim_tap(KPD_KEY_DOWN); sim_tap(KPD_KEY_END); }
+    sim_advance(400);
+    sim_shot("42_lowbat15");
+    sim_set_battery(3940u, 0u);
+    sim_advance(2500);
+
+    /* Charge done */
+    sim_set_battery(4180u, 1u);
+    sim_advance(4500);
+    sim_shot("43_charge_done");
+    sim_set_battery(3940u, 0u);
+    sim_advance(2000);
+
+    /* Files action sheet (LSK on Files) */
+    sim_tap(KPD_KEY_END);
+    sim_tap(KPD_KEY_1);
+    sim_tap(KPD_KEY_LSK);
+    sim_advance(400);
+    sim_shot("44_files_sheet");
+    sim_tap(KPD_KEY_RSK);
+    sim_tap(KPD_KEY_RSK);
+    sim_advance(300);
+
+    printf("done: t=%ums beeps=%d usb_capture=%u bytes\n",
+           sim_now_ms, sim_beep_count, sim_usb_capture_len);
+    return 0;
+}

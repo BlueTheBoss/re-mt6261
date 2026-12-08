@@ -12,26 +12,26 @@ struct kpd_map_entry {
 
 /* Lava A3 (MT6261) verified hardware keymap */
 static const struct kpd_map_entry kpd_map[] = {
-    { 3u,  7u, KEY_LSK   },
-    { 2u, 14u, KEY_RSK   },
-    { 4u,  3u, KEY_UP    },
-    { 0u,  7u, KEY_DOWN  },
-    { 2u,  5u, KEY_LEFT  },
-    { 3u,  4u, KEY_RIGHT },
-    { 1u,  6u, KEY_OK    },
-    { 3u,  1u, KEY_CALL  },
-    { 4u,  6u, KEY_0     },
-    { 1u,  3u, KEY_1     },
-    { 1u,  9u, KEY_2     },
-    { 1u,  0u, KEY_3     },
-    { 0u,  4u, KEY_4     },
-    { 0u, 10u, KEY_5     },
-    { 0u,  1u, KEY_6     },
-    { 2u,  2u, KEY_7     },
-    { 2u,  8u, KEY_8     },
-    { 1u, 15u, KEY_9     },
-    { 4u,  0u, KEY_STAR  },
-    { 3u, 13u, KEY_HASH  },
+    { 3u,  7u, KPD_KEY_LSK   },
+    { 2u, 14u, KPD_KEY_RSK   },
+    { 4u,  3u, KPD_KEY_UP    },
+    { 0u,  7u, KPD_KEY_DOWN  },
+    { 2u,  5u, KPD_KEY_LEFT  },
+    { 3u,  4u, KPD_KEY_RIGHT },
+    { 1u,  6u, KPD_KEY_OK    },
+    { 3u,  1u, KPD_KEY_CALL  },
+    { 4u,  6u, KPD_KEY_0     },
+    { 1u,  3u, KPD_KEY_1     },
+    { 1u,  9u, KPD_KEY_2     },
+    { 1u,  0u, KPD_KEY_3     },
+    { 0u,  4u, KPD_KEY_4     },
+    { 0u, 10u, KPD_KEY_5     },
+    { 0u,  1u, KPD_KEY_6     },
+    { 2u,  2u, KPD_KEY_7     },
+    { 2u,  8u, KPD_KEY_8     },
+    { 1u, 15u, KPD_KEY_9     },
+    { 4u,  0u, KPD_KEY_STAR  },
+    { 3u, 13u, KPD_KEY_HASH  },
 };
 
 static key_id_t kpd_lookup(uint8_t word, uint8_t bit) {
@@ -40,7 +40,7 @@ static key_id_t kpd_lookup(uint8_t word, uint8_t bit) {
             return kpd_map[i].key;
         }
     }
-    return KEY_UNKNOWN;
+    return KPD_KEY_UNKNOWN;
 }
 
 void kpd_init(void) {
@@ -65,7 +65,7 @@ uint8_t kpd_poll(struct kpd_event *ev) {
         if (end_prev == 0xFFu) end_prev = end_now;
         if (end_now != end_prev) {
             end_prev = end_now;
-            ev->key = KEY_END;
+            ev->key = KPD_KEY_END;
             ev->pressed = end_now;
             ev->word = 0xFFu;
             ev->bit = 0u;
@@ -94,27 +94,27 @@ uint8_t kpd_poll(struct kpd_event *ev) {
 
 const char *kpd_key_name(key_id_t key) {
     switch (key) {
-        case KEY_0: return "0";
-        case KEY_1: return "1";
-        case KEY_2: return "2";
-        case KEY_3: return "3";
-        case KEY_4: return "4";
-        case KEY_5: return "5";
-        case KEY_6: return "6";
-        case KEY_7: return "7";
-        case KEY_8: return "8";
-        case KEY_9: return "9";
-        case KEY_STAR: return "*";
-        case KEY_HASH: return "#";
-        case KEY_UP: return "up";
-        case KEY_DOWN: return "dn";
-        case KEY_LEFT: return "lt";
-        case KEY_RIGHT: return "rt";
-        case KEY_OK: return "ok";
-        case KEY_LSK: return "menu";
-        case KEY_RSK: return "back";
-        case KEY_CALL: return "call";
-        case KEY_END: return "end";
+        case KPD_KEY_0: return "0";
+        case KPD_KEY_1: return "1";
+        case KPD_KEY_2: return "2";
+        case KPD_KEY_3: return "3";
+        case KPD_KEY_4: return "4";
+        case KPD_KEY_5: return "5";
+        case KPD_KEY_6: return "6";
+        case KPD_KEY_7: return "7";
+        case KPD_KEY_8: return "8";
+        case KPD_KEY_9: return "9";
+        case KPD_KEY_STAR: return "*";
+        case KPD_KEY_HASH: return "#";
+        case KPD_KEY_UP: return "up";
+        case KPD_KEY_DOWN: return "dn";
+        case KPD_KEY_LEFT: return "lt";
+        case KPD_KEY_RIGHT: return "rt";
+        case KPD_KEY_OK: return "ok";
+        case KPD_KEY_LSK: return "menu";
+        case KPD_KEY_RSK: return "back";
+        case KPD_KEY_CALL: return "call";
+        case KPD_KEY_END: return "end";
         default: return "?";
     }
 }

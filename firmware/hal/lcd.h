@@ -14,8 +14,9 @@ typedef enum {
 
 lcd_panel_t lcd_init(void);
 lcd_panel_t lcd_init_forced(lcd_panel_t panel);
-void lcd_display_on(void);
-void lcd_display_off(void);
+void lcd_display_on(void);  /* 0x29, idempotent (no-op if already on) */
+void lcd_display_off(void); /* 0x28, idempotent (no-op if already off) */
+uint8_t lcd_display_is_on(void); /* tracked state (init seqs leave panel off) */
 uint16_t lcd_read_id(void);
 uint8_t lcd_read_gpio47(void);
 void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1);
