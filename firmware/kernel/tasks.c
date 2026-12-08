@@ -41,6 +41,23 @@ __attribute__((used)) void vTaskSwitchContext(void) {
     List_t *pxList;
     ListItem_t *pxItem;
 
+    /* DIAG: outgoing-task stack canary (breach = fast KPLED strobe) */
+    if (pxCurrentTCB != NULL && pxCurrentTCB != ((tskTCB *)(void *)0)) {
+        StackType_t *st = pxCurrentTCB->pxStack;
+        if (st != NULL && (st[0] != (StackType_t)0xA5A5A5A5u ||
+                           st[1] != (StackType_t)0xA5A5A5A5u ||
+                           st[2] != (StackType_t)0xA5A5A5A5u ||
+                           st[3] != (StackType_t)0xA5A5A5A5u)) {
+            extern void delay_ms(uint32_t ms);
+            for (;;) {
+                PMU_KPLED_CON0 = 3u;
+                delay_ms(60u);
+                PMU_KPLED_CON0 = 0u;
+                delay_ms(60u);
+            }
+        }
+    }
+
     for (;;) {
         for (uxPrio = configMAX_PRIORITIES; uxPrio > 0u; uxPrio--) {
             if (xReadyTasksList[uxPrio - 1u].uxNumberOfItems > 0u) {
@@ -75,6 +92,17 @@ __attribute__((used)) void vTaskSwitchContext(void) {
     pxItem = pxList->pxIndex->pxNext;   /* round-robin within priority */
     if (pxItem == &pxList->xListEnd) {
         pxItem = pxItem->pxNext;
+    }
+    /* DIAG: list integrity (bad pick = slow KPLED blink) */
+    if (pxItem == &pxList->xListEnd || pxItem->pvOwner == NULL ||
+        pxItem->pvContainer != (void *)pxList) {
+        extern void delay_ms(uint32_t ms);
+        for (;;) {
+            PMU_KPLED_CON0 = 3u;
+            delay_ms(800u);
+            PMU_KPLED_CON0 = 0u;
+            delay_ms(800u);
+        }
     }
     pxList->pxIndex = pxItem;
 
@@ -134,6 +162,11 @@ BaseType_t xTaskCreate(TaskFunction_t pxTaskCode,
     if (pxStack == NULL) {
         return pdFAIL;
     }
+    /* DIAG: stack-bottom canary (checked at switch-away) */
+    pxStack[0] = (StackType_t)0xA5A5A5A5u;
+    pxStack[1] = (StackType_t)0xA5A5A5A5u;
+    pxStack[2] = (StackType_t)0xA5A5A5A5u;
+    pxStack[3] = (StackType_t)0xA5A5A5A5u;
 
     tskTCB *pxNewTCB = (tskTCB *)pvPortMalloc(sizeof(tskTCB));
     if (pxNewTCB == NULL) {
