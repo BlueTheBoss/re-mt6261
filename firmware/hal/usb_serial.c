@@ -415,7 +415,7 @@ void usb_serial_init(void) {
     if (USB_CTRL_FADDR == 0u) {
         /* Cold-boot USB PHY + UPLL + MUSB init (brom.bin @ 0x04b0, 0x1466, 0x1500) */
         UPLL_CON0 |= 1u;
-        USB_PHY_CON4 &= ~(1u << 15);
+        USB_PHY_CON4 = (USB_PHY_CON4 & ~(1u << 15)) | (3u << 17);   /* stock 0x10024280 */
         USB_PHY_CON0 |= (1u << 11);
         for (volatile uint32_t w = 0; w < 600000u; w++) {
         }
