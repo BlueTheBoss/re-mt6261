@@ -330,13 +330,12 @@ static void lcd_apply_panel(lcd_panel_t panel) {
     }
     /* Clear GRAM to lofi background while Display is still OFF; caller invokes
      * lcd_display_on() after drawing the UI so the frame appears at once.
-     * Probe the ROI-DMA path once here (self-disables on timeout);
-     * redraws then use DMA when it works instead of ~38 ms of PIO. */
-    if (lcd_probe_dma(0u) == 0) {
-        lcd_clear(LCD_BG_LOFI);
-    } else {
-        lcd_clear_pio(LCD_BG_LOFI);
-    }
+     * NOTE: lcd_probe_dma() wiring was tried here and reverted — the
+     * resulting build wedged at boot (LCD off, no USB). Suspect the
+     * probe blit leaves ROI/LCD_START state active that then breaks
+     * the SIF PIO sequence. Re-probe only after display_on + SIF
+     * quiesce, as a separate HW-verified step. */
+    lcd_clear_pio(LCD_BG_LOFI);
 }
 
 void lcd_display_on(void) {
