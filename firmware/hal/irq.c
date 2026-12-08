@@ -124,7 +124,9 @@ __attribute__((naked)) static void fiq_handler(void) {
 }
 
 /* ---- Vector table data (installed at 0x0) ---- */
-static const uint32_t vector_table[16] __attribute__((aligned(32))) = {
+/* NOTE: no aligned(32) here — it bumps .text past the GFH entry
+ * point (0x1000A5B0) in flash builds, shifting every literal pool. */
+static const uint32_t vector_table[16] = {
     /* Instructions: ldr pc, [pc, #24] = 0xE59FF018 */
     0xE59FF018,  /* 0x00 Reset (unused after boot) */
     0xE59FF018,  /* 0x04 Undefined */
