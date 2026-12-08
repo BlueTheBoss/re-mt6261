@@ -215,8 +215,11 @@ static uint32_t rd32(const uint8_t *p) {
 
 static void parse_fat32(void) {
     /* Static, not stack: 512 B would overflow task stacks (vUSBTask
-     * calls sd_init via console). Single-threaded console use only. */
-    static uint32_t sec32[128];
+     * calls sd_init via console). Single-threaded console use only.
+     * PSRAM: freed 512 B of SRAM for the SVC assert; every use is
+     * rewritten by sd_read_sector before reading, and sd_init only
+     * runs after irq_init mapped PSRAM (EMI_REMAP=3). */
+    static uint32_t sec32[128] __attribute__((section(".psram_bss"), aligned(4)));
     uint8_t *sec = (uint8_t *)sec32;
     if (sd_read_sector(0u, sec) != 0) { g_sd.err = 10u; return; }
     g_sd.w0 = rd32(&sec[0]);
@@ -387,7 +390,7 @@ int sd_init(void) {
      * divider should be 10-60x quicker. SDC_CFG bit16 kept set (stock). */
     {
         static const uint8_t divs[5] = {32u, 16u, 8u, 4u, 2u};
-        static uint32_t sec32[128];
+        static uint32_t sec32[128] __attribute__((section(".psram_bss"), aligned(4)));
         uint8_t *sec = (uint8_t *)sec32;
         uint8_t chosen = 64u;
         for (uint32_t i = 0; i < 5u; i++) {

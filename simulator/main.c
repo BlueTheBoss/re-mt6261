@@ -433,6 +433,136 @@ int main(void)
     sim_tap(KPD_KEY_RSK);
     sim_advance(300);
 
+    /* --- Batch A/B/C app coverage (drawer navigation) --- */
+    sim_tap(KPD_KEY_END);
+    sim_set_battery(3940u, 0u);
+    sim_advance(1500);
+    /* helper sequence is inlined per app: LSK, DOWN xN, OK */
+
+    /* Calculator (drawer idx 5): 12 + 34 = */
+    sim_tap(KPD_KEY_LSK);
+    for (int i = 0; i < 5; i++) sim_tap(KPD_KEY_DOWN);
+    sim_tap(KPD_KEY_OK);
+    sim_advance(300);
+    sim_tap(KPD_KEY_1);
+    sim_tap(KPD_KEY_2);
+    sim_tap(KPD_KEY_UP); /* + */
+    sim_tap(KPD_KEY_3);
+    sim_tap(KPD_KEY_4);
+    sim_shot("45_calc_expr");
+    sim_tap(KPD_KEY_OK); /* = */
+    sim_advance(300);
+    sim_shot("46_calc_result");
+    sim_tap(KPD_KEY_END);
+
+    /* Calendar (idx 7) */
+    sim_tap(KPD_KEY_LSK);
+    for (int i = 0; i < 7; i++) sim_tap(KPD_KEY_DOWN);
+    sim_tap(KPD_KEY_OK);
+    sim_advance(300);
+    sim_shot("47_calendar");
+    sim_tap(KPD_KEY_HASH); /* next month */
+    sim_advance(300);
+    sim_shot("48_calendar_next");
+    sim_tap(KPD_KEY_END);
+
+    /* Countdown (idx 6): start, run, home strip */
+    sim_tap(KPD_KEY_LSK);
+    for (int i = 0; i < 6; i++) sim_tap(KPD_KEY_DOWN);
+    sim_tap(KPD_KEY_OK);
+    sim_advance(300);
+    sim_shot("49_countdown_ready");
+    sim_tap(KPD_KEY_OK); /* start */
+    sim_advance(2500);
+    sim_shot("50_countdown_run");
+    sim_tap(KPD_KEY_END); /* home: strip shows countdown */
+    sim_advance(600);
+    sim_shot("51_home_countdown_strip");
+    /* pause it: re-enter via drawer, OK toggles */
+    sim_tap(KPD_KEY_LSK);
+    for (int i = 0; i < 6; i++) sim_tap(KPD_KEY_DOWN);
+    sim_tap(KPD_KEY_OK);
+    sim_tap(KPD_KEY_OK); /* pause */
+    sim_advance(300);
+    sim_tap(KPD_KEY_END);
+
+    /* Monitor (idx 9) */
+    sim_tap(KPD_KEY_LSK);
+    for (int i = 0; i < 9; i++) sim_tap(KPD_KEY_DOWN);
+    sim_tap(KPD_KEY_OK);
+    sim_advance(800);
+    sim_shot("52_monitor");
+    sim_tap(KPD_KEY_END);
+
+    /* Input Lab (idx 10): a few real events first */
+    sim_tap(KPD_KEY_UP);
+    sim_tap(KPD_KEY_RIGHT);
+    sim_tap(KPD_KEY_LSK); /* opens launcher (recorded) */
+    sim_tap(KPD_KEY_END);
+    sim_tap(KPD_KEY_LSK);
+    for (int i = 0; i < 10; i++) sim_tap(KPD_KEY_DOWN);
+    sim_tap(KPD_KEY_OK);
+    sim_advance(400);
+    sim_shot("53_input_lab");
+    sim_tap(KPD_KEY_END);
+
+    /* Torch Tools (idx 11): SOS run */
+    sim_tap(KPD_KEY_LSK);
+    for (int i = 0; i < 11; i++) sim_tap(KPD_KEY_DOWN);
+    sim_tap(KPD_KEY_OK);
+    sim_advance(300);
+    sim_shot("54_torch_tools");
+    sim_tap(KPD_KEY_DOWN);
+    sim_tap(KPD_KEY_DOWN);
+    sim_tap(KPD_KEY_OK); /* run SOS */
+    sim_advance(120);
+    sim_shot("55_torch_sos_lit");
+    sim_tap(KPD_KEY_END);
+    sim_advance(400);
+
+    /* Reader (idx 8): list -> text -> back to list */
+    sim_tap(KPD_KEY_LSK);
+    for (int i = 0; i < 8; i++) sim_tap(KPD_KEY_DOWN);
+    sim_tap(KPD_KEY_OK);
+    sim_advance(400);
+    sim_shot("56_reader_list");
+    sim_tap(KPD_KEY_OK);
+    sim_advance(400);
+    sim_shot("57_reader_text");
+    sim_tap(KPD_KEY_RSK); /* back to list */
+    sim_advance(300);
+    sim_tap(KPD_KEY_END);
+
+    /* Snake (idx 12) */
+    sim_tap(KPD_KEY_LSK);
+    for (int i = 0; i < 12; i++) sim_tap(KPD_KEY_DOWN);
+    sim_tap(KPD_KEY_OK);
+    sim_advance(300);
+    sim_shot("58_snake_ready");
+    sim_tap(KPD_KEY_OK); /* start */
+    sim_advance(900);
+    sim_tap(KPD_KEY_UP);
+    sim_advance(700);
+    sim_tap(KPD_KEY_LEFT);
+    sim_advance(700);
+    sim_shot("59_snake_play");
+    sim_tap(KPD_KEY_END);
+    sim_advance(300);
+
+    /* Simon (idx 13) */
+    sim_tap(KPD_KEY_LSK);
+    for (int i = 0; i < 13; i++) sim_tap(KPD_KEY_DOWN);
+    sim_tap(KPD_KEY_OK);
+    sim_advance(300);
+    sim_shot("60_simon_ready");
+    sim_tap(KPD_KEY_OK); /* start show */
+    sim_advance(600);
+    sim_shot("61_simon_show");
+    sim_advance(2500);
+    sim_shot("62_simon_input");
+    sim_tap(KPD_KEY_END);
+    sim_advance(300);
+
     printf("done: t=%ums beeps=%d usb_capture=%u bytes\n",
            sim_now_ms, sim_beep_count, sim_usb_capture_len);
     return 0;

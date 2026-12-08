@@ -11,7 +11,12 @@ Text/T9, Quick Sheet, Power Menu, lock/power states, battery gauge.
 
 Status (2026-12-09): **HW-verified working** — the user flashed and
 ran it; slow-UI freeze fixed (UI task stack 224→384w, diff-suppressed
-flush, audio init caching). Builds + 57-shot PC simulator verified.
+flush, audio init caching). Premium motion (boot splash, glides,
+press physics), smooth sequenced screen on/off + single-owner KPLED,
+and 7 new apps + 2 games (Calculator, Countdown, Calendar, Reader,
+Monitor, Input Lab, Torch Tools, Snake, Simon — see
+`docs/NEW_APPS.md`) landed the same day. Builds + 75-shot PC
+simulator verified.
 
 ## Files (all in `firmware/services/` unless noted)
 
