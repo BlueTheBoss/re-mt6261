@@ -3,10 +3,9 @@
 
 #include "hal/keypad.h"
 
-/* Test-app layer on top of the GFX homescreen (see docs/DESIGN.md).
- * Homescreen (spec) + test pages (menu/diag/SD/registers/sound/
- * torch/sensors/BT/camera/reboot) ported from the former main.c
- * test UI onto gfx/gdisp primitives. */
+/* App manager: HOME <-> DRAWER only (see docs/DESIGN.md). All app
+ * pages were deleted 2026-12-08; the drawer is an empty shell and
+ * the homescreen deck is visual-only (OK/digits open the drawer). */
 
 void ui_app_init(void);
 void ui_app_tick(void);

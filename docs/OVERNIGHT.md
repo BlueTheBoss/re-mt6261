@@ -1,5 +1,10 @@
 # Overnight run log (2026-12-08 autonomous session)
 
+> **SUPERSEDED later 2026-12-08:** scheduler shipped default-ON
+> (`28e03e7`), stage-2 tick ownership, UI cleanup stages 1–4, app
+> pages deleted (`0b0136c`). Below is the morning snapshot; treat
+> status lines as historical.
+
 Everything below is committed locally (not pushed unless noted).
 Default flash build + RAM-sched builds verified after every chunk.
 
@@ -10,8 +15,8 @@ Default flash build + RAM-sched builds verified after every chunk.
   `wrote0`). Fixed with volatile + opaque-address asm barrier in
   `hal/irq.c` and `kernel/port/port.c`. Removed blind
   `0xA00500E0=0x001F0000` write (BROM delay-calibration field, not
-  an enable). Sched target now links with `boot/ram_sched.ld`
-  (origin **0x70008400** — load address changed!).
+  an enable). Sched target links `boot/ram.ld` (0x70008800) per
+  `Makefile`; `ram_sched.ld` is unused.
 - **Kernel heap**: first-fit free-list allocator replaces leaking
   bump allocator (double-free guarded; no coalescing).
 - **HW I²C driver** (`hal/i2c.c`): stock transfer `0x1004903C`
@@ -46,7 +51,7 @@ Default flash build + RAM-sched builds verified after every chunk.
   shares UND); FIQ/UND/prefetch thunk double-LR-subtract removed;
   GPT1 ISR is now the primary tick source with a double-count-
   guarded GPT4 poll fallback in the switch-context spin.
-- **Torch** on GPIO1 (console `t` toggle) + `HS:` field on the
+- **Torch** on GPIO1 (console `t` toggle) + AUX telemetry field on the
   homescreen. END-key polarity + torch polarity assumed, verify
   in morning queue (steps 4–5).
 

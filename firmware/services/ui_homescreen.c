@@ -605,8 +605,9 @@ void ui_homescreen_on_key(ui_key_t key, bool pressed) {
                 s_hal.launch_app((ui_app_id_t)s_selected);
             }
         } else if (released == 0) {
-            /* LSK = APPS (drawer). Theme cycling lives in SETTINGS now.
-             * Fallback if no drawer wired: legacy theme cycle. */
+            /* LSK = APPS (drawer). No theme UI entry point exists;
+             * the cycle below is an unreachable fallback (open_drawer
+             * is always wired in the shipped HAL). */
             if (s_hal.open_drawer) {
                 s_hal.open_drawer();
                 return;

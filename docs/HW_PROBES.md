@@ -1,14 +1,15 @@
 # HW probe list — Lava A3 (run with device in hand)
 
 Status: probe firmware = normal flash build (`fw_flash_gfh.bin`, payload
-0x3A4C) with extra USB-console commands. Flash via flasher `[5]`
+0x625C at `0b0136c`; recompute after rebuild) with extra USB-console commands. Flash via flasher `[5]`
 (power off, hold `0`/`*` while plugging in), boot normally, then open
 the console (`python3 serial_mon.py` or any tty on `/dev/ttyACM*`).
 
 Console commands: `i` diag · `v` VBAT+AUX0–15 · `k` keypad regs ·
 `l` KPLED toggle · `log` OS log · `p<hexaddr>` peek32 ·
 `w<hexaddr>=<hexval>` poke32 (careful!) · `scan` I2C scan ·
-`cam` camera ID probe · `vb0|vb1` vibrator LDO · `sd` SD init rerun.
+`cam9` camera ID probe · `vb0|vb1` vibrator LDO · `sd` SD init rerun ·
+`t` torch toggle · `n` NOR-pool peek.
 
 For each probe: record the exact output and paste it back.
 
@@ -60,12 +61,14 @@ For each probe: record the exact output and paste it back.
 - **Next HW session:** SD CMD17 retest (`sd` console command with
   microSD inserted) after the static pass in STOCK_RE §14.2-P6 —
   if it still stalls, a DMAEN=1 variant test follows. Scheduler
-  wedge fix verification when a fix is ready (flash/RAM cycle).
+  wedge: DONE — shipped default-ON (`SCHEDULER.md`); retest only
+  on regression.
 - **Parked:** camera `cam10` diagnostic (flash + `cam10` runs;
   resume plan in STOCK_RE §14.2 camera entry).
 - **Verification only (implementation is static):** HW I²C driver,
   FM FSPI, music/AFE (`0x82CD0000`), BTIF/BT stack — device needed
-  only to test finished drivers.
+  only to test finished drivers. (HAL drivers remain linked in
+  `FLASH_SRCS`; only their UI pages were deleted.)
 - **Never needs the device:** GSM RE/transcription, documentation.
 
 ## Safety bounds

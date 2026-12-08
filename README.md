@@ -26,7 +26,7 @@ Experimental bare-metal firmware, flash/RAM tooling, and hardware reverse-engine
 │   ├── boot/                     # start.S, flash.ld, ram.ld, mk_gfh.py (GFH packer)
 │   ├── hal/                      # mt6261.h (MMIO), lcd.c, usb_serial.c, keypad.c, sd.c, audio.c, irq.c/.h
 │   ├── services/                 # fonts.c, renderer.c, log.c, config.h (settings struct)
-│   ├── kernel/                   # FreeRTOS port (port/port.c, tasks.c, queue.c, semaphore.c) — NOT linked (see Status)
+│   ├── kernel/                   # FreeRTOS port (port/port.c, tasks.c, queue.c, semaphore.c) — linked; scheduler default ON
 │   ├── tools/check_layers.py     # four-layer include checker (make check-layers)
 │   └── main.c                    # composition root: boot, diag screen, superloop, USB console
 ├── lava_flasher.py               # Interactive curses TUI (build, RAM boot, backup, flash, restore)
@@ -60,10 +60,10 @@ See [docs/BUILD_AND_FLASH.md](docs/BUILD_AND_FLASH.md) for step-by-step setup in
 - [x] Fix the white panel: `CLK_CONDH[6:4] = 5` (26 MHz XTAL for LCD SIF when MPLL is off) and `GPIO 45` mode 1 in `lcd_hw_reset()` (`0x10034d70`) bring up the display cleanly with working `LAVA A3 BAREOS` UI, colors, and keypad
 - [x] Add `RTC_BBPU` / `RTC_WRTGR` (`0xA0710000` / `0xA0710074`) battery power latch, disable BL1 AHB cache (`0xA0530000`) and re-enable it for SPI NOR only, pace `LCD_SIF` via `GPT4` at `260 MHz` (`132 MHz` MPLL SIF), and verify cold battery boot from SPI NOR (`fw_flash_gfh.bin`)
 - [x] Overclock the core: MPLL multiplier 8 (`o4`) validated on hardware and now applied at boot (measured against the stock multiplier, with automatic stock/XTAL fallback); live `o0..o4` switching (`o0` = 26 MHz XTAL, `o2` = stock BL1 clock, `o4` = max)
-- [x] Four-layer restructure (`boot/` + `hal/` + `services/` + `main.c`, `make check-layers`): HAL drivers byte-identical to origin; old `ui_*` apps removed, replaced by a µGFX-style diag/dev screen in `main.c` (themeable neobrutalist widgets retained in-tree)
+- [x] Four-layer restructure (`boot/` + `hal/` + `services/` + `main.c`, `make check-layers`): HAL drivers byte-identical to origin; old `ui_*` apps removed; UI is now homescreen + empty drawer shell (all app pages deleted 2026-12-08)
 - [x] Battery/charger sensing in superloop: AUXADC `VBAT` with origin scaling + EMA filter, `PMU_CHRDET` edge logging, `kpd_poll()` key events over USB
 - [x] **Battery-only cold boot verified**: PMU 26 MHz ungate before RTC latch, `BBPU |= 0x430C` + `WRTGR` commit, stock tail (clear `RTC_PDN1` bits[3:1], write `POWERKEY1/2` keys `0xA357/0x67D2`, default `OSC32CON`), leave USBDL (`STRUP_CON0` EN clear + `CHR_CON10` RST), `STRUP_CON2` flag `0x010D`, `PMIC_CTRL9` watchdog timeout `0x37`. Symptom of the missing tail: device runs while PWRKEY is held and dies immediately on release despite `BBPU` reading `0x000D`
 - [x] USB console (flash + RAM builds): EP0 enumeration wait when a host/charger is present; line commands `i` (diag + USB counters), `v` (VBAT + all AUXADC), `k` (keypad regs), `l` (KPLED), `log` (OS log), `p<hex>` (MMIO read). RAM boot (`[2]`) logs over EP1 even when flash-boot enumeration fails, because BROM/simple_da enumerates first
-- [ ] FreeRTOS kernel: port present in `kernel/` (SWI context switch, GPT tick, tasks/queues) but **not linked** — enabling it broke flash boot (Thumb/ARM handler entry, list-index corruption, ISR races; fixed in-tree, still needs RAM-first bring-up behind the diag screen)
+- [x] FreeRTOS kernel: linked and **default ON** in the flash build (SWI frame-rotation freeze fixed + HW-verified 2026-12-08, see `docs/SCHEDULER.md`); `fw_superloop_gfh.bin` remains the fallback
 - [ ] SD card (`MSDC0` @ `0xA0130000`): `CMD0` currently times out (`SDC_STA=0x8003`, `SDC_CMDSTA=0`) — needs unidentified `MSDC0` clock/mux gate
 - [ ] GSM baseband / Bluetooth / Camera: requires `MD2GSYS` DSP firmware boot and subsystem bring-up

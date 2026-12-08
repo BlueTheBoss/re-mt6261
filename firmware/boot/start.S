@@ -147,7 +147,7 @@ fault_save:
     str     r2, [r1, #16]                 /* sp at fault entry */
     /* Enable WDT (LENGTH + MODE key) then software-reset, so the
      * reset actually fires even though boot disabled the WDT;
-     * next boot's homescreen shows CLR/CPC (audit B2). */
+     * next boot's USB `i` diag shows previous-boot CLR/CPC (audit B2). */
     ldr     r1, =0xA0030004
     ldr     r2, =0x1FE8
     str     r2, [r1]                    /* LENGTH = (255<<5)|8 */

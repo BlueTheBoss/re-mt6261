@@ -89,9 +89,10 @@ Implications for our firmware:
 - The BROM leaves mode `0`, so a plain read of `EMI_REMAP` returns `0` and `0x0` is
   boot code, not RAM. This is why the first `R` probe printed `PSRAM r=0 0/3`.
 - `hal/irq.c`'s `irq_init()` sets `EMI_REMAP = 3` (read-modify-write) before installing
-  the vector table at `0x0`, matching the stock app. It is currently **not called** at
-  boot (FreeRTOS/IRQ integration reverted — see README status), so the current
-  superloop build does not remap. Flash stays at `0x10000000` either way.
+  the vector table at `0x0`, matching the stock app. It **is called** at
+  boot in the default scheduler flash build (`main.c`, under
+  `ENABLE_SCHEDULER`); the superloop fallback build does not call it.
+  Flash stays at `0x10000000` either way.
 - A `psram_probe` diagnostic (save mode, switch to 3, read/write-test one word at
   `0x100000`/`0x200000`/`0x300000`, restore) previously confirmed 4 MB writable at
   `0x0`: `PSRAM 3>3 3/3 1`.

@@ -278,9 +278,9 @@ uint8_t g_charger = 0u;   /* extern: services/ui_app.c */
  * dbg_stage: last boot checkpoint reached.  dbg_run_mask: bit0=heartbeat,
  * bit1=battery, bit2=UI, bit3=USB task entered.  On the next boot main()
  * copies these (and crash_rec) into g_prev_* for display, then resets them. */
-uint32_t dbg_stage __attribute__((section(".noinit"), used));   /* extern: ui_app diag */
-uint32_t dbg_run_mask __attribute__((section(".noinit"), used));   /* extern: ui_app diag */
-uint32_t dbg_create_mask __attribute__((section(".noinit"), used));   /* extern: ui_app diag */
+uint32_t dbg_stage __attribute__((section(".noinit"), used));   /* read by usb_print_diag() only */
+uint32_t dbg_run_mask __attribute__((section(".noinit"), used));   /* read by usb_print_diag() only */
+uint32_t dbg_create_mask __attribute__((section(".noinit"), used));   /* read by usb_print_diag() only */
 static uint32_t g_prev_stage;
 static uint32_t g_prev_run;
 static uint32_t g_prev_create;
@@ -676,7 +676,7 @@ static void usb_handle_line(const char *line) {
 #endif
     } else {
         if (line[0] != '\0') {
-            usb_printf("cmds: i diag, v vbat/aux, k kpd, l kpled, log, p<addr>, w<addr>=<val>, scan, cam, vb0/1, sd\n");
+            usb_printf("cmds: i diag, v vbat/aux, k kpd, l kpled, log, p<addr>, w<addr>=<val>, scan, cam9, vb0/1, sd, t torch, n nor\n");
         }
     }
 }
@@ -711,7 +711,8 @@ static void handle_usb_cmd(void) {
 
 
 int main(void) {
-    /* Preserve previous-boot diagnostics for the homescreen, then reset. */
+    /* Preserve previous-boot diagnostics for the next boot's USB
+     * `i` diag (PSTG/PRUN fields), then reset. */
     g_prev_stage = dbg_stage;
     g_prev_run = dbg_run_mask;
     g_prev_create = dbg_create_mask;
@@ -836,11 +837,9 @@ int main(void) {
     boot_usb_log("superloop");
 
 #if defined(FLASH_BUILD) && defined(ENABLE_SCHEDULER)
-    /* ---- FreeRTOS startup (opt-in: RAM-sched test target only) ----
-     * irq_init() wedges on the PSRAM vector copy in flash boot too
-     * (observed: homescreen then no USB). Default flash boot goes
-     * straight to the proven superloop below. RAM_SCHED_CFLAGS defines
-     * ENABLE_SCHEDULER to keep testing the scheduler path. */
+    /* ---- FreeRTOS startup (default flash build; the superloop
+     * fallback is built without ENABLE_SCHEDULER). Under
+     * RAM_SCHED_TEST the BAT/UI tasks are excluded below. */
     {
         uint32_t cmask = 0u;
         irq_init();
@@ -972,7 +971,8 @@ static void vHeartbeatTask(void *pvParameters) {
     }
 }
 
-/* Battery: charger-edge log + VBAT EMA every 2 s, redraw diag screen. */
+/* Battery: charger-edge log + VBAT EMA every 2 s. No drawing
+ * (stage 2: the UI task is the single LCD writer). */
 static void vBatteryTask(void *pvParameters) {
     (void)pvParameters;
     static uint8_t last_chg = 0xFFu;
@@ -1006,7 +1006,8 @@ static void vBatteryTask(void *pvParameters) {
     }
 }
 
-/* UI: keypad events (bounded) every 50 ms; redraw is done by battery task. */
+/* UI: keypad events (bounded) every 50 ms; ui_app_tick() here is
+ * the single LCD writer. */
 static void vUITask(void *pvParameters) {
     (void)pvParameters;
     dbg_run_mask |= 4u;

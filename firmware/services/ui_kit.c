@@ -2,9 +2,9 @@
 #include "ui_kit.h"
 #include "ui_neobrutal.h"
 
-/* Component kit: single painter per widget type for drawer + pages.
- * Chrome is painted on screen entry; steady-state updates call the
- * value/row painters only. */
+/* Component kit: single painter per widget type for the drawer shell.
+ * Chrome is painted on screen entry; steady-state updates repaint the
+ * battery interior only. */
 
 static uint8_t bat_segments(uint8_t bat) {
     return (bat >= 80u) ? 4u : (bat >= 55u) ? 3u :

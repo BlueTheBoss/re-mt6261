@@ -36,7 +36,9 @@ make -C firmware clean && make -C firmware
 Outputs in `firmware/build/`:
 - `fw_ram.bin` — SRAM executable linked at `0x70008800` (must stay within 10 KB / `0x70008800..0x7000B000`)
 - `fw_flash.bin` — XIP binary linked at `0x1000A5B0`
-- `fw_flash_gfh.bin` — XIP binary wrapped with the `0x5B0`-byte unsigned GFH header from `dump.bin` (tracked at the repo root; `mk_gfh.py` validates the stock magic, load address, jump offset, and payload entry before writing)
+- `fw_flash_gfh.bin` — XIP binary wrapped with the `0x5B0`-byte unsigned GFH header from `dump.bin` (tracked at the repo root; `mk_gfh.py` validates the stock magic, load address, jump offset, and payload entry before writing). Default build = scheduler ON
+- `fw_superloop_gfh.bin` — pre-scheduler superloop fallback (same sources, no `ENABLE_SCHEDULER`)
+- `fw_ram_sched.bin` — RAM scheduler test image (HB+USB tasks, `boot/ram.ld`)
 
 ## 4. Backup Stock Flash First
 
@@ -87,7 +89,7 @@ Terminal 2: launch `python3 lava_flasher.py` and press `[2]`.
 
 Interactive commands over USB (`Ctrl-]` to exit monitor). Current firmware implements:
 
-- `i` — diagnostics: previous-boot stage/run/create masks, current stage, run mask, scheduler state, KPLED, software tick, battery `mV`, charger, live `RTC_BBPU`, previous crash `LR/PC/SPSR/SP`, plus USB counters (`FADDR`, EP0/TX/RX counts)
+- `i` — diagnostics: previous-boot stage/run/create masks, current stage, run mask, `SCH=` field (hardcoded 0 — use RUN/TICK), KPLED, software tick, battery `mV`, charger, live `RTC_BBPU`, previous crash `LR/PC/SPSR/SP`, plus USB counters (`FADDR`, EP0/TX/RX counts)
 - `v` — `VBAT` raw + calibrated `mV` + charger flag, then all 16 AUXADC channels
 - `k` — keypad registers (`KPD_STATUS`, `KPD_MEM1..5`)
 - `l` — toggle keypad backlight LED (`PMU_KPLED_CON0`)

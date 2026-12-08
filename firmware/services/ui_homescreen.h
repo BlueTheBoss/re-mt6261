@@ -5,6 +5,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* Deck entry IDs (visual only). In shipped wiring launch_app opens
+ * the empty drawer — no app pages exist (see ui_app.c). */
 typedef enum {
     APP_ID_MUSIC = 0,
     APP_ID_FILES,

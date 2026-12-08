@@ -1,5 +1,12 @@
 # Rendering Pipeline & Optimisations
 
+> **HISTORICAL (pre-gdisp UI).** This describes the former band
+> renderer (`services/renderer.c`, not linked) and deleted
+> `ui_frame_*` helpers. Current pipeline: `gdisp.c` +
+> `ui_neobrutal` + `ui_homescreen`/`ui_kit` dirty-region rendering
+> — see `DESIGN.md` Performance notes. Kept for the pacing/barrier
+> analysis in the body below.
+
 The UI runs on a stock MT6261 (`ARM7EJ-S`, ~260 MHz) with a 128x160 RGB565 panel
 on the 8-bit serial LCD interface (`LCD_SIF_*` @ `0xA0450000`). There is **no
 framebuffer**: primitives are written straight to the panel.

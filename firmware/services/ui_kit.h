@@ -5,8 +5,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Shared component kit for drawer + leaf pages (UI cleanup stage 3).
- * Stateless except toast. All coordinates are normative (design §2.2):
+/* Shared component kit for the drawer shell (stage-3 coordinates).
+ * Stateless. All coordinates are normative (design §2.2):
  * status bar y0-15, header fp (4,18,120,18), body y38..137,
  * softkeys fp y138 h20 at x=4/45/86 w38. */
 

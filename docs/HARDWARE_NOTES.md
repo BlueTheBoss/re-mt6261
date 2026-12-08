@@ -274,9 +274,9 @@ This firmware currently uses only the 10 KB on-chip SRAM window
 disturbing the existing band renderer.
 
 `hal/irq.c`'s `irq_init()` performs the remap (`EMI_REMAP` read-modify-write to mode 3)
-before installing the exception vector table at `0x0`; it is currently **not called** at
-boot (the FreeRTOS/IRQ integration is reverted — see README status), so the remap is not
-active in the current superloop build. The BROM leaves mode `0` (boot jump code) at
+before installing the exception vector table at `0x0`; it **is called** at
+boot in the default scheduler flash build (`main.c`, under
+`ENABLE_SCHEDULER`); the superloop fallback build does not call it. The BROM leaves mode `0` (boot jump code) at
 `0x0`, so a plain read reports `0` and no PSRAM — that is expected, not a failure. A
 `psram_probe` diagnostic (save remap, switch to 3, read/write-test `0x100000`/`0x200000`/
 `0x300000`, restore) previously confirmed 4 MB writable at `0x0` (`PSRAM 3>3 3/3 1`).
