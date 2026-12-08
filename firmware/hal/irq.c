@@ -333,8 +333,12 @@ void irq_init(void) {
      * GPT1 clock = 16384 Hz with prescaler 0.  Match value = 16384/200 - 1 = 80.
      * Auto-reload so it fires continuously. */
     GPT1_CON = 0u;                       /* disable while configuring */
-    GPT1_PS = 0u;                        /* prescaler 0 -> 16384 Hz input */
-    GPT1_DAT = 80u;                      /* ~5 ms period */
+    /* NOTE: do NOT write GPT1_PS. Stock never writes PS (POR default
+     * is the intended prescaler), and writing 0 here apparently
+     * stops GPT4 (shared prescaler/clock field) — killing delay_ms,
+     * lcd pacing, and the tick fallback at once (HW freeze ~10 s
+     * after scheduler start, TICK stuck at 1). */
+    GPT1_DAT = 80u;                      /* ~5 ms period at POR prescaler */
     GPT_STA;                             /* read-clear any pending GPT1_TO */
     GPT1_CON = GPT_ARepeat | GPT_Enable; /* start auto-repeating */
     usb_printf("[IRQ] gpt-started\n");
