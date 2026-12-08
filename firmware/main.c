@@ -33,7 +33,10 @@
 #define SCHED_STACK_UI 384u
 #endif
 #ifndef SCHED_STACK_USB
-#define SCHED_STACK_USB 144u
+/* 256w: v2 dispatch (handle_usb_cmd -> usb_handle_line_v2 -> handler
+ * -> usb_printf chain) overruns 144w — canary strobe wedge observed
+ * 2026-12-08 eve (fast KPLED, console dead). Heap: ~3.6K of 4K. */
+#define SCHED_STACK_USB 256u
 #endif
 
 #if defined(FLASH_BUILD)
