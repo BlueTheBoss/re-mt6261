@@ -35,9 +35,9 @@ extern volatile BaseType_t xSchedulerRunning;
 __attribute__((naked, used)) void vPortSWIHandler(void) {
     __asm__ volatile (
         ".arm\n"
-        "stmfd sp!, {r0-r12, lr}\n"
         "mrs r12, SPSR\n"
-        "str r12, [sp, #56]\n"        /* SPSR slot ABOVE lr (freeze fix 2026-12-08: stmfd pushed it below, rotating every resumed frame by one slot) */
+        "str r12, [sp, #-4]!\n"       /* SPSR pushed FIRST (top slot): frame is [r0-r12,lr][SPSR] entirely below old sp. (The old [sp,#56] store after stmfd wrote SPSR into the caller's lowest local at old sp - every inlined yield clobbered it with CPSR; ktest sem=0x60000033, 2026-12-08.) */
+        "stmfd sp!, {r0-r12, lr}\n"
         "ldr r0, =pxCurrentTCB\n"
         "ldr r0, [r0]\n"
         "str sp, [r0]\n"
@@ -55,7 +55,7 @@ __attribute__((naked, used)) void vPortSWIHandler(void) {
         "ldr r0, [r0]\n"
         "ldr sp, [r0]\n"
         "ldmfd sp!, {r0-r12, lr}\n"
-        "ldr r12, [sp]\n"             /* SPSR slot: no post-inc (sp==saved task sp) */
+        "ldr r12, [sp], #4\n"          /* SPSR slot: post-inc past it (resumed sp == yield sp) */
         "msr SPSR, r12\n"
         "movs pc, lr\n"
         ".ltorg\n"

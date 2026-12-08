@@ -147,8 +147,9 @@ noted during the hunt, still worth knowing:
 
 - **Per-task watchdog (record-only)**: `xTaskIncrementTick` trips a
   task when its `TASK_LOOP_BEGIN` mark age exceeds budget*1.5
-  (budgets set at create in `main.c`: HB 600 ms, BAT 5000 ms, UI
-  1000 ms, USB 15000 ms). Latches per episode, cleared by next loop
+  (budgets set at create in `main.c`: HB 2500 ms, BAT 5000 ms, UI
+  2000 ms, USB 15000 ms; HB/UI raised after HW showed cooperative
+  paint latency false-tripping the tighter values). Latches per episode, cleared by next loop
   begin. Inspect: `wd` console command (total + last trip) and the
   per-task `wd=` field in `tasks`. No reset action yet - the HW WDT
   is armed only deliberately via console (below).
@@ -174,5 +175,26 @@ noted during the hunt, still worth knowing:
 - **Task-return stub**: `vTaskExitStub` now delays 5 s per pass
   instead of bare-spinning (a bare spin starves a cooperative
   scheduler).
+- **`ktest` HW-verified** (all 17 steps): semaphore timeout/transfer,
+  queue send/recv/full/empty, cross-task blocked wake at exactly
+  dt=30 ticks. USB stack peak with ktest loaded: 143w of 256w.
+- **SWI frame SPSR clobber (root-caused via ktest, 2026-12-08)**:
+  the SWI save epilogue stored SPSR at `[sp,#56]` after `stmfd`,
+  i.e. into the caller's lowest stack local at old SP. Every yield
+  from LTO-inlined code overwrote that local with CPSR (observed:
+  semaphore pointer became `0x60000033`). Boot tasks survived
+  because their yields sit at function tails with dead bottom
+  locals. Fix: push SPSR *first* (`str r12,[sp,#-4]!` then
+  `stmfd`), giving a true 15-word frame below old SP, and
+  post-increment past the SPSR slot on restore. **Regression rule:
+  any new yield-then-use-local pattern must be retested - this bug
+  class is silent.** The earlier "UI/USB stack overflow" freezes
+  during ktest development were this bug, not stack size.
+- **HW WDT period measured**: LENGTH code 255 ≈ 2.4-3.0 s,
+  64 ≈ 0.6 s, 16 ≈ 0.15 s (≈9-12 ms per code step; the stock
+  doc's "255 ≈ 4 s" estimate was wrong). `wdt dis` after reset
+  reads MODE=0 (enable+EXTEN cleared by our disarm write; POR
+  default MODE=0x4, LENGTH=0xFFE0). WDT reset clears LENGTH/MODE
+  enable - no reset loop after expiry. Still disarmed by default.
 5. RAM-boot path (optional, still open): EMI init for simple_da
    context — see `docs/OVERNIGHT.md`. CPC data no longer needed.

@@ -754,11 +754,22 @@ static void print_hex_mem(uint32_t addr, uint32_t len) {
 
 /* ktest giver: delays, gives the test semaphore, then sleeps
      * essentially forever (never returns - a returned task lands in
-     * vTaskExitStub's delay loop anyway). One-shot per boot. */
+     * vTaskExitStub's delay loop anyway). One-shot per boot.
+     * g_ktest_diag records how far it got (wake-failure forensics:
+     * 0=never entered, 1=entered, 2=about to give, 3=gave). */
+static volatile struct {
+    uint32_t state;
+    uint32_t sem;
+    uint32_t give_rc;
+} g_ktest_diag;
 static void vKTestGiverTask(void *pv) {
     SemaphoreHandle_t sem = (SemaphoreHandle_t)pv;
+    g_ktest_diag.sem = (uint32_t)(uintptr_t)pv;
+    g_ktest_diag.state = 1u;
     vTaskDelay(30u);   /* ~150 ms at the 200 Hz tick */
-    (void)xSemaphoreGive(sem);
+    g_ktest_diag.state = 2u;
+    g_ktest_diag.give_rc = (uint32_t)xSemaphoreGive(sem);
+    g_ktest_diag.state = 3u;
     for (;;) {
         vTaskDelay(0x10000000u);
     }
@@ -767,6 +778,14 @@ static void vKTestGiverTask(void *pv) {
 static uint32_t ktest_step(const char *name, int ok) {
     usb_printf("KTEST %s %s\n", name, ok ? "OK" : "FAIL");
     return ok ? 0u : 1u;
+}
+
+static void ktdbg(const char *tag, SemaphoreHandle_t sem) {
+    usb_printf("KTDBG %s sem=%08X w7=%08X nitems=%u walk=%u\n", tag,
+               (unsigned)(uintptr_t)sem,
+               (unsigned)((const uint32_t *)(uintptr_t)sem)[7],
+               (unsigned)((const uint32_t *)(uintptr_t)sem)[0],
+               (unsigned)portHeapWalkOk());
 }
 
 static int usb_handle_line_v2(char *line) {
@@ -948,7 +967,7 @@ static int usb_handle_line_v2(char *line) {
         uint32_t trips = kernel_watchdog_health(&lt, &lg, &ltcb);
         usb_printf("WD trips=%u last_tick=%u last_gpt4=%u last_tcb=%08X\n",
                    (unsigned)trips, (unsigned)lt, (unsigned)lg, (unsigned)ltcb);
-        usb_printf("WDHINT per-task wd= in `tasks`; trip = loop-mark age > budget*1.5 (budgets HB600 BAT5000 UI1000 USB15000 ms)\n");
+        usb_printf("WDHINT per-task wd= in `tasks`; trip = loop-mark age > budget*1.5 (budgets HB2500 BAT5000 UI2000 USB15000 ms)\n");
         v2_end(cmd, 0);
         return 1;
     }
@@ -1008,22 +1027,45 @@ static int usb_handle_line_v2(char *line) {
         }
         q = xQueueCreate(2u, 4u);
         fails += ktest_step("queue-create", q != NULL);
+        usb_printf("KTDBG ptrs sem=%08X q=%08X w7=%08X\n",
+                   (unsigned)(uintptr_t)sem, (unsigned)(uintptr_t)q,
+                   (unsigned)((const uint32_t *)(uintptr_t)sem)[7]);
         if (q != NULL) {
             uint32_t va = 0x11111111u, vb = 0x22222222u, vc = 0x33333333u, out = 0u;
             fails += ktest_step("queue-send-a", xQueueSend(q, &va, 0u) == pdTRUE);
+            usb_printf("KTDBG after-send-a sem=%08X q=%08X w7=%08X\n",
+                       (unsigned)(uintptr_t)sem, (unsigned)(uintptr_t)q,
+                       (unsigned)((const uint32_t *)(uintptr_t)sem)[7]);
             fails += ktest_step("queue-send-b", xQueueSend(q, &vb, 0u) == pdTRUE);
+            usb_printf("KTDBG after-send-b sem=%08X q=%08X w7=%08X\n",
+                       (unsigned)(uintptr_t)sem, (unsigned)(uintptr_t)q,
+                       (unsigned)((const uint32_t *)(uintptr_t)sem)[7]);
             fails += ktest_step("queue-send-full", xQueueSend(q, &vc, 0u) == pdFALSE);
             fails += ktest_step("queue-recv-a", xQueueReceive(q, &out, 0u) == pdTRUE && out == va);
+            usb_printf("KTDBG after-recv-a sem=%08X q=%08X w7=%08X out=%08X\n",
+                       (unsigned)(uintptr_t)sem, (unsigned)(uintptr_t)q,
+                       (unsigned)((const uint32_t *)(uintptr_t)sem)[7], (unsigned)out);
             fails += ktest_step("queue-recv-b", xQueueReceive(q, &out, 0u) == pdTRUE && out == vb);
             fails += ktest_step("queue-recv-empty", xQueueReceive(q, &out, 0u) == pdFALSE);
+            usb_printf("KTDBG after-recv-empty sem=%08X q=%08X w7=%08X\n",
+                       (unsigned)(uintptr_t)sem, (unsigned)(uintptr_t)q,
+                       (unsigned)((const uint32_t *)(uintptr_t)sem)[7]);
         }
         fails += ktest_step("giver-create",
                             xTaskCreate(vKTestGiverTask, "KT", 96u, (void *)sem, 4u, NULL) == pdPASS);
+        usb_printf("KTDBG after-create kt_state=%u walk=%u\n",
+                   (unsigned)g_ktest_diag.state, (unsigned)portHeapWalkOk());
         {
+            /* True blocked-wake test: USB blocks in Take; KT (after
+             * its 30-tick delay) gives to the blocked waiter. */
             TickType_t t0 = xTaskGetTickCount();
-            BaseType_t r = xSemaphoreTake(sem, 200u);
+            BaseType_t r = xSemaphoreTake(sem, 1000u);
             uint32_t dt = (uint32_t)(xTaskGetTickCount() - t0);
-            fails += ktest_step("sem-take-wake", r == pdTRUE && dt >= 20u && dt < 200u);
+            usb_printf("KTEST sem-take-wake r=%d dt=%u kt_state=%u kt_sem=%08X sem=%08X kt_give_rc=%u\n",
+                       (int)r, (unsigned)dt, (unsigned)g_ktest_diag.state,
+                       (unsigned)g_ktest_diag.sem, (unsigned)(uintptr_t)sem,
+                       (unsigned)g_ktest_diag.give_rc);
+            fails += ktest_step("sem-take-wake", r == pdTRUE && dt >= 20u && dt < 1000u);
         }
         usb_printf("KTEST done fails=%u\n", (unsigned)fails);
         v2_end(cmd, fails != 0u ? 1 : 0);
@@ -1996,9 +2038,9 @@ int main(void) {
         /* Loop budgets (GPT4 ticks): generous vs diagnostics paths
          * (`sd`/`cam9` in USB task), tight enough to catch wedges. */
 #ifndef RAM_SCHED_TEST
-        xTaskSetLoopBudgetByName("HB", 600u * GPT4_TICKS_MS);
+        xTaskSetLoopBudgetByName("HB", 2500u * GPT4_TICKS_MS);  /* 600 ms false-tripped: UI paint latency delays HB wake (HW) */
         xTaskSetLoopBudgetByName("BAT", 5000u * GPT4_TICKS_MS);
-        xTaskSetLoopBudgetByName("UI", 1000u * GPT4_TICKS_MS);
+        xTaskSetLoopBudgetByName("UI", 2000u * GPT4_TICKS_MS);
         xTaskSetLoopBudgetByName("USB", 15000u * GPT4_TICKS_MS);
 #endif
         dbg_stage = 7u;
