@@ -103,6 +103,7 @@ static int sdc_cmd(uint8_t cmd, uint32_t arg, uint8_t resp_type, uint16_t blk_le
 static int sd_read_sector_pio(uint32_t lba, uint8_t *buf512) {
     uint32_t addr = g_sd.sdhc ? lba : (lba << 9);
     msdc_clear_fifo();
+    (void)sdc_cmd(16u, 512u, 1u, 0u, 0u);
     if (sdc_cmd(17u, addr, 1u, 512u, 1u) != 0) return -2;
 
     uint32_t *dst = (uint32_t *)buf512;
@@ -187,9 +188,8 @@ static int sd_read_sector_dma(uint32_t lba, uint8_t *buf512) {
 int sd_read_sector(uint32_t lba, uint8_t *buf512) {
     if (!g_sd.present) return -1;
     g_sd.sta = MSDC_STA;
-    if (((uint32_t)buf512 & 3u) == 0u) {
-        return sd_read_sector_dma(lba, buf512);
-    }
+    /* TEMP (CMD17 bisect): PIO-only to isolate GDMA arming. */
+    (void)sd_read_sector_dma;
     return sd_read_sector_pio(lba, buf512);
 }
 
