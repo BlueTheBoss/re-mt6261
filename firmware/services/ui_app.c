@@ -121,6 +121,7 @@ static uint8_t hal_bat_pct(void) {
 static bool hal_sd_ok(void) { return g_sd.mounted ? true : false; }
 static bool hal_aux(void) { return headset_present() ? true : false; }
 static void hal_torch(bool on) { torch_set(on ? 1u : 0u); }
+static bool hal_get_torch(void) { return torch_get() != 0u; }   /* single source of truth (audit P1-11) */
 static bool hal_playing(void) { return false; }   /* no playback path yet */
 static void hal_toggle_play(void) { /* stub: audio path not wired */ }
 static void hal_get_track(char *title, uint8_t *pct, uint8_t bands[8]) {
@@ -153,6 +154,7 @@ static const ui_homescreen_hal_t hs_hal = {
     .audio_toggle_play = hal_toggle_play,
     .audio_get_track = hal_get_track,
     .launch_app = hal_launch,
+    .get_torch = hal_get_torch,
 };
 
 /* ---- test pages ---- */
@@ -513,6 +515,7 @@ static void ui_camera_run(void) {
 
 static void ui_enter_page(uint8_t page) {
     ui_page = page;
+    if (page != UI_HOME) ui_homescreen_hide();   /* stop home timer painting over pages (audit P0-3) */
     ui_confirm = 0u;
     if (page == UI_SDFILES && !g_sd.present) {
         (void)sd_init();
@@ -585,7 +588,10 @@ static ui_key_t ui_translate_key(key_id_t k) {
     case KEY_3: return UI_KEY_3;
     case KEY_4: return UI_KEY_4;
     case KEY_5: return UI_KEY_5;
-    default: return UI_KEY_OK;
+    case KEY_6: return UI_KEY_6;
+    case KEY_7: return UI_KEY_7;
+    case KEY_8: return UI_KEY_8;
+    default: return UI_KEY_NONE;   /* unmapped keys: never act as OK (audit P0-2) */
     }
 }
 
@@ -680,8 +686,8 @@ void ui_app_on_kpd(const struct kpd_event *ev) {
         else if (ev->key == KEY_OK) {
             if (ui_set_sel == 0u) {
                 ui_theme_cycle();
-                ui_homescreen_invalidate_all();
                 ui_page = UI_HOME;
+                ui_homescreen_show();   /* proper return-home (audit P1-16); hide() above made invalidate a no-op */
                 return;
             } else if (ui_set_sel == 1u) {
                 uint8_t lv = (uint8_t)((lcd_backlight_get() + 1u) % 5u);
