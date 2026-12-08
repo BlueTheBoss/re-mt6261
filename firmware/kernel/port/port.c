@@ -36,12 +36,15 @@ __attribute__((naked, used)) void vPortSWIHandler(void) {
         "ldr r0, =pxCurrentTCB\n"
         "ldr r0, [r0]\n"
         "str sp, [r0]\n"
-        /* IRQ stays as-is (masked from the SWI entry CPSR) during the
-         * switch: enabling it here let the GPT tick ISR mutate task
-         * lists mid-switch -> corruption freeze after ~5 s (HW). The
-         * all-delayed spin in vTaskSwitchContext polls GPT4 as a
-         * guarded fallback, and ticks fire normally in task context
-         * (restored CPSR has I=0). */
+        /* Mask IRQ for the switch itself: SWI entry inherits I=0 from
+         * the yielding task, so without this the GPT tick ISR can
+         * mutate task lists mid-vTaskSwitchContext -> corruption
+         * freeze after a few seconds (HW). CPSR is restored from
+         * SPSR by the final movs pc,lr (I=0 again in task context).
+         * The all-delayed spin polls GPT4 as guarded tick fallback. */
+        "mrs r0, cpsr\n"
+        "orr r0, r0, #0x80\n"
+        "msr cpsr_c, r0\n"
         "bl vTaskSwitchContext\n"
         "ldr r0, =pxCurrentTCB\n"
         "ldr r0, [r0]\n"
