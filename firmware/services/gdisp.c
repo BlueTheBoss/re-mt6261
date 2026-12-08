@@ -45,12 +45,12 @@ void gdispGDrawPixel(GDisplay *g, gCoord x, gCoord y, gColor color) {
     lcd_fill_rect((uint16_t)x, (uint16_t)y, 1u, 1u, color);
 }
 
-void gdispGFillStringBox(GDisplay *g, gCoord x, gCoord y, gCoord w, gCoord h,
+static void fill_string_box_impl(GDisplay *g, gCoord x, gCoord y, gCoord w, gCoord h,
                          const char *s, gFont font, gColor fg, gColor bg,
-                         gJustify justify) {
+                         gJustify justify, int fill_bg) {
     (void)g;
     if (w <= 0 || h <= 0) return;
-    gdispGFillArea(g, x, y, w, h, bg);
+    if (fill_bg) gdispGFillArea(g, x, y, w, h, bg);
     if (!s || !font) return;
     uint8_t scale = font->scale ? font->scale : 1u;
     /* Build a width-clipped copy (advance = 6*scale px per char). */
@@ -76,6 +76,18 @@ void gdispGFillStringBox(GDisplay *g, gCoord x, gCoord y, gCoord w, gCoord h,
     if (h > fh) ty = y + (h - fh) / 2;
     if (tx < 0 || ty < 0) return;
     lcd_draw_string((uint16_t)tx, (uint16_t)ty, tmp, fg, bg, scale);
+}
+
+void gdispGFillStringBox(GDisplay *g, gCoord x, gCoord y, gCoord w, gCoord h,
+                         const char *s, gFont font, gColor fg, gColor bg,
+                         gJustify justify) {
+    fill_string_box_impl(g, x, y, w, h, s, font, fg, bg, justify, 1);
+}
+
+void gdispGFillStringBoxPrefilled(GDisplay *g, gCoord x, gCoord y, gCoord w, gCoord h,
+                         const char *s, gFont font, gColor fg, gColor bg,
+                         gJustify justify) {
+    fill_string_box_impl(g, x, y, w, h, s, font, fg, bg, justify, 0);
 }
 
 /* ---- software timers (GPT4 ms timebase) ---- */

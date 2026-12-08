@@ -185,12 +185,19 @@ static void render_app_deck(void) {
         gCoord cw = 38;
         gCoord ch = 42;
 
-        gdispGFillArea(s_disp, (gCoord)(cx + 2), (gCoord)(cy + 2), (gCoord)(cw - 2), (gCoord)(ch - 2), g_ui_theme->ink);
-
-        gCoord fx = pressed ? (gCoord)(cx + 2) : cx;
-        gCoord fy = pressed ? (gCoord)(cy + 2) : cy;
         gCoord fw = (gCoord)(cw - 2);
         gCoord fh = (gCoord)(ch - 2);
+        gCoord fx = pressed ? (gCoord)(cx + 2) : cx;
+        gCoord fy = pressed ? (gCoord)(cy + 2) : cy;
+
+        if (pressed) {
+            /* NW L-strips vacated by the shifted face (display audit) */
+            gdispGFillArea(s_disp, cx, cy, 2, ch, g_ui_theme->bg);
+            gdispGFillArea(s_disp, (gCoord)(cx + 2), cy, (gCoord)(cw - 2), 2, g_ui_theme->bg);
+        }
+        /* Shadow: exposed SE strips only */
+        gdispGFillArea(s_disp, (gCoord)(cx + fw), (gCoord)(cy + 2), 2, fh, g_ui_theme->ink);
+        gdispGFillArea(s_disp, (gCoord)(cx + 2), (gCoord)(cy + fh), fw, 2, g_ui_theme->ink);
 
         gColor fill = focused ? g_ui_theme->accent : g_ui_theme->surface;
         gColor fg   = focused ? g_ui_theme->text_inv : g_ui_theme->text;
@@ -199,7 +206,7 @@ static void render_app_deck(void) {
             fg = g_ui_theme->bg;
         }
 
-        gdispGFillArea(s_disp, fx, fy, fw, fh, fill);
+        gdispGFillArea(s_disp, (gCoord)(fx + 2), (gCoord)(fy + 2), (gCoord)(fw - 4), (gCoord)(fh - 4), fill);
         gdispGDrawBox(s_disp, fx, fy, fw, fh, g_ui_theme->ink);
         gdispGDrawBox(s_disp, (gCoord)(fx + 1), (gCoord)(fy + 1), (gCoord)(fw - 2), (gCoord)(fh - 2), g_ui_theme->ink);
 
@@ -220,7 +227,7 @@ static void render_app_deck(void) {
                             APP_DECK[idx].icon, fg);
 
         /* App Label */
-        gdispGFillStringBox(s_disp, (gCoord)(fx + 2), (gCoord)(fy + 26), (gCoord)(fw - 4), 9,
+        gdispGFillStringBoxPrefilled(s_disp, (gCoord)(fx + 2), (gCoord)(fy + 26), (gCoord)(fw - 4), 9,
                             APP_DECK[idx].label, s_font_sm,
                             fg, fill, gJustifyCenter);
     }

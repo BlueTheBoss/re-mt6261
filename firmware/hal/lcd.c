@@ -468,12 +468,9 @@ uint32_t lcd_dma_timeouts(void) {
 
 static void lcd_fill_rect_pio(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t rgb565) {
     lcd_set_window(x, y, (uint16_t)(x + w - 1u), (uint16_t)(y + h - 1u));
-    uint8_t hi = (uint8_t)(rgb565 >> 8);
-    uint8_t lo = (uint8_t)(rgb565 & 0xFFu);
-    uint32_t total = (uint32_t)w * (uint32_t)h;
-    while (total--) {
-        lcd_write_rgb565(hi, lo);
-    }
+    /* Batched push (display audit #4): one CS wait up front, pace-only
+     * per byte — same bytes on the wire, no per-pixel CS RMW. */
+    lcd_push_solid(rgb565, (uint32_t)w * (uint32_t)h);
 }
 
 void lcd_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t rgb565) {
@@ -616,6 +613,9 @@ void lcd_draw_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg, uin
     lcd_set_window(x, y, (uint16_t)(x + w - 1u), (uint16_t)(y + h - 1u));
     uint8_t fg_hi = (uint8_t)(fg >> 8), fg_lo = (uint8_t)(fg & 0xFFu);
     uint8_t bg_hi = (uint8_t)(bg >> 8), bg_lo = (uint8_t)(bg & 0xFFu);
+    /* Pace-batched inline push (display audit #4): identical byte stream
+     * to the old per-pixel lcd_write_rgb565 loop, minus 2 CS RMWs/px. */
+    lcd_sif_wait();
     for (uint8_t row = 0; row < 7u; row++) {
         for (uint8_t sr = 0; sr < scale; sr++) {
             for (uint8_t col = 0; col < 5u; col++) {
@@ -623,7 +623,10 @@ void lcd_draw_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg, uin
                 uint8_t hi = on ? fg_hi : bg_hi;
                 uint8_t lo = on ? fg_lo : bg_lo;
                 for (uint8_t sc = 0; sc < scale; sc++) {
-                    lcd_write_rgb565(hi, lo);
+                    lcd_sif_pace();
+                    LCD_SIF_DATA = hi;
+                    lcd_sif_pace();
+                    LCD_SIF_DATA = lo;
                 }
             }
         }

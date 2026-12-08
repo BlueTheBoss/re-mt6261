@@ -20,10 +20,18 @@ void nb_draw_card(GDisplay *g, gCoord x, gCoord y, gCoord w, gCoord h,
     gCoord fh = shadow ? (gCoord)(h - 2) : h;
 
     if (shadow) {
-        gdispGFillArea(g, (gCoord)(x + 2), (gCoord)(y + 2), fw, fh, g_ui_theme->ink);
+        /* Exposed SE strips only (display audit #1): the full shadow rect
+         * was repainted by the face for (fw-2)(fh-2) of its pixels. */
+        gdispGFillArea(g, (gCoord)(x + fw), (gCoord)(y + 2), 2, fh, g_ui_theme->ink);
+        gdispGFillArea(g, (gCoord)(x + 2), (gCoord)(y + fh), fw, 2, g_ui_theme->ink);
     }
 
-    gdispGFillArea(g, x, y, fw, fh, fill);
+    /* Interior-only fill (#2): border rings below paint the 2px edge. */
+    if (fw > 4 && fh > 4) {
+        gdispGFillArea(g, (gCoord)(x + 2), (gCoord)(y + 2), (gCoord)(fw - 4), (gCoord)(fh - 4), fill);
+    } else {
+        gdispGFillArea(g, x, y, fw, fh, fill);
+    }
     /* 2px solid neobrutalist border */
     gdispGDrawBox(g, x, y, fw, fh, g_ui_theme->ink);
     gdispGDrawBox(g, (gCoord)(x + 1), (gCoord)(y + 1), (gCoord)(fw - 2), (gCoord)(fh - 2), g_ui_theme->ink);
@@ -37,35 +45,57 @@ void nb_draw_button(GDisplay *g, gCoord x, gCoord y, gCoord w, gCoord h,
     gCoord fw = (gCoord)(w - 2);
     gCoord fh = (gCoord)(h - 2);
 
-    /* Hard offset shadow */
-    gdispGFillArea(g, (gCoord)(x + 2), (gCoord)(y + 2), fw, fh, g_ui_theme->ink);
-
     /* Tactile press-into-shadow shift (+2, +2) */
     gCoord fx = pressed ? (gCoord)(x + 2) : x;
     gCoord fy = pressed ? (gCoord)(y + 2) : y;
 
+    if (pressed) {
+        /* Clear the NW L-strips the shifted face vacates (only place the
+         * new shadow+face union does not cover). */
+        gdispGFillArea(g, x, y, 2, h, g_ui_theme->bg);
+        gdispGFillArea(g, (gCoord)(x + 2), y, (gCoord)(w - 2), 2, g_ui_theme->bg);
+    }
+    /* Hard offset shadow: exposed SE strips only (#1) */
+    gdispGFillArea(g, (gCoord)(x + fw), (gCoord)(y + 2), 2, fh, g_ui_theme->ink);
+    gdispGFillArea(g, (gCoord)(x + 2), (gCoord)(y + fh), fw, 2, g_ui_theme->ink);
+
     gColor fill = focused ? g_ui_theme->accent : g_ui_theme->surface;
     gColor fg   = focused ? g_ui_theme->text_inv : g_ui_theme->text;
 
-    gdispGFillArea(g, fx, fy, fw, fh, fill);
+    if (fw > 4 && fh > 4) {
+        gdispGFillArea(g, (gCoord)(fx + 2), (gCoord)(fy + 2), (gCoord)(fw - 4), (gCoord)(fh - 4), fill);
+    } else {
+        gdispGFillArea(g, fx, fy, fw, fh, fill);
+    }
     gdispGDrawBox(g, fx, fy, fw, fh, g_ui_theme->ink);
     gdispGDrawBox(g, (gCoord)(fx + 1), (gCoord)(fy + 1), (gCoord)(fw - 2), (gCoord)(fh - 2), g_ui_theme->ink);
 
     if (label && label[0] != '\0') {
-        gdispGFillStringBox(g, (gCoord)(fx + 2), (gCoord)(fy + 2), (gCoord)(fw - 4), (gCoord)(fh - 4),
-                            label, font, fg, fill, gJustifyCenter);
+        gdispGFillStringBoxPrefilled(g, (gCoord)(fx + 2), (gCoord)(fy + 2), (gCoord)(fw - 4), (gCoord)(fh - 4),
+                            label, font, fg, fill, gJustifyCenter);   /* face just painted `fill` (#5) */
     }
 }
 
 void nb_draw_bitmap_1bpp(GDisplay *g, gCoord x, gCoord y,
                          gCoord w, gCoord h,
                          const uint8_t *rows, gColor fg) {
+    /* Row-span rendering (#3): one FillArea per horizontal run instead
+     * of one window+pixel per set bit (72-110 windows -> ~20). */
     gCoord stride = (gCoord)((w + 7) / 8);
     for (gCoord py = 0; py < h; py++) {
-        for (gCoord px = 0; px < w; px++) {
-            uint8_t byte = rows[py * stride + (px >> 3)];
-            if (byte & (uint8_t)(0x80U >> (px & 7))) {
-                gdispGDrawPixel(g, (gCoord)(x + px), (gCoord)(y + py), fg);
+        gCoord run = -1;
+        for (gCoord px = 0; px <= w; px++) {
+            int on = 0;
+            if (px < w) {
+                uint8_t byte = rows[py * stride + (px >> 3)];
+                on = (byte & (uint8_t)(0x80U >> (px & 7))) != 0u;
+            }
+            if (on && run < 0) {
+                run = px;
+            } else if (!on && run >= 0) {
+                gdispGFillArea(g, (gCoord)(x + run), (gCoord)(y + py),
+                               (gCoord)(px - run), 1, fg);
+                run = -1;
             }
         }
     }
@@ -81,8 +111,8 @@ void nb_draw_status_bar(GDisplay *g, gFont font_sm,
     gdispGFillArea(g, 0, 0, 128, 14, g_ui_theme->bar_bg);
     gdispGFillArea(g, 0, 14, 128, 2, g_ui_theme->ink);
 
-    gdispGFillStringBox(g, 4, 3, 42, 9, "LAVA A3", font_sm,
-                        g_ui_theme->bar_text, g_ui_theme->bar_bg, gJustifyLeft);
+    gdispGFillStringBoxPrefilled(g, 4, 3, 42, 9, "LAVA A3", font_sm,
+                        g_ui_theme->bar_text, g_ui_theme->bar_bg, gJustifyLeft);   /* bar just filled (#5) */
 
     /* 4-Segment Flipper-style Battery Icon (x=104..124, y=3..11) */
     gdispGDrawBox(g, 104, 3, 18, 9, g_ui_theme->bar_text);

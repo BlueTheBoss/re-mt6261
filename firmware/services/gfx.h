@@ -46,6 +46,11 @@ void gdispGDrawPixel(GDisplay *g, gCoord x, gCoord y, gColor color);
 void gdispGFillStringBox(GDisplay *g, gCoord x, gCoord y, gCoord w, gCoord h,
                          const char *s, gFont font, gColor fg, gColor bg,
                          gJustify justify);
+/* Same, but skips the bg fill — caller must have just painted `bg` over
+ * the whole box (display audit #5). Glyph bg is still painted per char. */
+void gdispGFillStringBoxPrefilled(GDisplay *g, gCoord x, gCoord y, gCoord w, gCoord h,
+                         const char *s, gFont font, gColor fg, gColor bg,
+                         gJustify justify);
 
 /* Software timers, polled from gdispTick() (ms via GPT4). */
 typedef struct GTimer_s GTimer;
