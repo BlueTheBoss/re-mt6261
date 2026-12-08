@@ -1,10 +1,13 @@
-# Scheduler — root cause found, fix applied (HW retest pending)
+# Scheduler — SHIPPING (freeze fixed, HW-verified 2026-12-08)
 
-Status: **freeze root-caused 2026-12-08 evening** (freeze-reanalysis
-subagent: disassembly byte-for-byte + Unicorn emulation of the exact
-handler sequences, ~97% confidence). Fix applied in
-`kernel/port/port.c`; needs the A/B flash test below. The superloop
-build remains the shipping mainline until that test passes.
+Status: **HW-verified 2026-12-08**. A/B flash test passed: heartbeat
+tick climbed past the old freeze point (TICK 383→442+ over minutes,
+old signature was HB=1 / XTK≈357), all four tasks running (RUN=15),
+SD mount + keypad navigation exercised under scheduler, crash
+record clean (CLR/CPC=0). `ENABLE_SCHEDULER` is now in the default
+Makefile flash build; `make build/fw_superloop_gfh.bin` keeps the
+pre-scheduler fallback. Root cause below (freeze-reanalysis
+subagent: disassembly byte-for-byte + Unicorn emulation).
 
 ## RESOLVED: SWI frame rotation (the ~10 s freeze)
 

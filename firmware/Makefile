@@ -62,7 +62,17 @@ build/fw_ram_sched.bin: build/fw_ram_sched.elf
 	$(OBJCOPY) -O binary $< $@
 
 build/fw_flash.elf: $(FLASH_SRCS) boot/flash.ld | build
+	$(CC) $(CFLAGS) -DFLASH_BUILD -DENABLE_SCHEDULER -T boot/flash.ld $(FLASH_SRCS) -o $@ $(LDFLAGS)
+
+# Retained fallback: pre-scheduler superloop image (same sources, no define).
+build/fw_superloop.elf: $(FLASH_SRCS) boot/flash.ld | build
 	$(CC) $(CFLAGS) -DFLASH_BUILD -T boot/flash.ld $(FLASH_SRCS) -o $@ $(LDFLAGS)
+
+build/fw_superloop.bin: build/fw_superloop.elf
+	$(OBJCOPY) -O binary $< $@
+
+build/fw_superloop_gfh.bin: build/fw_superloop.bin ../dump.bin boot/mk_gfh.py
+	python3 boot/mk_gfh.py ../dump.bin $< $@
 
 build/fw_flash.bin: build/fw_flash.elf
 	$(OBJCOPY) -O binary $< $@
