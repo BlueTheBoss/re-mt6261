@@ -553,24 +553,28 @@ void ui_app_init(void) {
 }
 
 void ui_app_tick(void) {
+    uint32_t now_ms = gpt4_now() / GPT4_TICKS_MS;
     gdispTick();
-    {
-        uint32_t now_ms = gpt4_now() / GPT4_TICKS_MS;
-        if (!ui_dimmed && ui_last_key_ms != 0u &&
-            (uint32_t)(now_ms - ui_last_key_ms) > 30000u) {
-            ui_saved_bl = lcd_backlight_get();
-            if (ui_saved_bl > 1u) {
-                lcd_backlight_set(1u);
-                ui_dimmed = 1u;
-            }
+    if (!ui_dimmed && ui_last_key_ms != 0u &&
+        (uint32_t)(now_ms - ui_last_key_ms) > 30000u) {
+        ui_saved_bl = lcd_backlight_get();
+        if (ui_saved_bl > 1u) {
+            lcd_backlight_set(1u);
+            ui_dimmed = 1u;
         }
     }
     if (ui_page == UI_HOME) {
-        /* homescreen's own 125ms timer handles periodic repaint */
+        ui_homescreen_tick(now_ms);
         return;
     }
+    /* Live pages still full-repaint until stage 3; decimate to 500 ms so
+     * the new 50 ms tick cadence does not make it 20x worse (audit P1-8). */
     if (ui_page_is_live()) {
-        ui_draw_current();
+        static uint32_t last_live_ms = 0u;
+        if ((uint32_t)(now_ms - last_live_ms) >= 500u) {
+            last_live_ms = now_ms;
+            ui_draw_current();
+        }
     }
 }
 

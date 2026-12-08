@@ -907,6 +907,9 @@ int main(void) {
                     ui_app_on_kpd(&ev);
                 }
             }
+            /* UI tick every iteration (stage 2): decimation lives inside
+             * ui_app_tick/homescreen_tick; battery cadence unchanged. */
+            ui_app_tick();
 #endif
             if ((uint32_t)(now - last_hb) >= 500u * GPT4_TICKS_MS) {
                 last_hb = now;
@@ -944,9 +947,6 @@ int main(void) {
                     }
                 }
                 if (g_vbat_mv != 0u) g_batt_valid = 1u;
-#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
-                ui_app_tick();
-#endif
             }
         }
     }
@@ -1000,9 +1000,8 @@ static void vBatteryTask(void *pvParameters) {
                 g_vbat_mv = (7u * g_vbat_mv + mv) / 8u;
             }
         }
-#ifndef RAM_SCHED_TEST
-        ui_app_tick();
-#endif
+        /* No ui_app_tick here (stage 2): BAT task must not draw — the UI
+         * task is the single LCD writer (audit P0-6 race). */
         vTaskDelay(pdMS_TO_TICKS(2000u));
     }
 }
@@ -1011,9 +1010,6 @@ static void vBatteryTask(void *pvParameters) {
 static void vUITask(void *pvParameters) {
     (void)pvParameters;
     dbg_run_mask |= 4u;
-#ifndef RAM_SCHED_TEST
-    ui_app_tick();
-#endif
     for (;;) {
         g_run_ui++;
         struct kpd_event ev;
@@ -1029,6 +1025,9 @@ static void vUITask(void *pvParameters) {
                 PMU_KPLED_CON0 = kpled_on ? 3u : 0u;
             }
         }
+#ifndef RAM_SCHED_TEST
+        ui_app_tick();   /* single LCD writer: UI-task context (stage 2) */
+#endif
         vTaskDelay(pdMS_TO_TICKS(50u));
     }
 }

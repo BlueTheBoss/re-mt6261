@@ -44,7 +44,7 @@ static GDisplay *s_disp = NULL;
 static gFont s_font_lg;
 static gFont s_font_sm;
 static ui_homescreen_hal_t s_hal;
-static GTimer s_tick_timer;
+static uint32_t s_last_sample_ms = 0u;   /* tick decimation (stage 2) */
 
 static bool     s_visible     = false;
 static uint8_t  s_selected    = 0;
@@ -491,15 +491,17 @@ static void draw_toast(void) {
                                  g_ui_theme->text_inv, g_ui_theme->accent, gJustifyCenter);
 }
 
-static void homescreen_timer_cb(void *param) {
-    (void)param;
+void ui_homescreen_tick(uint32_t now_ms) {
+    /* Single-owner tick (stage 2): called from ui_app_tick in UI-task /
+     * superloop context only. Decimated to 125 ms for value sampling;
+     * toast expiry is checked every call. */
     if (!s_visible) return;
-
-    uint32_t now = hs_now_ms();
-    if (s_toast_until != 0u && now >= s_toast_until) {
+    if (s_toast_until != 0u && now_ms >= s_toast_until) {
         s_toast_until = 0u;
         toast_underlay_restore();
     }
+    if ((uint32_t)(now_ms - s_last_sample_ms) < 125u) return;
+    s_last_sample_ms = now_ms;
     sample_values(1);
     homescreen_paint();
 }
@@ -559,7 +561,6 @@ void ui_homescreen_init(GDisplay *g, gFont font_lg, gFont font_sm,
     c_segcount = 0xFFu;
     c_npstate = 0xFFu;
     invalidate_widget_caches();
-    gtimerInit(&s_tick_timer);
 }
 
 void ui_homescreen_show(void) {
@@ -574,12 +575,11 @@ void ui_homescreen_show(void) {
     s_dirty = D_ALL;
     homescreen_paint();
     sample_values(0);
-    gtimerStart(&s_tick_timer, homescreen_timer_cb, NULL, gTrue, 125);
+    s_last_sample_ms = hs_now_ms();
 }
 
 void ui_homescreen_hide(void) {
     s_visible = false;
-    gtimerStop(&s_tick_timer);
 }
 
 void ui_homescreen_invalidate_all(void) {
