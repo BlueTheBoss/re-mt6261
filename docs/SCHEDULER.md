@@ -6,7 +6,10 @@ old signature was HB=1 / XTK≈357), all four tasks running (RUN=15),
 SD mount + keypad navigation exercised under scheduler, crash
 record clean (CLR/CPC=0). `ENABLE_SCHEDULER` is now in the default
 Makefile flash build; `make build/fw_superloop_gfh.bin` keeps the
-pre-scheduler fallback. Root cause below (freeze-reanalysis
+pre-scheduler fallback. UI tick ownership (cleanup stage 2): the UI
+task is the single LCD writer (50 ms decimated tick); the BAT task
+no longer calls `ui_app_tick()` - it only samples battery/charger.
+Root cause below (freeze-reanalysis
 subagent: disassembly byte-for-byte + Unicorn emulation).
 
 ## RESOLVED: SWI frame rotation (the ~10 s freeze)
