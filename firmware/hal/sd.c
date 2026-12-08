@@ -138,6 +138,8 @@ static int sd_read_sector_dma(uint32_t lba, uint8_t *buf512) {
                                                   SD_GDMA_CHAN * 0x100u);
     SDC_CFG = (SDC_CFG & ~0xFFFu) | 512u;              /* BLKLEN */
     MSDC_CFG = (MSDC_CFG & ~(0xFu << 24)) | (1u << 24);
+    msdc_clear_fifo();   /* BEFORE arming GDMA (stock never clears
+                            FIFO between GDMA program and CMD) */
     gd[0x18u / 4u] = 0u;                                /* chan reset */
     gd[0x20u / 4u] = 0x8000u;
     gd[0x2Cu / 4u] = (uint32_t)buf512;                  /* dest buffer */
@@ -145,8 +147,8 @@ static int sd_read_sector_dma(uint32_t lba, uint8_t *buf512) {
     gd[0x14u / 4u] = 0x16u;                             /* CON (word mode) */
     gd[0x18u / 4u] = 0x8000u;                           /* IRQ enable */
     MSDC_CFG |= (1u << 17);                             /* DMAEN */
-    msdc_clear_fifo();
     if (sdc_cmd(17u, addr, 1u, 512u, 1u) != 0) {
+        os_log("SDDMA", "c17 fail sta=%08X gdma=%08X", SDC_STA, REG32(GDMA_BASE));
         MSDC_CFG &= ~(1u << 17);
         return -2;
     }
