@@ -61,7 +61,7 @@ __attribute__((used)) void vTaskSwitchContext(void) {
              * so no double-count with the GPT1 ISR is possible here:
              * increment unconditionally per 5 ms GPT4 poll (audit B5). */
             static uint32_t ulLastTickPoll = 0u;
-            extern uint32_t g_spin_polls;   /* DIAG */
+            extern volatile uint32_t g_spin_polls;   /* DIAG */
             g_spin_polls++;
             uint32_t now = GPT4_DAT;
             if ((uint32_t)(now - ulLastTickPoll) >= 5u * GPT4_TICKS_MS) {
