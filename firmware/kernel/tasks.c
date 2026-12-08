@@ -260,12 +260,18 @@ BaseType_t xTaskIncrementTick(void) {
 
 void vTaskDelay(TickType_t xTicksToDelay) {
     if (xTicksToDelay > 0u) {
+        /* Critical section over the list surgery: the GPT tick ISR
+         * (xTaskIncrementTick) iterates the delayed list; without
+         * masking it can run between remove and insert and lose
+         * this task forever (HW freeze after a few seconds). */
+        portENTER_CRITICAL();
         TickType_t xWakeTime = xTickCount + xTicksToDelay;
 
         (void)uxListRemove((ListItem_t *)&pxCurrentTCB->xStateListItem);
 
         pxCurrentTCB->xStateListItem.xItemValue = xWakeTime;
         vListInsertEnd(pxDelayedTaskList, &pxCurrentTCB->xStateListItem);
+        portEXIT_CRITICAL();
 
         portYIELD();
     }
