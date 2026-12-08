@@ -242,6 +242,9 @@ extern void _start(void);
 extern void fault_entry(void);
 
 void irq_init(void) {
+#ifdef RAM_SCHED_TEST
+    PMU_KPLED_CON0 = 0u;   /* BISECT: entry (dark) */
+#endif
     usb_printf("[IRQ] enter mode=%04X\n", (uint32_t)EMI_REMAP);
     /* NOTE: do NOT blind-write 0xA00500E0=0x001F0000 here. That register
      * is a BROM PSRAM delay-calibration field (step 1 of a sweep), not
@@ -257,6 +260,9 @@ void irq_init(void) {
  * +90=0x100F0010 (docs/OVERNIGHT.md). */
     /* 1. Ensure PSRAM is mapped at 0x0 (EMI_REMAP = 3), preserving other bits. */
     EMI_REMAP = (uint16_t)((EMI_REMAP & ~3u) | 3u);
+#ifdef RAM_SCHED_TEST
+    PMU_KPLED_CON0 = 3u;   /* BISECT: remapped (lit) */
+#endif
     usb_printf("[IRQ] remapped mode=%04X\n", (uint32_t)EMI_REMAP);
 
     /* 2. Install vector instructions, then patch handler addresses.
@@ -272,6 +278,9 @@ void irq_init(void) {
     volatile uint32_t *vt = (volatile uint32_t *)(uintptr_t)vec_addr;
     usb_printf("[IRQ] pre-copy\n");
     vt[0] = vector_table[0];
+#ifdef RAM_SCHED_TEST
+    PMU_KPLED_CON0 = 0u;   /* BISECT: vt0 landed (dark) */
+#endif
     usb_printf("[IRQ] wrote0 v=%08X\n", (uint32_t)vt[0]);
     vt[1] = vector_table[1];
     usb_printf("[IRQ] wrote1\n");
@@ -289,6 +298,9 @@ void irq_init(void) {
     vt[13] = (uint32_t)fault_entry & ~1u;
     vt[14] = (uint32_t)irq_handler & ~1u;
     vt[15] = (uint32_t)fiq_handler & ~1u;
+#ifdef RAM_SCHED_TEST
+    PMU_KPLED_CON0 = 3u;   /* BISECT: vectors done (lit) */
+#endif
     usb_printf("[IRQ] vectors\n");
 
     /* 3. Initialize CIRQ controller (from DZ09 NVIC_Initialize) */
