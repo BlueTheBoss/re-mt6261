@@ -6,6 +6,7 @@
 #include "hal/sd.h"
 #endif
 #include "hal/keypad.h"
+#include "hal/torch.h"
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
 #include "hal/headset.h"
 #endif
@@ -108,21 +109,7 @@ static void backlight_set(uint8_t level) {
     }
 }
 
-#ifndef RAM_SCHED_TEST
-/* Rear torch LED on GPIO1 (HW-verified pin; stock byte-table names
- * pin2 — trust HW). Mode0 GPIO output, active high (assumed). */
-static uint8_t g_torch_on = 0u;
-static void torch_set(uint8_t on) {
-    GPIO_MODE(0u) &= ~(0xFu << 4);            /* pin1 mode0 = GPIO */
-    GPIO_DIR_SET(1u) = (1u << GPIO_TORCH_PIN);
-    if (on) {
-        GPIO_DOUT_SET(1u) = (1u << GPIO_TORCH_PIN);
-    } else {
-        GPIO_DOUT_CLR(1u) = (1u << GPIO_TORCH_PIN);
-    }
-    g_torch_on = on;
-}
-#endif /* !RAM_SCHED_TEST */
+
 
 /* Dark Lofi Dusk RGB565 palette */
 #define COL_BG     LCD_BG_LOFI
@@ -624,8 +611,8 @@ static void usb_handle_line(const char *line) {
         usb_printf("[0x%08X]=0x%08X\n", (uint32_t)addr, (uint32_t)REG32(addr));
 #ifndef RAM_SCHED_TEST
     } else if (line[0] == 't' && line[1] == '\0') {
-        torch_set(g_torch_on ? 0u : 1u);
-        usb_printf("TORCH=%u\n", (uint32_t)g_torch_on);
+        torch_toggle();
+        usb_printf("TORCH=%u\n", (uint32_t)torch_get());
 #endif
     } else if (line[0] == 'l' && line[1] == '\0') {
         kpled_on ^= 1u;
@@ -1429,8 +1416,8 @@ static void hs_render_deck(void) {
 static void hs_render_softkeys(void) {
     nb_button(4u, 140u, 38u, 19u, "THEME", 0, hs_pressed_btn == 0);
     nb_button(45u, 140u, 38u, 19u, "OPEN", 1, hs_pressed_btn == 1);
-    nb_button(86u, 140u, 38u, 19u, g_torch_on ? "LED*" : "TORCH",
-              g_torch_on ? 1 : 0, hs_pressed_btn == 2);
+    nb_button(86u, 140u, 38u, 19u, torch_get() ? "LED*" : "TORCH",
+              torch_get(), hs_pressed_btn == 2);
 }
 
 static void hs_toast(const char *msg) {
@@ -1505,9 +1492,9 @@ static void ui_homescreen_on_key(struct kpd_event *ev) {
         return;
     case KEY_RSK:
         hs_pressed_btn = 2;
-        torch_set(g_torch_on ? 0u : 1u);
+        torch_toggle();
         hs_dirty |= HS_DIRTY_SOFTKEYS;
-        hs_toast(g_torch_on ? "[TORCH: ON]" : "[TORCH: OFF]");
+        hs_toast(torch_get() ? "[TORCH: ON]" : "[TORCH: OFF]");
         hs_paint();
         return;
     case KEY_1: case KEY_2: case KEY_3: case KEY_4: case KEY_5:
@@ -1655,7 +1642,7 @@ static void ui_draw_sound(void) {
 static void ui_draw_torch(void) {
     char num[4];
     ui_header("TORCH");
-    ug_u32_to_str((uint32_t)g_torch_on, num, sizeof(num));
+    ug_u32_to_str((uint32_t)torch_get(), num, sizeof(num));
     ui_line(30u, "STATE:", num);
     lcd_draw_string(4u, 50u, "OK=TOGGLE END=BACK", 0xFFFFu, 0x0000u, 1);
 }
@@ -1860,7 +1847,7 @@ static void ui_handle_key(struct kpd_event *ev) {
         ui_draw_current();
         break;
     case UI_TORCH:
-        if (ev->key == KEY_OK) torch_set(g_torch_on ? 0u : 1u);
+        if (ev->key == KEY_OK) torch_toggle();
         ui_draw_current();
         break;
     case UI_SENSORS:
