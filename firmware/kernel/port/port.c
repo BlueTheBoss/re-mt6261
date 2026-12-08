@@ -115,14 +115,17 @@ StackType_t *pxPortInitialiseStack(StackType_t *pxTopOfStack,
  * ======================================================================== */
 
 __attribute__((naked, used)) void vPortStartFirstTask(void) {
+    /* SPSR goes through r3, NOT r12: the INIT frame's r12 carries the
+     * task entry for vTaskTrampoline (trampoline fix, 2026-12-08
+     * bootloop: overwriting r12 here jumped to SPSR=0x33). */
     __asm__ volatile (
         ".arm\n"
         "ldr r0, =pxCurrentTCB\n"
         "ldr r0, [r0]\n"
         "ldr sp, [r0]\n"
         "ldmfd sp!, {r0-r12, lr}\n"
-        "ldr r12, [sp], #4\n"
-        "msr SPSR, r12\n"
+        "ldr r3, [sp], #4\n"
+        "msr SPSR, r3\n"
         "movs pc, lr\n"
         ".ltorg\n"
         ".thumb\n"
