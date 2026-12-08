@@ -66,6 +66,13 @@ treated as suspect until the sched HW test exercises it.
 Reverted; `os_log` currently has no critical section (audit
 P8.3 deferred to a proven-safe primitive).
 
+## Console flood lesson (2026-12-08)
+
+Flooding the USB console with ~44 commands back-to-back desynced
+the RX line parser (subsequent lines mis-parse → help text).
+Slow down: one command, wait for its full response. Firmware-side
+RX overrun handling is a TODO (audit P6-adjacent).
+
 ## Morning HW queue (exact order)
 
 0. Flash current build (`python3 lava_flasher.py` → `5`), boot,
