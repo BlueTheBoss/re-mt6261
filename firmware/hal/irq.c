@@ -249,6 +249,17 @@ void irq_init(void) {
      * simple_da RAM-boot path nobody initializes EMI timing — the fix
      * is transplanting the flash-boot EMI register state (harvest via
      * console `pA00500xx`), see docs/STOCK_RE.md §14.2 / overnight log. */
+#ifdef RAM_SCHED_TEST
+    /* EMI transplant: flash-boot state is zero except these four
+     * words (harvested 2026-12-08, docs/OVERNIGHT.md). In the
+     * simple_da RAM-boot path nobody wrote them, so PSRAM bank-0
+     * accesses hang. Leave the delay fields (+0xC0/+0xE0, read 0 in
+     * flash boot) alone. */
+    REG32(0xA0050060u) = 0x00001001u;
+    REG32(0xA0050070u) = 0x00000011u;
+    REG32(0xA0050088u) = 0x00000001u;
+    REG32(0xA0050090u) = 0x100F0010u;
+#endif
     /* 1. Ensure PSRAM is mapped at 0x0 (EMI_REMAP = 3), preserving other bits. */
     EMI_REMAP = (uint16_t)((EMI_REMAP & ~3u) | 3u);
     usb_printf("[IRQ] remapped mode=%04X\n", (uint32_t)EMI_REMAP);
@@ -266,7 +277,7 @@ void irq_init(void) {
     volatile uint32_t *vt = (volatile uint32_t *)(uintptr_t)vec_addr;
     usb_printf("[IRQ] pre-copy\n");
     vt[0] = vector_table[0];
-    usb_printf("[IRQ] wrote0\n");
+    usb_printf("[IRQ] wrote0 v=%08X\n", (uint32_t)vt[0]);
     vt[1] = vector_table[1];
     usb_printf("[IRQ] wrote1\n");
     for (uint32_t i = 2u; i < 8u; i++) {
