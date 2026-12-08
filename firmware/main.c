@@ -30,7 +30,7 @@
 /* 384w: proven by bisect (A1d) — the UI tick->timer->paint chain
  * overflows 256w (corrupts adjacent BAT TCB -> EP0 death at first
  * tick). Audit static estimate (616B) understated the LTO chain. */
-#define SCHED_STACK_UI 384u
+#define SCHED_STACK_UI 224u   /* measured peak 131w (tasks hwm) + margin */
 #endif
 #ifndef SCHED_STACK_USB
 /* 256w: v2 dispatch (handle_usb_cmd -> usb_handle_line_v2 -> handler
@@ -948,6 +948,9 @@ static int usb_handle_line_v2(char *line) {
                        (unsigned)GPIO_DOUT(pin), (unsigned)GPIO_PULLEN(pin),
                        (unsigned)GPIO_PULLSEL(pin));
         }
+        usb_printf("GPIO PUPDEN0=%08X PUPDEN1=%08X RESEN0=%08X RESEN1=%08X\n",
+                   (unsigned)GPIO_PUPDEN(0u), (unsigned)GPIO_PUPDEN(32u),
+                   (unsigned)GPIO_RESEN(0u), (unsigned)GPIO_RESEN(32u));
         usb_printf("GPIO MODE0=%08X MODE1=%08X MODE2=%08X MODE3=%08X MODE4=%08X MODE5=%08X MODE6=%08X\n",
                    (unsigned)GPIO_MODE(0u), (unsigned)GPIO_MODE(8u), (unsigned)GPIO_MODE(16u),
                    (unsigned)GPIO_MODE(24u), (unsigned)GPIO_MODE(32u), (unsigned)GPIO_MODE(40u),

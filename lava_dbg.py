@@ -465,6 +465,10 @@ def cmd_log(ctx):
                     break
                 print(ln, flush=True)
         return 0
+    if not ctx.link.legacy:
+        lines = ctx.run(f"lg {ctx.args.tail or 64}", timeout=3.0)
+        ctx.out(lines)
+        return 0
     lines = ctx.run("log", timeout=3.0)
     if ctx.args.tail:
         lines = lines[-ctx.args.tail:]
@@ -571,6 +575,9 @@ def cmd_sd(ctx):
         data = bytearray()
         for i in range(count):
             lines = ctx.run(f"sdsec {lba+i:X}", timeout=5.0)
+            for ln in lines:
+                if ln.startswith("ERR"):
+                    raise DbgError(f"sdsec failed: {ln}", code=2)
             for ln in lines:
                 m = re.match(r"^[0-9A-Fa-f]+:\s+((?:[0-9A-Fa-f]{2}\s*){1,16})", ln)
                 if m:
