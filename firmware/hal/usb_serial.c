@@ -387,7 +387,11 @@ static void usb_poll(void) {
 }
 
 int usb_is_configured(void) {
+#if defined(FLASH_BUILD)
     return usb_configured ? 1 : 0;
+#else
+    return (USB_CTRL_FADDR != 0u) ? 1 : 0;
+#endif
 }
 
 int usb_is_connected(void) {
