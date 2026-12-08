@@ -79,6 +79,7 @@ __attribute__((used)) void vTaskExitStub(void) {   /* referenced only from tramp
  * — that was the 2026-12-08 bootloop). r12 = task entry (Thumb). */
 __attribute__((naked, used)) static void vTaskTrampoline(void) {
     __asm__ volatile (
+        "mov r12, r11\n"             /* entry in r11: SWI restore clobbers r12 with SPSR */
         "ldr r7, =vTaskExitStub\n"   /* Thumb literal load: lo regs only */
         "mov lr, r7\n"
         "bx r12\n"
@@ -95,8 +96,8 @@ StackType_t *pxPortInitialiseStack(StackType_t *pxTopOfStack,
                                    void *pvParameters) {
     pxTopOfStack--; *pxTopOfStack = (StackType_t)0x33u;         /* SPSR: SVC+Thumb, IRQ on (audit B1) */
     pxTopOfStack--; *pxTopOfStack = (StackType_t)((uintptr_t)&vTaskTrampoline | 1u); /* lr = trampoline (returns -> exit stub) */
-    pxTopOfStack--; *pxTopOfStack = (StackType_t)((uintptr_t)pxTaskCode | 1u);   /* r12 = task entry (Thumb) */
-    pxTopOfStack--; *pxTopOfStack = (StackType_t)0xCCCCCCCCu;   /* r11 */
+    pxTopOfStack--; *pxTopOfStack = (StackType_t)0xDEADBEEFu;   /* r12 (SPSR scratch on restore; unused) */
+    pxTopOfStack--; *pxTopOfStack = (StackType_t)((uintptr_t)pxTaskCode | 1u);   /* r11 = task entry (Thumb, trampoline source) */
     pxTopOfStack--; *pxTopOfStack = (StackType_t)0xBBBBBBBBu;   /* r10 */
     pxTopOfStack--; *pxTopOfStack = (StackType_t)0xAAAAAAAAu;   /* r9 */
     pxTopOfStack--; *pxTopOfStack = (StackType_t)0x99999999u;   /* r8 */
