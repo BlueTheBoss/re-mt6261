@@ -41,6 +41,7 @@ static void fiq_handler_c(void);
 
 /* Per-source ISRs (non-static, declared in irq.h) */
 void gpt_tick_isr(void);
+extern void fault_entry(void);  /* boot/start.S: crash_rec + WDT reset */
 void usb_isr(void);
 void lcd_dma_isr(void);
 
@@ -57,12 +58,14 @@ __attribute__((naked)) static void undef_handler(void) {
 }
 
 __attribute__((naked)) static void swi_handler(void) {
+    /* SWI: LR already points at the NEXT instruction (unlike IRQ/exceptions),
+     * so the return is `mov pc, lr` — `subs pc,lr,#4` re-executed the SWI forever. */
     __asm__ volatile (
         ".arm\n"
         "stmfd sp!, {r0-r3, r12, lr}\n"
         "bl swi_handler_c\n"
         "ldmfd sp!, {r0-r3, r12, lr}\n"
-        "subs pc, lr, #4\n"
+        "mov pc, lr\n"
         ".thumb\n"
     );
 }
@@ -151,14 +154,13 @@ static void (*lcd_dma_handler)(void) = 0;
 
 /* Simple event queue for ISR -> main loop */
 #define EV_QUEUE_SIZE 16
-static ev_t ev_queue[EV_QUEUE_SIZE];
+static volatile ev_t ev_queue[EV_QUEUE_SIZE];   /* published via volatile head: queue must be volatile too */
 static volatile uint8_t ev_head = 0, ev_tail = 0;
 
 volatile uint32_t gpt_irq_cnt = 0u;   /* DIAG: GPT IRQ dispatch count */
 static void irq_dispatch(uint32_t src) {
     switch (src) {
-        case IRQ_GPT_CODE:
-        case 0x12u:   /* hedge: stock DCL GPT code 18 may map to HW 18 (DZ09 says 0x17) */
+        case IRQ_GPT_CODE:   /* 0x17; 0x12 hedge removed (that code is IRQ_SIM_CODE) */
             gpt_irq_cnt++;
             if (gpt_handler) gpt_handler();
             break;
@@ -176,6 +178,7 @@ static void irq_dispatch(uint32_t src) {
 /* C entry points for the assembly thunks */
 __attribute__((used, noinline)) static void undef_handler_c(void) {
     os_log("FAULT", "Undefined instruction");
+    fault_entry();   /* records crash_rec, WDT-resets; never returns */
     while (1);
 }
 
@@ -185,16 +188,19 @@ __attribute__((used, noinline)) static void swi_handler_c(void) {
 
 __attribute__((used, noinline)) static void prefetch_abort_handler_c(void) {
     os_log("FAULT", "Prefetch abort");
+    fault_entry();   /* records crash_rec, WDT-resets; never returns */
     while (1);
 }
 
 __attribute__((used, noinline)) static void data_abort_handler_c(void) {
     os_log("FAULT", "Data abort");
+    fault_entry();   /* records crash_rec, WDT-resets; never returns */
     while (1);
 }
 
 __attribute__((used, noinline)) static void reserved_handler_c(void) {
     os_log("FAULT", "Reserved exception");
+    fault_entry();   /* records crash_rec, WDT-resets; never returns */
     while (1);
 }
 
@@ -363,8 +369,8 @@ void irq_disable(void) {
 
 void irq_register_gpt(void (*fn)(void)) {
     gpt_handler = fn;
-    IRQ_SENS_SET0 = (1u << IRQ_GPT_CODE) | (1u << 0x12u);  /* level-sensitive (stock SetSensitivity writes SENS_SET) */
-    IRQ_MASK_CLR0 = (1u << IRQ_GPT_CODE) | (1u << 0x12u);
+    IRQ_SENS_SET0 = (1u << IRQ_GPT_CODE);  /* level-sensitive (stock SetSensitivity writes SENS_SET) */
+    IRQ_MASK_CLR0 = (1u << IRQ_GPT_CODE);
     IRQ_FSEL0 &= ~(1u << IRQ_GPT_CODE);  /* IRQ mode, not FIQ */
 }
 
@@ -387,6 +393,7 @@ uint8_t ev_push(ev_type_t type, uint32_t data) {
     if (next == ev_tail) return 0;  /* full */
     ev_queue[ev_head].type = type;
     ev_queue[ev_head].data = data;
+    __asm__ volatile ("" ::: "memory");   /* barrier: stores land before head publish */
     ev_head = next;
     return 1;
 }

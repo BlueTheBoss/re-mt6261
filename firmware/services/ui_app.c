@@ -124,7 +124,7 @@ static void hal_torch(bool on) { torch_set(on ? 1u : 0u); }
 static bool hal_playing(void) { return false; }   /* no playback path yet */
 static void hal_toggle_play(void) { /* stub: audio path not wired */ }
 static void hal_get_track(char *title, uint8_t *pct, uint8_t bands[8]) {
-    const char *m = "SYS IDLE // READY";
+    const char *m = "NO TRACK";
     size_t o = 0;
     while (m[o]) { title[o] = m[o]; o++; }
     title[o] = '\0';

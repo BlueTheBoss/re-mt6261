@@ -100,10 +100,11 @@ static const struct fm_entry fm_init_table[31] = {
 };
 
 int fm_init(void) {
-    fspi_reset();
-    /* Clock-gate clear bit14 @ 0xA0010328 (stock power-on). */
+    /* Clock-gate clear bit14 @ 0xA0010328 (stock power-on) FIRST:
+     * reset writes to an unclocked FSPI block may be dropped (F8). */
     REG32(0xA0010328u) = (1u << 14);   /* CLR reg: assign, never RMW */
     fm_delay(1u);
+    fspi_reset();
 
     int polls_ok = 0;
     for (uint32_t i = 0; i < 31u; i++) {
@@ -127,12 +128,17 @@ int fm_init(void) {
             break;
         case FM_P: {
             int ok = 0;
+            uint32_t err_streak = 0u;
             for (uint32_t t = 0; t < 1000u; t++) {
                 uint16_t cur = 0u;
-                if (fspi_read_ex(e->reg, &cur) == 0 && (cur & e->val) != 0u) {
-                    ok = 1;
-                    break;
+                if (fspi_read_ex(e->reg, &cur) != 0) {
+                    /* Dead FSPI: each read already burned a 100k spin;
+                     * abort after 3 instead of 1000 (bug hunt F16). */
+                    if (++err_streak >= 3u) break;
+                    continue;
                 }
+                err_streak = 0u;
+                if ((cur & e->val) != 0u) { ok = 1; break; }
             }
             if (ok) polls_ok++;
             break;
@@ -143,5 +149,15 @@ int fm_init(void) {
             break;
         }
     }
+    /* Stock final writes after the 31-entry table (STOCK_RE §6.2):
+     * 9B=3, 60=7, 03=F6ED, 15=0D80, 16=0046, 17=092A, 60=000F.
+     * 60=7 / 60=000F repeat table entries — stock re-asserts them. */
+    fspi_write(0x9Bu, 0x0003u);
+    fspi_write(0x60u, 0x0007u);
+    fspi_write(0x03u, 0xF6EDu);
+    fspi_write(0x15u, 0x0D80u);
+    fspi_write(0x16u, 0x0046u);
+    fspi_write(0x17u, 0x092Au);
+    fspi_write(0x60u, 0x000Fu);
     return polls_ok == 2 ? 1 : 0;
 }

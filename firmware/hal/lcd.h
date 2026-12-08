@@ -25,7 +25,9 @@ void lcd_clear_pio(uint16_t rgb565);
 void lcd_refresh_bus(void);
 void lcd_set_dma(uint8_t enable);
 uint8_t lcd_dma_enabled(void);
+#ifdef LCD_DMA_DIAG
 int  lcd_probe_dma(uint32_t src_addr);
+#endif
 uint32_t lcd_dma_timeouts(void);
 void lcd_read_reg(uint8_t cmd, uint8_t *out, uint8_t n);
 void lcd_draw_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg, uint8_t scale);

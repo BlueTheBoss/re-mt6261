@@ -34,7 +34,7 @@ __attribute__((naked, used)) void vPortSWIHandler(void) {
         ".arm\n"
         "stmfd sp!, {r0-r12, lr}\n"
         "mrs r12, SPSR\n"
-        "stmfd sp!, {r12}\n"          /* per-task SPSR (audit B1) */
+        "str r12, [sp, #56]\n"        /* SPSR slot ABOVE lr (freeze fix 2026-12-08: stmfd pushed it below, rotating every resumed frame by one slot) */
         "ldr r0, =pxCurrentTCB\n"
         "ldr r0, [r0]\n"
         "str sp, [r0]\n"
@@ -52,7 +52,7 @@ __attribute__((naked, used)) void vPortSWIHandler(void) {
         "ldr r0, [r0]\n"
         "ldr sp, [r0]\n"
         "ldmfd sp!, {r0-r12, lr}\n"
-        "ldr r12, [sp], #4\n"
+        "ldr r12, [sp]\n"             /* SPSR slot: no post-inc (sp==saved task sp) */
         "msr SPSR, r12\n"
         "movs pc, lr\n"
         ".ltorg\n"

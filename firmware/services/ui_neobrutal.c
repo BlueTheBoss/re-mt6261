@@ -32,9 +32,8 @@ void nb_draw_card(GDisplay *g, gCoord x, gCoord y, gCoord w, gCoord h,
 void nb_draw_button(GDisplay *g, gCoord x, gCoord y, gCoord w, gCoord h,
                     const char *label, gFont font,
                     bool focused, bool pressed) {
-    /* Clear full bounding box first so pressed shift leaves no artifact */
-    gdispGFillArea(g, x, y, w, h, g_ui_theme->bg);
-
+    /* No bbox clear (R-09): shadow+face union == footprint in both
+     * pressed and unpressed states, so every pixel is repainted. */
     gCoord fw = (gCoord)(w - 2);
     gCoord fh = (gCoord)(h - 2);
 
@@ -75,27 +74,15 @@ void nb_draw_bitmap_1bpp(GDisplay *g, gCoord x, gCoord y,
 void nb_draw_status_bar(GDisplay *g, gFont font_sm,
                         uint8_t bat_pct, bool sd_ok,
                         bool aux_in, const char *hhmm) {
-    /* 128 x 16 top status bar with 2px bottom border */
+    /* Invariant bar (R-02): brand left, battery right, calm centre.
+     * SD/AUX/clock live in the clock-hero telemetry column now;
+     * sd_ok/aux_in/hhmm kept for call-site compatibility. */
+    (void)sd_ok; (void)aux_in; (void)hhmm;
     gdispGFillArea(g, 0, 0, 128, 14, g_ui_theme->bar_bg);
     gdispGFillArea(g, 0, 14, 128, 2, g_ui_theme->ink);
 
-    /* SD badge */
-    if (sd_ok) {
-        gdispGFillArea(g, 4, 3, 15, 9, g_ui_theme->accent);
-        gdispGFillStringBox(g, 5, 3, 14, 9, "SD", font_sm,
-                            g_ui_theme->text_inv, g_ui_theme->accent, gJustifyCenter);
-    }
-
-    /* 3.5mm Headset badge (ADCDET) */
-    if (aux_in) {
-        gdispGFillArea(g, 22, 3, 19, 9, g_ui_theme->accent2);
-        gdispGFillStringBox(g, 23, 3, 18, 9, "AUX", font_sm,
-                            g_ui_theme->text_inv, g_ui_theme->accent2, gJustifyCenter);
-    }
-
-    /* Center RTC clock */
-    gdispGFillStringBox(g, 46, 2, 38, 11, hhmm ? hhmm : "12:00", font_sm,
-                        g_ui_theme->bar_text, g_ui_theme->bar_bg, gJustifyCenter);
+    gdispGFillStringBox(g, 4, 3, 42, 9, "LAVA A3", font_sm,
+                        g_ui_theme->bar_text, g_ui_theme->bar_bg, gJustifyLeft);
 
     /* 4-Segment Flipper-style Battery Icon (x=104..124, y=3..11) */
     gdispGDrawBox(g, 104, 3, 18, 9, g_ui_theme->bar_text);

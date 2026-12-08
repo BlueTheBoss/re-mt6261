@@ -43,8 +43,13 @@ static key_id_t kpd_lookup(uint8_t word, uint8_t bit) {
 }
 
 void kpd_init(void) {
+    /* Seed from hardware MEM (bug hunt F5): assuming 0xFFFF made a
+     * pre-board-init poll (floating MEM reads 0x0000) fire up to 80
+     * phantom presses. NOTE: pin mux/pulls for KCOL/KROW still come
+     * from the board table in lcd_setup_gpio() — kpd_init must run
+     * after that (main() order), as before. */
     for (uint8_t i = 0; i < 5u; i++) {
-        kpd_prev[i] = 0xFFFFu;
+        kpd_prev[i] = REG16(KPD_BASE + 0x0004u + (uint32_t)i * 4u);
     }
 }
 

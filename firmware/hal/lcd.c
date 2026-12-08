@@ -193,8 +193,14 @@ uint16_t lcd_read_id(void) {
  */
 static lcd_panel_t lcd_detect_panel(void) {
     uint16_t id = lcd_read_id();
+    if (id == 0x0000u || id == 0xFFFFu) {
+        id = lcd_read_id();   /* stock retries (max 2): one transient bad read must not pick the wrong panel (F14) */
+    }
     if (id == 0x89F0u) {
         return LCD_PANEL_ST7735S;
+    }
+    if (id == 0x9108u) {
+        return LCD_PANEL_GC9106;   /* GC9106 valid ID, explicit */
     }
     if (id == 0x0000u || id == 0xFFFFu) {
         return lcd_read_gpio47() ? LCD_PANEL_GC9106 : LCD_PANEL_ST7735S;
@@ -249,7 +255,12 @@ void lcd_refresh_bus(void) {
 }
 
 void lcd_set_dma(uint8_t enable) {
+#ifndef LCD_DMA_DIAG
+    (void)enable;
+    dma_dead = 1u;   /* DMA stays quarantined unless a HW-proven diag enables it (F4) */
+#else
     dma_dead = enable ? 0u : 1u;
+#endif
 }
 
 uint8_t lcd_dma_enabled(void) {
@@ -295,6 +306,7 @@ static const uint8_t st7735s_init_seq[] = {
     0x35u, 1u, 0x00u,
     0x3Au, 1u, 0x05u,
     15u,   LCD_SEQ_DELAY,
+    0x29u, 0u,   /* DISPLAY ON (stock seqs end with 0x29; main re-sends harmlessly) */
 };
 
 static const uint8_t gc9106_init_seq[] = {
@@ -318,6 +330,7 @@ static const uint8_t gc9106_init_seq[] = {
     0xFFu, 0u,
     0x11u, 0u,
     120u,  LCD_SEQ_DELAY,
+    0x29u, 0u,   /* DISPLAY ON */
 };
 
 static void lcd_apply_panel(lcd_panel_t panel) {
@@ -437,6 +450,10 @@ static int lcd_dma_blit(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint32
     return 0;
 }
 
+#ifdef LCD_DMA_DIAG
+/* Quarantined (bug hunt F4): the probe wedged boot when wired at panel
+ * init, and lcd_dma_blit completion polling can false-succeed. Diag-only
+ * until STA assert-then-clear + INTSTAT verification lands. */
 int lcd_probe_dma(uint32_t src_addr) {
     dma_dead = 0u;
     for (uint16_t i = 0; i < 16u; i++) {
@@ -444,6 +461,7 @@ int lcd_probe_dma(uint32_t src_addr) {
     }
     return lcd_dma_blit(0u, 0u, 4u, 4u, src_addr ? src_addr : (uint32_t)dma_buf);
 }
+#endif /* LCD_DMA_DIAG */
 
 uint32_t lcd_dma_timeouts(void) {
     return dma_timeout_cnt;

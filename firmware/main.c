@@ -24,7 +24,7 @@
 #define SCHED_STACK_UI 256u
 #endif
 #ifndef SCHED_STACK_USB
-#define SCHED_STACK_USB 96u
+#define SCHED_STACK_USB 192u
 #endif
 
 #if defined(FLASH_BUILD)

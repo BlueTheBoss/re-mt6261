@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include "hal/btif.h"
 #include "hal/mt6261.h"
 
@@ -23,7 +24,7 @@ void btif_init(void) {
     /* BT clock gates first (stock clock-on Fn 0x1032B3B4 +
      * prim 0x1002394C): without these the core is unclocked and
      * every poll below burns its full timeout. */
-    REG32(0xA0010320u) = 0xA200u;   /* CLR reg: assign, never RMW */    /* CTL1_CLR: BT 26M|BUS|ARM7 PD bits */
+    REG32(0xA0010320u) = 0xA200u;   /* CTL0_CLR: assign, never RMW; BT 26M|BUS|ARM7 PD bits */
     REG32(0xA0180804u) |= 0x44u;      /* TOPSM BT clock enables */
     REG32(0xA0010328u) = 2u;          /* CTL2_CLR bit1: BTIF clock on */
     BTIF_CTRL = 0u;          /* all IRQ off (stock init step 3) */
@@ -43,6 +44,7 @@ int btif_rx_avail(void) {
 }
 
 int btif_send(const uint8_t *buf, uint32_t len) {
+    if (buf == NULL) return -2;
     for (uint32_t i = 0; i < len; i++) {
         uint32_t to = BTIF_POLL_LOOPS;
         while (to-- && !btif_tx_ready()) {
@@ -54,6 +56,7 @@ int btif_send(const uint8_t *buf, uint32_t len) {
 }
 
 int btif_recv(uint8_t *buf, uint32_t len, uint32_t timeout_loops) {
+    if (buf == NULL) return -1;
     uint32_t got = 0u;
     uint32_t to = timeout_loops;
     while (got < len && to > 0u) {
@@ -66,6 +69,7 @@ int btif_recv(uint8_t *buf, uint32_t len, uint32_t timeout_loops) {
 }
 
 int hci_send_cmd(uint16_t opcode, const uint8_t *params, uint8_t plen) {
+    if (plen > 0u && params == NULL) return -2;
     uint8_t hdr[4];
     hdr[0] = 0x01u;
     hdr[1] = (uint8_t)(opcode & 0xFFu);
@@ -87,6 +91,10 @@ static const uint8_t bt_script_table[33] = {
 };
 
 int bt_hci_script_run(const uint8_t *params47) {
+    /* Caller must supply the record PATCHED like stock (payload[0..5] =
+     * platform ID + tick, HPLC §13.4); a raw zeroed record sends garbage
+     * vendor commands. NVRAM LID79 plumbing pending — no in-tree caller. */
+    if (params47 == NULL) return -2;
     const uint8_t *cursor = params47;
     for (uint32_t i = 0; i < 11u; i++) {
         uint16_t opcode = (uint16_t)bt_script_table[i * 3u] |
@@ -104,7 +112,7 @@ int bt_hci_script_run(const uint8_t *params47) {
 #define BT_PATCH_CHUNK  240u
 
 int bt_patch_download(void) {
-    static uint8_t chunk_buf[BT_PATCH_CHUNK + 8u];
+    static uint8_t chunk_buf[BT_PATCH_CHUNK + 16u];   /* hdr(9)+240 data: +8 overflowed by 1 (bug hunt F1) */
     const uint8_t *src = (const uint8_t *)(uintptr_t)BT_PATCH_BASE;
     uint32_t offset = 0u;
     uint8_t type = 0u;
@@ -140,13 +148,23 @@ int bt_patch_download(void) {
     return 0;
 }
 
+static void btif_drain(uint32_t n) {
+    uint8_t sink[16];
+    while (n > 0u) {
+        uint32_t chunk = n < sizeof(sink) ? n : sizeof(sink);
+        if (btif_recv(sink, chunk, BTIF_POLL_LOOPS) != (int)chunk) break;
+        n -= chunk;
+    }
+}
+
 int hci_recv_event(uint8_t *code_out, uint8_t *buf, uint32_t cap,
                    uint32_t *len_out) {
     uint8_t hdr[3];   /* type=0x04, event code, param length */
+    if (code_out == NULL || len_out == NULL || (cap > 0u && buf == NULL)) return -5;
     if (btif_recv(hdr, 3u, BTIF_POLL_LOOPS) != 3) return -1;
-    if (hdr[0] != 0x04u) return -2;   /* not an event packet */
+    if (hdr[0] != 0x04u) return -2;   /* not an event packet: payload can't be framed, bail */
     uint32_t plen = hdr[2];
-    if (plen > cap) return -3;
+    if (plen > cap) { btif_drain(plen); return -3; }   /* drain: stale payload would desync next header */
     if (plen > 0u && btif_recv(buf, plen, BTIF_POLL_LOOPS) != (int)plen) {
         return -4;
     }

@@ -45,7 +45,7 @@
 #define CLKGATE_CTL0_SLCD     (1u << 7)
 #define CLKGATE_CTL1_DMA      (1u << 1)
 #define CLKGATE_CTL1_USB      (1u << 2)
-#define CLKGATE_CTL2_PWM      (1u << 0)
+#define CLKGATE_CTL2_PWM      (1u << 0)   /* legacy DZ09 name: MT6261 has no PWM block; 0xA0120000 is I2C */
 #define CLKGATE_CTL2_GPT      (1u << 2)
 #define CLKGATE_CTL2_AUXADC   (1u << 3)
 #define ANALOG_CG_CLR0        REG16(0xA0730010u)
@@ -138,7 +138,7 @@
 #define PMU_ISINK_CON0(n)  REG16(PMU_BASE + 0x0C00u + (((uint32_t)(n) & 3u) << 4))
 #define PMU_ISINK_CON1(n)  REG16(PMU_BASE + 0x0C04u + (((uint32_t)(n) & 3u) << 4))
 #define PMU_ISINK_CHANNELS 3u  /* 0xC00, 0xC10, 0xC20 */
-#define PMU_KPLED_CON0     REG32(PMU_BASE + 0x0C80u)
+#define PMU_KPLED_CON0     REG16(PMU_BASE + 0x0C80u)   /* stock PMU is RMW16; REG32 zeroed +0xC82 (F17) */
 
 /* AUXADC (MT6261, verified in dump.bin @ 0x1002bd7c / 0x1002bdd8) */
 #define AUXADC_BASE        0xA0790000u
@@ -391,7 +391,7 @@ uint32_t auxadc_vbat_mv(uint16_t raw);
 #define ADIE_EINT_SOFT_SET REG16(ADIE_CIRQ_BASE + 0x0350u)
 #define ADIE_EINT_SOFT_CLR REG16(ADIE_CIRQ_BASE + 0x0358u)
 #define ADIE_EINT_D0EN     REG16(ADIE_CIRQ_BASE + 0x0360u)
-#define ADIE_EINT_CON(n)   REG16(ADIE_CIRQ_BASE + 0x0380u + 4u * ((uint32_t)(n) & 0xFu))
+#define ADIE_EINT_CON(n)   REG16(ADIE_CIRQ_BASE + 0x0380u + 4u * ((uint32_t)(n) & 0x1Fu))  /* stride 4B: mask was 0xF, wrapped >=16 (F17) */
 #define ADIE_EINT_DEBEN    (1u << 15)
 #define ADIE_EINT_DBCRST   REG16(ADIE_CIRQ_BASE + 0x0410u)
 

@@ -31,7 +31,7 @@
  * poll below waits for bit15 clear (busy) then set (done) so a
  * still-idle-high bit15 right after start cannot fake completion. */
 
-#define I2C_BASE        0xA0120000u
+/* I2C_BASE from hal/mt6261.h (single definition) */
 #define I2C_DATA        REG16(I2C_BASE + 0x00u)
 #define I2C_SLAVE       REG16(I2C_BASE + 0x04u)
 #define I2C_CTRL08      REG16(I2C_BASE + 0x08u)
@@ -54,17 +54,30 @@ static void i2c_common_setup(void) {
 }
 
 static int i2c_poll_done(void) {
-    /* Stock semantics (dump 0x10049224): single wait for bit15 SET.
-     * (The earlier clear->set variant returned false success when
-     * bit15 idled high — the cam9 artifact.) */
+    /* Fail-closed clear->set transition (bug hunt F2): bit15 idles HIGH
+     * right after START (cam9 artifact: constant pops even at a wrong
+     * slave), so a plain wait-for-set false-succeeds and i2c_hw_read
+     * returned 0 with garbage. Require: busy (clear) seen, then done
+     * (set). Stock ISR waits are not reproduced by this polled driver;
+     * re-validate with the cam9 wrong-slave 0x82 control (must differ
+     * from a real ACK). */
     uint32_t to = 800000u;
+    while (to-- && ((I2C_STA0C & 0x8000u) != 0u)) {
+    }
+    if (to == 0u) return -2;   /* never went busy: idle-high artifact / NACK fast-fail */
+    to = 800000u;
     while (to-- && ((I2C_STA0C & 0x8000u) == 0u)) {
     }
     return to ? 0 : -1;
 }
 
+/* FIFO depth is unprobed; SCCB callers use 1-3 B. Cap pushes so a
+     * long len cannot silently overflow the DATA port (bug hunt F15). */
+#define I2C_MAX_PUSH 16u
+
 static int i2c_write_phase(uint8_t slave_byte, const uint8_t *buf,
                            uint32_t len) {
+    if (buf == NULL || len == 0u || len > I2C_MAX_PUSH) return -2;
     i2c_common_setup();
     I2C_RXCFG48 = (uint16_t)(I2C_RXCFG48 & (uint16_t)~0x0001u);
     I2C_CTRL10 = (uint16_t)(I2C_CTRL10 & (uint16_t)~0x0002u);
@@ -85,12 +98,12 @@ void i2c_hw_init(void) {
 }
 
 int i2c_hw_write(uint8_t slave_byte, const uint8_t *buf, uint32_t len) {
-    if (buf == NULL || len == 0u || len > 0xFFFFu) return -2;
+    if (buf == NULL || len == 0u || len > I2C_MAX_PUSH) return -2;
     return i2c_write_phase(slave_byte, buf, len);
 }
 
 int i2c_hw_read(uint8_t slave_byte, uint8_t *buf, uint32_t len) {
-    if (buf == NULL || len == 0u || len > 0xFFFFu) return -2;
+    if (buf == NULL || len == 0u || len > 0xFFFFu) return -2;   /* read len counts bytes clocked, not FIFO pushes */
     i2c_common_setup();
     I2C_RXCFG48 = (uint16_t)((I2C_RXCFG48 & (uint16_t)~0x7701u) |
                              (7u << 12) | 1u);

@@ -1,8 +1,36 @@
-# Scheduler — parked (resume here)
+# Scheduler — root cause found, fix applied (HW retest pending)
 
-Status: **parked 2026-12-08**. The superloop build is the shipping
-mainline; the FreeRTOS scheduler is functional for seconds at a time
-but still freezes. This file is the complete handoff.
+Status: **freeze root-caused 2026-12-08 evening** (freeze-reanalysis
+subagent: disassembly byte-for-byte + Unicorn emulation of the exact
+handler sequences, ~97% confidence). Fix applied in
+`kernel/port/port.c`; needs the A/B flash test below. The superloop
+build remains the shipping mainline until that test passes.
+
+## RESOLVED: SWI frame rotation (the ~10 s freeze)
+
+The SWI save pushed SPSR *below* the register frame
+(`stmfd sp!,{r12}` after `stmfd sp!,{r0-r12,lr}`), while restore and
+the INIT frame expect SPSR *above* `lr`. Every resume of a
+previously-yielded task was therefore rotated by one slot:
+`pc = old r12`, `SPSR = old lr`. Death occurred deterministically at
+the **first resume-after-yield** (all-delayed spin → USB wake),
+explaining HB=1, SPIN=0 at last paint, XTK≈357, canaries never
+tripping (checks run before the fatal restore), and
+freeze-vs-boot-loop variance (garbage Thumb sometimes faults into
+`fault_entry` → WDT loop, sometimes lands in a silent loop).
+
+Fix (both halves required): save `str r12,[sp,#56]`; restore
+`ldr r12,[sp]` (no post-increment). Disasm-verified in the rebuilt
+`fw_ram_sched.elf`. Also applied: `SCHED_STACK_USB 96→192` words
+(USB task chain overflows ~308 B usable on `cam9`/`sd`/`i` commands —
+rank #2 secondary bug).
+
+**A/B test:** flash the sched test image (recipe below), expect
+`g_run_hb`/`g_sw_tick` ≫ 1 within 3 s, `g_switches` growing,
+`crash_rec.magic` never set, >5 min soak. Falsifier: freeze at the
+same point despite the patch. Cheaper pre-check: `CPC:` off a
+boot-loop cycle should read a `.text` literal/veneer-region address
+(USB's r12@svc) with garbage SPSR ≈ `0x1000Exxx`.
 
 ## How to build the scheduler test image
 
@@ -11,16 +39,20 @@ test image is a manual build (not in the Makefile):
 
 ```bash
 cd firmware
+# FLASH_SRCS from the Makefile + -DENABLE_SCHEDULER (recipe updated
+# 2026-12-08: nor/torch/ui sources are required now):
 arm-none-eabi-gcc -march=armv5te -mthumb -mthumb-interwork -Os -flto \
-  -Wall -Wextra -ffreestanding -nostdlib -I. -Ikernel/include \
+  -Wall -Wextra -ffreestanding -nostdlib -fno-builtin -I. -Ikernel/include \
   -DFLASH_BUILD -DENABLE_SCHEDULER -T boot/flash.ld \
-  boot/start.S hal/usb_serial.c hal/lcd.c main.c services/fonts.c \
-  hal/headset.c hal/keypad.c hal/i2c.c hal/btif.c hal/fm.c hal/sd.c \
-  hal/audio.c hal/irq.c services/log.c services/lapdm.c \
-  kernel/port/port.c kernel/port/port_arm.S kernel/tasks.c \
-  kernel/queue.c kernel/semaphore.c \
+  boot/start.S hal/usb_serial.c hal/lcd.c hal/torch.c hal/nor.c main.c \
+  services/fonts.c hal/headset.c hal/keypad.c hal/i2c.c hal/btif.c \
+  hal/fm.c hal/sd.c hal/audio.c hal/irq.c services/log.c services/lapdm.c \
+  services/gdisp.c services/ui_neobrutal.c services/ui_homescreen.c \
+  services/ui_app.c kernel/port/port.c kernel/port/port_arm.S \
+  kernel/port/mem.S kernel/tasks.c kernel/queue.c kernel/semaphore.c \
   -o /tmp/opencode/fw_flash_sched.elf -nostdlib -lgcc -flto \
   -Wl,--no-warn-rwx-segments
+arm-none-eabi-objdump -h /tmp/opencode/fw_flash_sched.elf | grep '\.text'  # must be 1000a5b0
 arm-none-eabi-objcopy -O binary /tmp/opencode/fw_flash_sched.elf /tmp/opencode/fw_flash_sched.bin
 python3 boot/mk_gfh.py ../dump.bin /tmp/opencode/fw_flash_sched.bin /tmp/opencode/fw_flash_sched_gfh.bin
 cp /tmp/opencode/fw_flash_sched_gfh.bin build/fw_flash_gfh.bin   # then flasher [5]
@@ -42,7 +74,7 @@ because BL1 initialized EMI.
 - USB enumeration completes (ttyACM0) with the timed wait in
   `boot_usb_log`.
 
-## The remaining bug: freeze ~10 s after scheduler start
+## The remaining bug: freeze ~10 s after scheduler start (RESOLVED — see top of file)
 
 Signature (multiple builds): scheduler runs correctly for seconds,
 then **everything stops** (LED static, LCD frozen at last battery

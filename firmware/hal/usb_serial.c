@@ -14,6 +14,7 @@ static uint8_t tx_online = 0;
 #if defined(FLASH_BUILD)
 static uint8_t usb_configured = 0;
 static uint8_t pending_addr = 0;
+static uint8_t addr_seen_pkt = 0u;
 static uint8_t ep0_state = 0; /* 0=IDLE, 1=TX, 2=RX_LINE_CODING */
 static const uint8_t *ep0_tx_ptr = 0;
 static uint16_t ep0_tx_rem = 0;
@@ -128,7 +129,7 @@ static void usb_bus_reset(void) {
     USB_CTRL_CON |= USB_CTRL_CON_DPPULLUP | USB_CTRL_CON_NULLPKT_FIX;
     USB_CTRL_POWER = 0x11u; /* SUSPENAB | SWRSTENAB */
     USB_CTRL_INTRUSBE = USB_INTRUSB_SUSPEND | USB_INTRUSB_RESUME | USB_INTRUSB_RESET;
-    USB_CTRL_INDEX = 0u;
+    USB_CTRL_INDEX = 1u;   /* EP1 invariant: usb_putc_raw assumes INDEX==1 (F6/F7) */
 }
 
 static void ep0_send_chunk(void) {
@@ -156,7 +157,7 @@ static void ep0_start_tx(const uint8_t *buf, uint16_t len, uint16_t wLength) {
     ep0_send_chunk();
 }
 
-static void usb_ep0_service(void) {
+static void usb_ep0_service_inner(void) {
     USB_CTRL_INDEX = 0u;
     uint8_t csr = USB_CTRL_EP_INCSR1;
 
@@ -168,9 +169,17 @@ static void usb_ep0_service(void) {
         USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SSETUPEND;
         ep0_state = 0u;
     }
-    if (pending_addr != 0u && !(csr & USB_EP0_CSR_INPKTRDY)) {
-        USB_CTRL_FADDR = pending_addr;
-        pending_addr = 0u;
+    /* Apply SET_ADDRESS only after the status packet's INPKTRDY has been
+     * seen set-then-clear (applying it early can wedge enumeration on
+     * stricter hosts — bug hunt F6). addr_seen_pkt tracks the set phase. */
+    if (pending_addr != 0u) {
+        if (csr & USB_EP0_CSR_INPKTRDY) {
+            addr_seen_pkt = 1u;
+        } else if (addr_seen_pkt) {
+            USB_CTRL_FADDR = pending_addr;
+            pending_addr = 0u;
+            addr_seen_pkt = 0u;
+        }
     }
 
     if (ep0_state == 1u) {
@@ -235,6 +244,7 @@ static void usb_ep0_service(void) {
             return;
         } else if (bReq == 0x05u) { /* SET_ADDRESS */
             pending_addr = (uint8_t)(wVal & 0x7Fu);
+            addr_seen_pkt = 0u;
             USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY | USB_EP0_CSR_DATAEND;
             return;
         } else if (bReq == 0x09u) { /* SET_CONFIGURATION */
@@ -276,6 +286,13 @@ static void usb_ep0_service(void) {
     USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY | USB_EP0_CSR_SENDSTALL | USB_EP0_CSR_DATAEND;
 }
 #endif /* FLASH_BUILD */
+
+#if defined(FLASH_BUILD)
+static void usb_ep0_service(void) {
+    usb_ep0_service_inner();
+    USB_CTRL_INDEX = 1u;   /* restore EP1 invariant on every exit path (F6) */
+}
+#endif
 
 void usb_flush(void) {
     if (send_cur == 0) {
@@ -325,15 +342,20 @@ static void usb_receive_packet(void) {
         cnt = (uint16_t)sizeof(recv_bfr);
     }
 
+    /* Never overwrite an unread packet: drain-and-drop instead (F6). */
+    int unread = (recv_size > recv_offset) ? 1 : 0;
     for (uint16_t i = 0; i < cnt; i++) {
-        recv_bfr[i] = REG8(USB_CTRL_EP1_FIFO_DB0);
+        uint8_t b = REG8(USB_CTRL_EP1_FIFO_DB0);
+        if (!unread) recv_bfr[i] = b;
     }
-    recv_size = (int)cnt;
-    recv_offset = 0;
-    tx_online = 1;
+    if (!unread) {
+        recv_size = (int)cnt;
+        recv_offset = 0;
+        tx_online = 1;
 #if defined(FLASH_BUILD)
-    usb_rx_cnt += (uint32_t)cnt;
+        usb_rx_cnt += (uint32_t)cnt;
 #endif
+    }
 
     USB_CTRL_EP_OUTCSR1 = 0u;
 }
@@ -454,6 +476,7 @@ static void usb_putc_raw(char c, int flush_now) {
     if (!tx_online) {
         return;
     }
+    USB_CTRL_INDEX = 1u;   /* never write the EP0 FIFO by stale INDEX (F6) */
     REG8(USB_CTRL_EP1_FIFO_DB0) = (uint8_t)c;
     send_cur++;
     if (flush_now || send_cur >= 64) {

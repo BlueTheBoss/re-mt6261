@@ -105,7 +105,10 @@ static int sd_read_sector_pio(uint32_t lba, uint8_t *buf512) {
     msdc_clear_fifo();
     SDC_CFG = (SDC_CFG & ~0xFFFu) | 512u;   /* BLKLEN explicit (was init side-effect) */
     if (sdc_cmd(16u, 512u, 1u, 0u, 0u) != 0) {
-        os_log("SD", "CMD16 fail");
+        /* SDHC fixes block size at 512 (CMD16 failure tolerated);
+         * on a standard-capacity card it must fail closed (F7). */
+        os_log("SD", "CMD16 fail sdhc=%u", (uint32_t)g_sd.sdhc);
+        if (!g_sd.sdhc) return -1;
     }
     if (sdc_cmd(17u, addr, 1u, 512u, 1u) != 0) return -2;
 
@@ -236,7 +239,8 @@ static void parse_fat32(void) {
     uint32_t fatsz = rd32(&sec[36]);
     uint32_t rootc = rd32(&sec[44]);
 
-    if (bps != 512u || spc == 0u || fatsz == 0u || rootc < 2u) {
+    if (bps != 512u || spc == 0u || fatsz == 0u || rootc < 2u ||
+        nfats < 1u || rsvd < 1u) {
         g_sd.err = 14u;
         return;
     }
@@ -247,11 +251,12 @@ static void parse_fat32(void) {
     g_sd.sec_per_clus = spc;
     g_sd.root_clus = rootc;
     g_sd.mb_total = tot32 >> 11; /* sectors * 512 / 1048576 */
-    g_sd.mounted = 1u;
 
-    /* Read first sector of root directory */
+    /* Read first sector of root directory BEFORE claiming mounted
+     * (F7: previously mounted=1 with err=0 on root-read failure). */
     uint32_t root_lba = g_sd.data_lba + (rootc - 2u) * spc;
-    if (sd_read_sector(root_lba, sec) != 0) return;
+    if (sd_read_sector(root_lba, sec) != 0) { g_sd.err = 15u; return; }
+    g_sd.mounted = 1u;
 
     g_sd.file_cnt = 0u;
     for (uint16_t off = 0u; off < 512u && g_sd.file_cnt < SD_MAX_ROOT_FILES; off += 32u) {
@@ -374,24 +379,13 @@ int sd_init(void) {
     g_sd.iocon_lo = 0u;
 
     parse_fat32();
-    if (g_sd.err == 11u) {
-        /* Try IOCON[7:0] combinations without blocking */
-        static uint32_t sec32[128];   /* static: see parse_fat32 note */
-        uint8_t *sec = (uint8_t *)sec32;
-        uint32_t fb_t0 = GPT4_DAT;
-        for (uint16_t lo = 1u; lo <= 255u; lo++) {
-            if ((uint32_t)(GPT4_DAT - fb_t0) > 200u * GPT4_TICKS_MS) break;  /* timebox (perf #12) */
-            MSDC_IOCON = (MSDC_IOCON & ~0xFFu) | (uint32_t)lo;
-            int rr = sd_read_sector(0u, sec);
-            if (rr == 0 && rd16(&sec[510]) == 0xAA55u) {
-                g_sd.iocon_lo = (uint8_t)lo;
-                g_sd.err = 0u;
-                parse_fat32();
-                break;
-            }
-            if (rr != 0 && lo >= 3u) break; /* stop early if data xfer itself timed out */
-        }
-    }
+    /* NOTE (bug hunt F3): the old IOCON[7:0] brute-force (255 CMD17
+     * reads on any signature mismatch) was REMOVED from the production
+     * path — it blocked the superloop for seconds on blank/exFAT cards
+     * and left IOCON low byte at the last tried value. A signature
+     * mismatch now fails cleanly with IOCON=0x01280000 intact. Re-add
+     * only as a compile-time diag (SD_IOCON_DIAG) with per-try logging
+     * and unconditional IOCON restore. */
     if (g_sd.err) {
         os_log("SD", "err=%u sig=%04X w0=%08X sta=%08X",
                (uint32_t)g_sd.err, (uint32_t)g_sd.sig, g_sd.w0, g_sd.sta);

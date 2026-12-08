@@ -39,7 +39,7 @@ static void audio_delay_ms(uint32_t ms) {
     /* GPT4 runs at 26 MHz: GPT4_TICKS_MS ticks per millisecond. */
     uint32_t t0 = GPT4_DAT;
     uint32_t ticks = ms * GPT4_TICKS_MS;
-    uint32_t guard = ticks / 16u + 1024u;
+    uint32_t guard = ticks * 8u + 1024u;   /* F13: >=1 GPT4 tick/iter at any CPU clock; time governs */
     while ((uint32_t)(GPT4_DAT - t0) < ticks && guard--) {
     }
 }
@@ -75,9 +75,10 @@ void audio_init(void) {
                               SPK_CON0_EN | (uint16_t)((spk_vol & 3u) << 4));
     audio_delay_ms(5u);
 
-    /* 4) AFE digital path */
-    AFE_MCU_CON0 = 0x0001u;
-    AFE_AMCU_CON0 = 0x0001u;
+    /* 4) AFE digital path: writes REMOVED (bug hunt F11) — +0x00/+0x08
+     * offsets at 0x82CD0000 are fernly names, unverified on this base;
+     * the only evidenced stock AFE write is [base+0xC] &= ~0x200. The
+     * amp-toggle beep path works without them. */
 
     audio_inited = 1u;
     os_log("AUD", "init spk=%04X/%04X/%04X/%04X afe=%04X",
@@ -89,8 +90,10 @@ void audio_init(void) {
 void audio_set_volume(uint8_t vol) {
     if (vol > 3u) vol = 3u;
     spk_vol = vol;
+    if (!audio_inited) return;   /* store-only: never un-mute a muted amp (F13) */
+    /* Preserve current EN state (stock: EN first, then VOL). */
     PMU_SPK_CON0 = (uint16_t)((PMU_SPK_CON0 & (uint16_t)~SPK_VOL_MASK) |
-                              SPK_CON0_EN | (uint16_t)(vol << 4));
+                              (PMU_SPK_CON0 & SPK_CON0_EN) | (uint16_t)(vol << 4));
 }
 
 uint8_t audio_get_volume(void) {
@@ -101,9 +104,7 @@ void audio_mute(void) {
     GPIO_DOUT_CLR(GPIO_AUDIO_PA_PIN) = (1u << GPIO_AUDIO_PA_PIN);
     PMU_SPK_CON0 &= (uint16_t)~SPK_CON0_EN;
     PMU_SPK_CON7 &= (uint16_t)~0x0100u;
-    AFE_AMCU_CON0 = 0x0000u;
-    AFE_MCU_CON0 = 0x0000u;
-    audio_inited = 0u;
+    audio_inited = 0u;   /* AFE writes removed, see audio_init (F11) */
 }
 
 /* Square-wave key tone. The PMU speaker amp is switched at the tone rate
@@ -129,7 +130,7 @@ void audio_beep(uint16_t freq_hz, uint16_t dur_ms) {
     for (uint32_t i = 0; i < cycles; i++) {
         PMU_SPK_CON0 ^= SPK_CON0_EN;
         uint32_t t0 = GPT4_DAT;
-        uint32_t guard = ticks / 16u + 256u;
+        uint32_t guard = ticks * 8u + 1024u;
         while ((uint32_t)(GPT4_DAT - t0) < ticks && guard--) {
         }
     }
@@ -146,7 +147,7 @@ void audio_click(void) {
     for (uint8_t i = 0u; i < 4u; i++) {
         PMU_SPK_CON0 ^= SPK_CON0_EN;
         uint32_t t0 = GPT4_DAT;
-        uint32_t guard = 8000u;
+        uint32_t guard = 13000u * 8u + 1024u;
         while ((uint32_t)(GPT4_DAT - t0) < 13000u && guard--) {
         }
     }
@@ -180,9 +181,6 @@ void audio_selftest(void) {
     PMU_SPK_CON0 = (uint16_t)((PMU_SPK_CON0 & (uint16_t)~SPK_VOL_MASK) |
                               SPK_CON0_EN | (uint16_t)((spk_vol & 3u) << 4));
     audio_delay_ms(5u);
-
-    AFE_MCU_CON0 = 0x0001u;
-    AFE_AMCU_CON0 = 0x0001u;
 
     usb_printf("SPK CON0=%04X CON3=%04X CON6=%04X CON7=%04X CG0=%04X\n",
                (uint32_t)PMU_SPK_CON0, (uint32_t)PMU_SPK_CON3,
