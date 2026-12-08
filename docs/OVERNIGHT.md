@@ -50,6 +50,22 @@ Default flash build + RAM-sched builds verified after every chunk.
   homescreen. END-key polarity + torch polarity assumed, verify
   in morning queue (steps 4–5).
 
+## Boot-wedge postmortem (2026-12-08, HW-confirmed)
+
+The first overnight flash build wedged at boot (LCD off, KPLED
+static, no USB). Bisected over 4 flash cycles + host-side USB
+checks: innocent — LCD DMA probe wiring, per-mode stacks,
+backlight clock order, HS homescreen line (all restored).
+**Culprit: the `os_log` asm critical section** (`.arm`↔`.thumb`
+mode-switch inline asm in `services/log.c`): boot died at the
+first `os_log()` call ("BOOT usb enumerated", pre-LCD). Exact
+mechanism unproven (suspect literal-pool/interworking interaction
+in the Thumb TU under LTO); the same idiom in
+`portSET_INTERRUPT_MASK` (kernel critical sections) must be
+treated as suspect until the sched HW test exercises it.
+Reverted; `os_log` currently has no critical section (audit
+P8.3 deferred to a proven-safe primitive).
+
 ## Morning HW queue (exact order)
 
 0. Flash current build (`python3 lava_flasher.py` → `5`), boot,

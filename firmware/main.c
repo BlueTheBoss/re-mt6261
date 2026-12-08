@@ -1083,7 +1083,6 @@ int main(void) {
     dbg_stage = 1u;
     dbg_run_mask = 0u;
     dbg_create_mask = 0u;
-    boot_usb_log("M0-main");   /* BISECT: remove after wedge found */
 
     /* Enable PMU 26 MHz clock before RTC/PMIC access (origin step 3).
      * (Backlight-off ISINK writes below need the PMU clocked; a
@@ -1135,9 +1134,7 @@ int main(void) {
     os_log("BOOT", "usb enumerated");
 
     /* lcd_init() applies the stock pin table before detection. */
-    boot_usb_log("M1-pre-lcd");   /* BISECT */
     lcd_panel_t panel = lcd_init();
-    boot_usb_log("M2-lcd");   /* BISECT */
     uint32_t t1 = gpt4_now();
 
     lcd_display_on();
@@ -1164,7 +1161,6 @@ int main(void) {
     (void)lcd_read_id();
     uint8_t pin47 = lcd_read_gpio47();
     (void)pin47;
-    boot_usb_log("M4-id");   /* BISECT */
     (void)panel;
     uint32_t t2 = gpt4_now();
     boot_init_ms = (uint32_t)(t1 - t0) / GPT4_TICKS_MS;
