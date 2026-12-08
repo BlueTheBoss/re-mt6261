@@ -1083,6 +1083,9 @@ int main(void) {
     dbg_stage = 1u;
     dbg_run_mask = 0u;
     dbg_create_mask = 0u;
+#if defined(ENABLE_SCHEDULER)
+    PMU_KPLED_CON0 = 0u; delay_ms(1500u);   /* BISECT entry */
+#endif
 
     /* Enable PMU 26 MHz clock before RTC/PMIC access (origin step 3).
      * (Backlight-off ISINK writes below need the PMU clocked; a
@@ -1137,6 +1140,9 @@ int main(void) {
      * Skipped in RAM-sched test (lcd.c not linked there). */
 #ifndef RAM_SCHED_TEST
     lcd_panel_t panel = lcd_init();
+#if defined(ENABLE_SCHEDULER)
+    PMU_KPLED_CON0 = 3u; delay_ms(1500u);   /* BISECT lcd-done */
+#endif
 #else
     int panel = 0;
 #endif
@@ -1180,6 +1186,9 @@ int main(void) {
 #ifndef RAM_SCHED_TEST
     ug_draw_homescreen();
 #endif
+#if defined(ENABLE_SCHEDULER)
+    PMU_KPLED_CON0 = 0u; delay_ms(1500u);   /* BISECT draw-done */
+#endif
     dbg_stage = 3u;
     boot_usb_log("homescreen");
 #endif
@@ -1198,6 +1207,9 @@ int main(void) {
      * straight to the proven superloop below. RAM_SCHED_CFLAGS defines
      * ENABLE_SCHEDULER to keep testing the scheduler path. */
     {
+#if defined(ENABLE_SCHEDULER)
+    PMU_KPLED_CON0 = 3u; delay_ms(1500u);   /* BISECT sched-block */
+#endif
         uint32_t cmask = 0u;
         irq_init();
         irq_register_gpt(gpt_tick_isr);
