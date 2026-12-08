@@ -152,12 +152,23 @@ static uint8_t ucHeap[ configTOTAL_HEAP_SIZE ] __attribute__((aligned(8)));
 
 static uint32_t xFreeListHead = HEAP_NIL;
 static uint32_t xHeapInited = 0u;
+#define HEAP_MAGIC  0xEA57F00Du   /* used-block word1 tag (audit P1-10) */
+#ifndef RAM_SCHED_TEST
+static uint32_t heap_free_bytes = 0u;
+static uint32_t heap_min_free = 0u;
+static uint32_t heap_allocs = 0u, heap_alloc_fails = 0u;
+static uint32_t heap_frees = 0u, heap_invalid_frees = 0u;
+#endif
 
 static void heap_init_locked(void) {
     HEAP_W(0u) = ((uint32_t)configTOTAL_HEAP_SIZE) & ~7u;
     HEAP_W(4u) = HEAP_NIL;
     xFreeListHead = 0u;
     xHeapInited = 1u;
+#ifndef RAM_SCHED_TEST
+    heap_free_bytes = HEAP_W(0u);
+    heap_min_free = heap_free_bytes;
+#endif
 }
 
 void *pvPortMalloc(size_t xWantedSize) {
@@ -182,7 +193,12 @@ void *pvPortMalloc(size_t xWantedSize) {
                 bsize = need;
             }
             HEAP_W(give) = bsize | HEAP_USED_BIT;
-            HEAP_W(give + 4u) = 0u;
+            HEAP_W(give + 4u) = HEAP_MAGIC;
+#ifndef RAM_SCHED_TEST
+            heap_allocs++;
+            heap_free_bytes -= bsize;
+            if (heap_free_bytes < heap_min_free) heap_min_free = heap_free_bytes;
+#endif
             if (prev == HEAP_NIL) {
                 xFreeListHead = (rest != HEAP_NIL) ? rest : next;
             } else {
@@ -194,6 +210,9 @@ void *pvPortMalloc(size_t xWantedSize) {
         prev = cur;
         cur = next;
     }
+#ifndef RAM_SCHED_TEST
+    if (p == NULL) heap_alloc_fails++;
+#endif
     portEXIT_CRITICAL();
     return p;
 }
@@ -210,9 +229,25 @@ void vPortFree(void *pv) {
     portENTER_CRITICAL();
     if (xHeapInited == 0u) heap_init_locked();
     if ((HEAP_W(blk) & HEAP_USED_BIT) == 0u) {
+#ifndef RAM_SCHED_TEST
+        heap_invalid_frees++;   /* double free */
+#endif
         portEXIT_CRITICAL();
-        return;   /* double free: block already on the free list */
+        return;
     }
+#ifndef RAM_SCHED_TEST
+    if (HEAP_W(blk + 4u) != HEAP_MAGIC) {
+#ifndef RAM_SCHED_TEST
+        heap_invalid_frees++;   /* interior/foreign pointer (audit P1-10) */
+#endif
+        portEXIT_CRITICAL();
+        return;
+    }
+#endif
+#ifndef RAM_SCHED_TEST
+    heap_frees++;
+    heap_free_bytes += HEAP_W(blk) & ~HEAP_USED_BIT;
+#endif
     HEAP_W(blk) = HEAP_W(blk) & ~HEAP_USED_BIT;
     HEAP_W(blk + 4u) = xFreeListHead;
     xFreeListHead = blk;
@@ -236,7 +271,9 @@ void vPortTickISR(void) {
      * delayed). vTaskSwitchContext keeps a GPT4-poll fallback that
      * is guarded against double-counting if GPT1 delivery fails. */
     (void)xTaskIncrementTick();
+#ifndef RAM_SCHED_TEST
     g_tick_from_isr++;
+#endif
 }
 
 /* Install SWI handler address in vector table at 0x28.
@@ -251,3 +288,43 @@ void vPortInstallSWIHandler(void) {
     volatile uint32_t *vt = (volatile uint32_t *)(uintptr_t)vec_addr;
     vt[10] = (uint32_t)vPortSWIHandler & ~1u;
 }
+
+#ifndef RAM_SCHED_TEST
+/* Heap statistics for diagnostics (audit §8). Walks under critical. */
+void portHeapStats(heap_stats_t *out) {
+    if (out == NULL) return;
+    portENTER_CRITICAL();
+    out->total = (uint32_t)configTOTAL_HEAP_SIZE;
+    out->free_bytes = heap_free_bytes;
+    out->used_bytes = (uint32_t)configTOTAL_HEAP_SIZE - heap_free_bytes;
+    out->min_free_ever = heap_min_free;
+    out->allocs = heap_allocs;
+    out->alloc_fails = heap_alloc_fails;
+    out->frees = heap_frees;
+    out->invalid_frees = heap_invalid_frees;
+    uint32_t largest = 0u;
+    uint32_t cur = xFreeListHead;
+    while (cur != HEAP_NIL) {
+        uint32_t bsize = HEAP_W(cur) & ~HEAP_USED_BIT;
+        if (bsize > largest) largest = bsize;
+        cur = HEAP_W(cur + 4u);
+    }
+    out->largest_free = largest;
+    portEXIT_CRITICAL();
+}
+
+uint32_t portHeapWalkOk(void) {
+    uint32_t total = ((uint32_t)configTOTAL_HEAP_SIZE) & ~7u;
+    uint32_t off = 0u;
+    int ok = 1;
+    portENTER_CRITICAL();
+    while (off < total) {
+        uint32_t bsize = HEAP_W(off) & ~HEAP_USED_BIT;
+        if (bsize < 16u || (off + bsize) > total) { ok = 0; break; }
+        off += bsize;
+    }
+    if (off != total) ok = 0;
+    portEXIT_CRITICAL();
+    return ok ? 1u : 0u;
+}
+#endif /* RAM_SCHED_TEST */

@@ -10,8 +10,10 @@ static int recv_size = 0;
 static int recv_offset = 0;
 static int send_cur = 0;
 static uint8_t tx_online = 0;
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
 static uint32_t usb_flush_drop_cnt = 0, usb_flush_drop_bytes = 0;   /* diag: silent-loss counters (audit r3) */
 static uint32_t usb_rx_drop_cnt = 0, usb_rx_drop_bytes = 0;
+#endif
 
 #if defined(FLASH_BUILD)
 static uint8_t usb_configured = 0;
@@ -318,8 +320,10 @@ void usb_flush(void) {
         timeout--;
     }
     if (timeout == 0u) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         usb_flush_drop_cnt++;
         usb_flush_drop_bytes += (uint32_t)send_cur;
+#endif
         USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_FLUSHFIFO;
 #if !defined(FLASH_BUILD)
         tx_online = 0u;
@@ -362,8 +366,10 @@ static void usb_receive_packet(void) {
         usb_rx_cnt += (uint32_t)cnt;
 #endif
     } else {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         usb_rx_drop_cnt++;
         usb_rx_drop_bytes += (uint32_t)cnt;
+#endif
     }
 
     USB_CTRL_EP_OUTCSR1 = 0u;
@@ -640,10 +646,12 @@ void usb_debug_dump(void) {
                (uint32_t)USB_CTRL_EP_INCSR1, (uint32_t)USB_CTRL_EP_INCSR2,
                (uint32_t)USB_CTRL_EP_OUTCSR1, (uint32_t)USB_CTRL_EP_COUNT1,
                usb_rst_cnt, usb_ep0_cnt, usb_tx_cnt, usb_rx_cnt);
+#if !defined(RAM_SCHED_TEST)
     usb_printf("USBQ pend=%u ep0st=%u cur=%u rem=%d fldrop=%u/%u rxdrop=%u/%u\n",
                (uint32_t)pending_addr, (uint32_t)ep0_state,
                (uint32_t)send_cur, recv_size,
                usb_flush_drop_cnt, usb_flush_drop_bytes,
                usb_rx_drop_cnt, usb_rx_drop_bytes);
+#endif
 }
 #endif

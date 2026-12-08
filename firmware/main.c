@@ -73,6 +73,13 @@ struct {
     uint32_t lr;
     uint32_t pc;
     uint32_t sp;
+    /* v2 appended fields (fault_save in start.S; offsets stable) */
+    uint32_t type;        /* 0 undef 2 abt 3 irq 4 fiq 5 other */
+    uint32_t cpsr;
+    uint32_t regs[13];    /* r0..r12 at fault */
+    uint32_t tcb;
+    uint32_t nesting;
+    uint32_t tick;
 } crash_rec __attribute__((section(".noinit"), used));
 
 /* Stack high-water mark, retained across warm resets too. */
@@ -262,6 +269,14 @@ static uint32_t g_prev_crash_lr;
 static uint32_t g_prev_crash_pc;
 static uint32_t g_prev_crash_sp;
 static uint32_t g_prev_crash_spsr;
+#ifndef RAM_SCHED_TEST
+static uint32_t g_prev_crash_type;
+static uint32_t g_prev_crash_cpsr;
+static uint32_t g_prev_crash_regs[13];
+static uint32_t g_prev_crash_tcb;
+static uint32_t g_prev_crash_nesting;
+static uint32_t g_prev_crash_tick;
+#endif
 
 static void ug_batt_label(char *buf, size_t bufsize) {
     if (g_batt_valid) {
@@ -676,12 +691,28 @@ int main(void) {
     g_prev_crash_lr = crash_rec.lr;
     g_prev_crash_pc = crash_rec.pc;
     g_prev_crash_sp = crash_rec.sp;
+#ifndef RAM_SCHED_TEST
+    g_prev_crash_type = crash_rec.type;
+    g_prev_crash_cpsr = crash_rec.cpsr;
+    for (uint32_t ri = 0u; ri < 13u; ri++) g_prev_crash_regs[ri] = crash_rec.regs[ri];
+    g_prev_crash_tcb = crash_rec.tcb;
+    g_prev_crash_nesting = crash_rec.nesting;
+    g_prev_crash_tick = crash_rec.tick;
+#endif
     if (g_prev_crash_magic != 0xD341BAD1u) {
         /* No valid previous crash: don't print stale fields as fresh. */
         g_prev_crash_spsr = 0u;
         g_prev_crash_lr = 0u;
         g_prev_crash_pc = 0u;
         g_prev_crash_sp = 0u;
+#ifndef RAM_SCHED_TEST
+        g_prev_crash_type = 0u;
+        g_prev_crash_cpsr = 0u;
+        for (uint32_t ri = 0u; ri < 13u; ri++) g_prev_crash_regs[ri] = 0u;
+        g_prev_crash_tcb = 0u;
+        g_prev_crash_nesting = 0u;
+        g_prev_crash_tick = 0u;
+#endif
     }
     crash_rec.magic = 0u;
     dbg_stage = 1u;
@@ -812,6 +843,14 @@ int main(void) {
 #endif
         if (xTaskCreate(vUSBTask,       "USB", SCHED_STACK_USB, NULL, 2, NULL) == pdPASS) cmask |= 8u;
         dbg_create_mask = cmask;
+        /* Loop budgets (GPT4 ticks): generous vs diagnostics paths
+         * (`sd`/`cam9` in USB task), tight enough to catch wedges. */
+#ifndef RAM_SCHED_TEST
+        xTaskSetLoopBudgetByName("HB", 600u * GPT4_TICKS_MS);
+        xTaskSetLoopBudgetByName("BAT", 5000u * GPT4_TICKS_MS);
+        xTaskSetLoopBudgetByName("UI", 1000u * GPT4_TICKS_MS);
+        xTaskSetLoopBudgetByName("USB", 15000u * GPT4_TICKS_MS);
+#endif
         dbg_stage = 7u;
         boot_usb_log("tasks-created");
         vPortInstallSWIHandler();
@@ -918,13 +957,16 @@ int main(void) {
 /* Heartbeat: toggle KPLED every 500 ms. */
 static void vHeartbeatTask(void *pvParameters) {
     (void)pvParameters;
+    static TickType_t last_wake = 0u;
     for (;;) {
+        TASK_LOOP_BEGIN();
         dbg_run_mask |= 1u;
         g_run_hb++;
         g_sw_tick++;
         kpled_on ^= 1u;
         PMU_KPLED_CON0 = kpled_on ? 3u : 0u;
-        vTaskDelay(pdMS_TO_TICKS(500u));
+        TASK_LOOP_END();
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(500u));
     }
 }
 
@@ -933,7 +975,9 @@ static void vHeartbeatTask(void *pvParameters) {
 static void vBatteryTask(void *pvParameters) {
     (void)pvParameters;
     static uint8_t last_chg = 0xFFu;
+    static TickType_t last_wake = 0u;
     for (;;) {
+        TASK_LOOP_BEGIN();
         uint8_t chg;
         uint16_t raw;
         uint32_t mv;
@@ -970,7 +1014,8 @@ static void vBatteryTask(void *pvParameters) {
 #endif
         /* No ui_app_tick here (stage 2): BAT task must not draw — the UI
          * task is the single LCD writer (audit P0-6 race). */
-        vTaskDelay(pdMS_TO_TICKS(2000u));
+        TASK_LOOP_END();
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(2000u));
     }
 }
 
@@ -978,8 +1023,10 @@ static void vBatteryTask(void *pvParameters) {
  * the single LCD writer. */
 static void vUITask(void *pvParameters) {
     (void)pvParameters;
+    static TickType_t last_wake = 0u;
     dbg_run_mask |= 4u;
     for (;;) {
+        TASK_LOOP_BEGIN();
         g_run_ui++;
         struct kpd_event ev;
         uint32_t guard = 0u;
@@ -997,19 +1044,23 @@ static void vUITask(void *pvParameters) {
 #ifndef RAM_SCHED_TEST
         ui_app_tick();   /* single LCD writer: UI-task context (stage 2) */
 #endif
-        vTaskDelay(pdMS_TO_TICKS(10u));   /* 10 ms poll: 50 ms could miss fast taps */
+        TASK_LOOP_END();
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(10u));   /* 10 ms poll: 50 ms could miss fast taps */
     }
 }
 
 /* USB: service EP0/EP1 and handle console commands every 10 ms. */
 static void vUSBTask(void *pvParameters) {
     (void)pvParameters;
+    static TickType_t last_wake = 0u;
     for (;;) {
+        TASK_LOOP_BEGIN();
         g_run_usb++;
         dbg_run_mask |= 8u;
         usb_service();
         handle_usb_cmd();
-        vTaskDelay(pdMS_TO_TICKS(10u));
+        TASK_LOOP_END();
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(10u));
     }
 }
 #endif /* FLASH_BUILD */

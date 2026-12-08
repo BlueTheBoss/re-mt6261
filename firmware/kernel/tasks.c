@@ -15,13 +15,17 @@ volatile tskTCB *volatile pxCurrentTCB = NULL;
 static List_t xDelayedTaskList1;
 static List_t xDelayedTaskList2;
 static List_t *pxDelayedTaskList = &xDelayedTaskList1;
+#ifndef RAM_SCHED_TEST
+static tskTCB *apxRegistry[8];
+static uint8_t ucRegistryCount = 0u;   /* append-only diag registry (audit §8) */
+#endif
 
 /* Ready task lists - one per priority */
 static List_t xReadyTasksList[ configMAX_PRIORITIES ];
 static volatile UBaseType_t uxTopReadyPriority = 0u;
 
 /* Tick count */
-static volatile TickType_t xTickCount = 0u;
+volatile TickType_t xTickCount = 0u;   /* non-static: fault_save (start.S) reads it */
 
 /* Scheduler state */
 volatile BaseType_t xSchedulerRunning = pdFALSE;
@@ -90,7 +94,9 @@ __attribute__((used)) void vTaskSwitchContext(void) {
                 uint32_t saved = portSetInterruptMask();
                 if (xTickCount == ulTickAtPoll) {
                     (void)xTaskIncrementTick();
+#ifndef RAM_SCHED_TEST
                     g_tick_from_spin++;
+#endif
                 }
                 ulTickAtPoll = xTickCount;
                 portClearInterruptMask(saved);
@@ -118,6 +124,16 @@ __attribute__((used)) void vTaskSwitchContext(void) {
     pxList->pxIndex = pxItem;
 
     pxCurrentTCB = (tskTCB *)pxItem->pvOwner;
+#ifndef RAM_SCHED_TEST
+    pxCurrentTCB->ulRunCount++;
+    if (pxCurrentTCB->xLastWakeTick != 0u) {
+        int32_t late = (int32_t)(xTickCount - pxCurrentTCB->xLastWakeTick);
+        if (late > 0 && (uint32_t)late > pxCurrentTCB->ulMaxWakeLateness) {
+            pxCurrentTCB->ulMaxWakeLateness = (uint32_t)late;
+        }
+        pxCurrentTCB->xLastWakeTick = 0u;
+    }
+#endif
 }
 
 /* ========================================================================
@@ -176,11 +192,18 @@ BaseType_t xTaskCreate(TaskFunction_t pxTaskCode,
     if (pxStack == NULL) {
         return pdFAIL;
     }
-    /* DIAG: stack-bottom canary (checked at switch-away) */
+#ifndef RAM_SCHED_TEST
+    /* Full-stack 0xA5 pattern: bottom 4 words remain the switch-away
+     * canary; the rest enables high-water-mark scans (audit §8). */
+    for (uint32_t wi = 0u; wi < usStackDepth; wi++) {
+        pxStack[wi] = (StackType_t)0xA5A5A5A5u;
+    }
+#else
     pxStack[0] = (StackType_t)0xA5A5A5A5u;
     pxStack[1] = (StackType_t)0xA5A5A5A5u;
     pxStack[2] = (StackType_t)0xA5A5A5A5u;
     pxStack[3] = (StackType_t)0xA5A5A5A5u;
+#endif
 
     tskTCB *pxNewTCB = (tskTCB *)pvPortMalloc(sizeof(tskTCB));
     if (pxNewTCB == NULL) {
@@ -194,6 +217,25 @@ BaseType_t xTaskCreate(TaskFunction_t pxTaskCode,
                                                     pxTaskCode, pvParameters);
     pxNewTCB->ulNotifiedValue = 0u;
     pxNewTCB->ucNotifyState = 0u;
+#ifndef RAM_SCHED_TEST
+    pxNewTCB->usStackDepth = usStackDepth;
+    pxNewTCB->usStackHWMWords = usStackDepth;
+    pxNewTCB->ulRunCount = 0u;
+    pxNewTCB->ulLastLoopGPT4 = 0u;
+    pxNewTCB->ulLoopStartGPT4 = 0u;
+    pxNewTCB->ulMaxLoopPeriodGPT4 = 0u;
+    pxNewTCB->ulMaxExecGPT4 = 0u;
+    pxNewTCB->ulOverrunCount = 0u;
+    pxNewTCB->ulLoopBudgetGPT4 = 0u;
+    pxNewTCB->ulDelayCount = 0u;
+    pxNewTCB->ulMaxWakeLateness = 0u;
+    pxNewTCB->xLastWakeTick = 0u;
+#endif
+#ifndef RAM_SCHED_TEST
+    if (ucRegistryCount < 8u) {
+        apxRegistry[ucRegistryCount++] = pxNewTCB;
+    }
+#endif
 
     uint8_t i;
     for (i = 0u; i < (configMAX_TASK_NAME_LEN - 1u) && pcName[i] != '\0'; i++) {
@@ -323,6 +365,10 @@ void vTaskDelay(TickType_t xTicksToDelay) {
         (void)uxListRemove((ListItem_t *)&pxCurrentTCB->xStateListItem);
 
         pxCurrentTCB->xStateListItem.xItemValue = xWakeTime;
+#ifndef RAM_SCHED_TEST
+        pxCurrentTCB->ulDelayCount++;
+        pxCurrentTCB->xLastWakeTick = xWakeTime;
+#endif
         vListInsertEnd(pxDelayedTaskList, &pxCurrentTCB->xStateListItem);
         portEXIT_CRITICAL();
 
@@ -341,3 +387,105 @@ void vTaskListsInitialise(void) {
     vListInitialise(&xDelayedTaskList1);
     vListInitialise(&xDelayedTaskList2);
 }
+
+/* ========================================================================
+ *  Diagnostics snapshot (audit §8): registry walk under critical
+ *  section; caller prints after the copy (no printing under mask).
+ * ======================================================================== */
+
+#ifndef RAM_SCHED_TEST
+uint32_t kernel_task_snapshot(kernel_task_info_t *out, uint32_t max) {
+    uint32_t count = 0u;
+    if (out == NULL || max == 0u) {
+        return 0u;
+    }
+    portENTER_CRITICAL();
+    for (uint8_t i = 0u; i < ucRegistryCount && count < max; i++) {
+        tskTCB *t = apxRegistry[i];
+        kernel_task_info_t *inf = &out[count++];
+        uint8_t ni = 0u;
+        while (ni + 1u < configMAX_TASK_NAME_LEN && t->pcTaskName[ni] != '\0') {
+            inf->pcName[ni] = t->pcTaskName[ni];
+            ni++;
+        }
+        inf->pcName[ni] = '\0';
+        inf->uxPriority = t->uxPriority;
+        inf->pxStack = t->pxStack;
+        inf->pxTopOfStack = t->pxTopOfStack;
+        inf->usStackDepth = t->usStackDepth;
+        inf->ulRunCount = t->ulRunCount;
+        inf->ulMaxLoopPeriodGPT4 = t->ulMaxLoopPeriodGPT4;
+        inf->ulMaxExecGPT4 = t->ulMaxExecGPT4;
+        inf->ulOverrunCount = t->ulOverrunCount;
+        inf->ulDelayCount = t->ulDelayCount;
+        inf->ulMaxWakeLateness = t->ulMaxWakeLateness;
+        /* state: running / delayed (in delayed list) / ready */
+        inf->state = KTS_READY;
+        inf->xWakeTick = 0u;
+        if ((tskTCB *)pxCurrentTCB == t) {
+            inf->state = KTS_RUNNING;
+        } else {
+            ListItem_t *it = pxDelayedTaskList->xListEnd.pxNext;
+            while (it != &pxDelayedTaskList->xListEnd) {
+                if (it->pvOwner == (void *)t) {
+                    inf->state = KTS_BLOCKED;
+                    inf->xWakeTick = it->xItemValue;
+                    break;
+                }
+                it = it->pxNext;
+            }
+        }
+        /* HWM: free words = leading 0xA5 pattern words from base */
+        uint32_t free_words = 0u;
+        while (free_words < t->usStackDepth &&
+               t->pxStack[free_words] == (StackType_t)0xA5A5A5A5u) {
+            free_words++;
+        }
+        inf->usStackHWMWords = (uint16_t)free_words;
+        t->usStackHWMWords = inf->usStackHWMWords;
+    }
+    portEXIT_CRITICAL();
+    return count;
+}
+
+void xTaskSetLoopBudgetByName(const char *pcName, uint32_t ulBudgetGPT4Ticks) {
+    if (pcName == NULL) return;
+    for (uint8_t i = 0u; i < ucRegistryCount; i++) {
+        tskTCB *t = apxRegistry[i];
+        uint8_t j = 0u;
+        int match = 1;
+        while (pcName[j] != '\0' || t->pcTaskName[j] != '\0') {
+            if (pcName[j] != t->pcTaskName[j]) { match = 0; break; }
+            j++;
+        }
+        if (match) {
+            t->ulLoopBudgetGPT4 = ulBudgetGPT4Ticks;
+            return;
+        }
+    }
+}
+
+#endif /* RAM_SCHED_TEST (snapshot/budget are FLASH diag-only) */
+
+#ifndef RAM_SCHED_TEST
+void vTaskDelayUntil(TickType_t *pxPrevWakeTime, TickType_t xPeriodTicks) {
+    if (pxPrevWakeTime == NULL || xPeriodTicks == 0u || pxCurrentTCB == NULL) {
+        return;
+    }
+    portENTER_CRITICAL();
+    TickType_t xWakeTime = *pxPrevWakeTime + xPeriodTicks;
+    if ((int32_t)(xWakeTime - xTickCount) > 0) {
+        (void)uxListRemove((ListItem_t *)&pxCurrentTCB->xStateListItem);
+        pxCurrentTCB->xStateListItem.xItemValue = xWakeTime;
+        pxCurrentTCB->ulDelayCount++;
+        pxCurrentTCB->xLastWakeTick = xWakeTime;
+        vListInsertEnd(pxDelayedTaskList, &pxCurrentTCB->xStateListItem);
+        *pxPrevWakeTime = xWakeTime;
+        portEXIT_CRITICAL();
+        portYIELD();
+    } else {
+        *pxPrevWakeTime = xTickCount;   /* overdue: resync, no burst */
+        portEXIT_CRITICAL();
+    }
+}
+#endif /* !RAM_SCHED_TEST */

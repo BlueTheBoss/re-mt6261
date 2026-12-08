@@ -28,8 +28,8 @@ _start:
     b       fault_entry                   /* 0x0c prefetch abort */
     b       fault_entry                   /* 0x10 data abort */
     b       fault_entry                   /* 0x14 reserved */
-    b       fault_entry                   /* 0x1c IRQ */
-    b       fault_entry                   /* 0x20 FIQ */
+    b       fault_entry                   /* 0x18 IRQ */
+    b       fault_entry                   /* 0x1c FIQ */
 
 reset_handler:
     /* Set up exception stacks (UND, ABT, IRQ, FIQ) before entering SVC
@@ -118,45 +118,92 @@ hang:
     b       hang
 
 /* fault_entry: shared by all fault vectors (0x04..0x20).
- * On entry: lr = return address, spsr = saved CPSR.
- * Build a 3-word frame [spsr, lr, pc] on stack, call fault_save. */
+ * On entry: lr = return address, spsr = saved CPSR, sp = fault-mode SP.
+ * Save r0-r12 (52B) + spsr/lr frame, then fault_save(r0 = frame).
+ * Frame: [r0..r12 @0..48][spsr @52][lr @56]; original sp = frame+60. */
     .global fault_entry
 fault_entry:
-    /* lr is return address = faulting PC.  spsr is faulting CPSR. */
+    stmfd   sp!, {r0-r12}
     mrs     r0, spsr
-    sub     r13, r13, #12                 /* 3 words */
-    str     r0, [r13, #0]                 /* spsr */
-    str     lr, [r13, #4]                 /* lr = fault PC */
-    /* pc = vector address; lr on exception entry = faulting PC for most
-     * exception types.  Use lr as pc. */
-    mov     r0, r13                       /* fault_save(r0 = frame pointer) */
+    str     r0, [sp, #52]                 /* spsr */
+    str     lr, [sp, #56]                 /* lr */
+    mov     r0, sp                        /* fault_save(frame) */
     b       fault_save
 
-/* fault_save(r0 = frame pointer): record [spsr, lr, pc] to crash_rec in
- * .noinit SRAM, then WDT software-reset so the next boot can report it.
- * Frame layout: spsr@0, lr@4, pc@8 (pc == lr for our capture). */
+/* fault_save(r0 = frame): record crash_rec (.noinit), then WDT reset.
+ * Layout (first 5 words keep legacy offsets for main.c compat):
+ *   +0 magic +4 spsr +8 lr +12 pc(=lr) +16 sp(corrected entry sp)
+ *   +20 type(0 undef/2 abt/3 irq/4 fiq/5 other) +24 cpsr
+ *   +28 regs r0..r12 (13 words) +80 pxCurrentTCB +84 nesting +88 tick */
 fault_save:
     ldr     r1, =crash_rec
     ldr     r2, =0xD341BAD1
     str     r2, [r1]                      /* magic */
-    ldr     r2, [r0, #0]
+    ldr     r2, [r0, #52]
     str     r2, [r1, #4]                  /* spsr */
-    ldr     r2, [r0, #4]
-    str     r2, [r1, #8]                  /* lr = fault PC */
-    str     r2, [r1, #12]                 /* pc (same as lr) */
-    mov     r2, r13
-    str     r2, [r1, #16]                 /* sp at fault entry */
-    /* Enable WDT (LENGTH + MODE key) then software-reset, so the
+    ldr     r2, [r0, #56]
+    str     r2, [r1, #8]                  /* lr */
+    str     r2, [r1, #12]                 /* pc (= lr) */
+    add     r2, r0, #60
+    str     r2, [r1, #16]                 /* sp = original entry sp */
+#ifndef FLASH_BUILD
+    mov     r2, #20                       /* RAM build: zero v2 fields, skip regs copy */
+    mov     r3, #0
+ram_min:
+    str     r3, [r1, r2]
+    add     r2, r2, #4
+    cmp     r2, #92
+    bne     ram_min
+    b       9f
+#endif
+    ldr     r2, [r1, #4]
+    and     r2, r2, #0x1F                 /* mode bits */
+    mov     r3, #5                        /* type: other */
+    cmp     r2, #0x1B
+    moveq   r3, #0                        /* undef */
+    cmp     r2, #0x17
+    moveq   r3, #2                        /* abort */
+    cmp     r2, #0x12
+    moveq   r3, #3                        /* irq */
+    cmp     r2, #0x11
+    moveq   r3, #4                        /* fiq */
+    str     r3, [r1, #20]                 /* type */
+    mrs     r3, cpsr
+    str     r3, [r1, #24]                 /* cpsr at fault */
+    mov     r2, #0
+    add     r4, r1, #28                   /* regs[] destination */
+1:  ldr     r3, [r0, r2]
+    str     r3, [r4, r2]
+    add     r2, r2, #4
+    cmp     r2, #52
+    bne     1b
+#ifdef FLASH_BUILD
+    ldr     r2, =pxCurrentTCB
+    ldr     r2, [r2]
+    str     r2, [r1, #80]                 /* pxCurrentTCB */
+    ldr     r2, =ulCriticalNesting
+    ldr     r2, [r2]
+    str     r2, [r1, #84]                 /* nesting */
+    ldr     r2, =xTickCount
+    ldr     r2, [r2]
+    str     r2, [r1, #88]                 /* tick */
+#else
+    mov     r2, #0                        /* no kernel in RAM build */
+    str     r2, [r1, #80]
+    str     r2, [r1, #84]
+    str     r2, [r1, #88]
+#endif
+9:  /* Enable WDT (LENGTH + MODE key) then software-reset, so the
      * reset actually fires even though boot disabled the WDT;
-     * next boot's USB `i` diag shows previous-boot CLR/CPC (audit B2). */
+     * next boot's USB `i`/`crash` shows previous-boot CLR/CPC. */
     ldr     r1, =0xA0030004
     ldr     r2, =0x1FE8
-    str     r2, [r1]                    /* LENGTH = (255<<5)|8 */
+    str     r2, [r1]                      /* LENGTH = (255<<5)|8 */
     ldr     r1, =0xA0030000
     ldr     r2, [r1]
     orr     r2, r2, #0x2200
     orr     r2, r2, #1
-    str     r2, [r1]                    /* MODE key 0x22 + enable */
+    str     r2, [r1]                      /* MODE key 0x22 + enable */
     /* WDT software reset (BootROM/fernly key at 0xA003001C). */
     ldr     r2, =0x1209
     ldr     r1, =0xA003001C

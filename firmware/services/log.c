@@ -6,6 +6,7 @@
 static char log_buf[OS_LOG_CAP][OS_LOG_LEN];
 static uint16_t log_head = 0u;  /* next write slot */
 static uint16_t log_cnt = 0u;   /* total stored (<= OS_LOG_CAP) */
+static uint32_t log_seq_next = 0u;   /* monotonic sequence (host gap detect) */
 static uint32_t log_t0 = 0u;
 
 typedef struct {
@@ -128,6 +129,7 @@ void os_log(const char *tag, const char *fmt, ...) {
 
     log_head = (uint16_t)((log_head + 1u) % OS_LOG_CAP);
     if (log_cnt < OS_LOG_CAP) log_cnt++;
+    log_seq_next++;
 
     if (usb_is_connected()) {
         usb_printf("[%s]\n", slot);
@@ -136,6 +138,14 @@ void os_log(const char *tag, const char *fmt, ...) {
 
 uint16_t os_log_count(void) {
     return log_cnt;
+}
+
+uint32_t os_log_seq_next(void) {
+    return log_seq_next;
+}
+
+uint32_t os_log_oldest_seq(void) {
+    return log_seq_next - (uint32_t)log_cnt;
 }
 
 const char *os_log_line(uint16_t idx_from_oldest) {

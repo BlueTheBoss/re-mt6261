@@ -60,6 +60,19 @@ extern void portEnableInterrupts(void);
 /* Critical section nesting (must be initialized to 0) */
 extern volatile uint32_t ulCriticalNesting;
 extern volatile uint32_t ulSavedInterruptMask;
+typedef struct {
+    uint32_t total;
+    uint32_t free_bytes;
+    uint32_t used_bytes;
+    uint32_t largest_free;
+    uint32_t min_free_ever;
+    uint32_t allocs;
+    uint32_t alloc_fails;
+    uint32_t frees;
+    uint32_t invalid_frees;
+} heap_stats_t;
+void portHeapStats(heap_stats_t *out);
+uint32_t portHeapWalkOk(void);
 extern volatile uint32_t g_critical_underflow;   /* DIAG (audit P1-2 phase 1) */
 extern volatile uint32_t g_yield_in_critical;    /* DIAG (audit P1-2 phase 1) */
 
