@@ -684,6 +684,16 @@ bool ui_power_safe_mode(void)
     return s_safe_mode;
 }
 
+bool ui_battery_filt_valid(void)
+{
+    return s_filt_valid;
+}
+
+uint16_t ui_offcharge_exit_mv(void)
+{
+    return (uint16_t)OFFCHARGE_EXIT_MV;
+}
+
 bool ui_power_offcharge_active(void)
 {
     return s_offcharge_enabled ||

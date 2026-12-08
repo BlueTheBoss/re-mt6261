@@ -148,6 +148,8 @@ bool ui_power_safe_mode(void);
  * Clears itself (back to PWR_ACTIVE, display on, backlight
  * restored) once the filtered voltage reaches 3550 mV. */
 bool ui_power_offcharge_active(void);
+bool ui_battery_filt_valid(void); /* filt sample exists (boot gate) */
+uint16_t ui_offcharge_exit_mv(void); /* 3550: pack recovered enough to boot */
 void ui_power_set_offcharge(bool on);
 
 /* Final power-off. The caller has already shown "Powering Off"

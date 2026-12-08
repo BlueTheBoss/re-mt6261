@@ -563,6 +563,27 @@ int main(void)
     sim_tap(KPD_KEY_END);
     sim_advance(300);
 
+    /* --- Off-charge (dead battery) coverage --- */
+    /* Dead pack on charger: EMA needs samples; dwell with activity */
+    sim_tap(KPD_KEY_END);
+    sim_set_battery(3450u, 1u);
+    for (int i = 0; i < 14; i++) { sim_advance(4000); sim_tap(KPD_KEY_DOWN); sim_tap(KPD_KEY_END); }
+    sim_advance(1200);
+    sim_shot("63_charge_dead");
+    /* Peek timeout: wait past 10 s entry window, screen dark */
+    sim_advance(11000);
+    sim_shot("64_charge_dark");
+    /* Single click relights for 5 s */
+    sim_tap(KPD_KEY_OK);
+    sim_advance(300);
+    sim_shot("65_charge_peek");
+    /* Recover: pack rises above 3550 -> session exits to Home */
+    sim_set_battery(3900u, 1u);
+    sim_advance(6000);
+    sim_shot("66_charge_recovered");
+    sim_set_battery(3940u, 0u);
+    sim_advance(2000);
+
     printf("done: t=%ums beeps=%d usb_capture=%u bytes\n",
            sim_now_ms, sim_beep_count, sim_usb_capture_len);
     return 0;

@@ -1353,6 +1353,12 @@ static uint8_t g_home_focus = 0u;
 #define HOME_ENTER_MS    220u
 static uint32_t g_home_enter_ms __attribute__((section(".psram_bss"), aligned(4))) = 0u;
 static uint8_t  g_home_enter_set __attribute__((section(".psram_bss"), aligned(4))) = 0u;
+/* Off-charge session (dead battery / phone-off charging). */
+#define WAKE_FADE_MS_SHELL 160u /* mirrors ui_power WAKE_FADE_MS */
+static uint32_t g_charge_since_unplug_ms = 0u;
+static uint8_t  g_charge_unplug_armed = 0u;
+static uint32_t g_charge_peek_until_ms = 0u;
+static uint8_t  g_charge_screen_lit = 1u; /* panel on at session start */
 /* deck focus glide: core glide over tile-slot x (stored in the
  * glide's from_y/to_y fields, which are generic endpoints) */
 static ui_glide_t g_deck_glide __attribute__((section(".psram_bss"), aligned(4)));
@@ -6580,27 +6586,52 @@ static void draw_charge_screen(uint32_t now, const ui_theme_t *th)
     char buf[20];
     uint8_t rows = (uint8_t)(((uint16_t)pct * 13u) / 100u);
     uint8_t ri;
-    (void)now;
     /* Old-style battery body on an elevated card, nub on top
      * (err while trickling, ink otherwise).  Liquid level as
-     * segmented 4 px rows with 1 px gaps (13 rows fill y32..96). */
+     * segmented 4 px rows with 1 px gaps (13 rows fill y32..96);
+     * the top partial row is Bayer-stippled (2x2 checker at
+     * 50%) so the level edge reads smooth between row steps. */
     ui_draw_card_elev(44, 28, 40, 72, th->surface);
     ui_fill_rect(60, 20, 8, 6, trickle ? th->err : th->ink);
     for (ri = 0u; ri < rows; ri++) {
         ui_fill_rect(48, (int16_t)(92 - (int16_t)ri * 5), 32, 4, col);
     }
+    {
+        /* Partial-row stipple: fraction of next row = (pct*13)%100. */
+        uint8_t frac = (uint8_t)(((uint16_t)pct * 13u) % 100u);
+        if (!trickle && frac > 0u && rows < 13u) {
+            int16_t ty = (int16_t)(92 - (int16_t)rows * 5);
+            int16_t sx;
+            for (sx = 48; sx < 80; sx++) {
+                int16_t sy;
+                for (sy = ty; sy < ty + 4; sy++) {
+                    uint8_t checker = (uint8_t)(((sx ^ sy) & 1) ? 50u : 0u);
+                    if (frac > checker) {
+                        ui_fill_rect(sx, sy, 1, 1, col);
+                    }
+                }
+            }
+        }
+    }
     if (trickle) {
+        /* Pulsing bolt (1 Hz) centered over the empty body. */
+        if (((now / 500u) & 1u) == 0u) {
+            ui_fill_rect(62, 52, 6, 4, th->err);
+            ui_fill_rect(58, 56, 10, 4, th->err);
+            ui_fill_rect(60, 60, 6, 6, th->err);
+            ui_fill_rect(62, 66, 3, 6, th->err);
+        }
         scopy(buf, (uint8_t)sizeof(buf), "--%");
     } else {
         fmt_u32(buf, (uint8_t)sizeof(buf), pct);
         scat(buf, (uint8_t)sizeof(buf), "%");
     }
-    txt_cx(64, 106, FONT_HERO, buf, th->fg, 80);
+    txt_cx(64, 104, FONT_HERO, buf, th->fg, 80);
     scopy(buf, (uint8_t)sizeof(buf), "");
     fmt_u32(buf, (uint8_t)sizeof(buf), bat_filt());
     scat(buf, (uint8_t)sizeof(buf), "MV");
-    txt_cx(64, 134, FONT_MICRO, buf, th->muted, 60);
-    txt_cx(64, 146, FONT_MICRO,
+    txt_cx(64, 128, FONT_MICRO, buf, th->muted, 60);
+    txt_cx(64, 138, FONT_MICRO,
            trickle ? "LOW PWR - WAIT" : (bat_done() ? "FULL" : "CHARGING"),
            col, 100);
 }
@@ -7468,6 +7499,29 @@ static void handle_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
 
     if (ui_power_state() == PWR_OFF_CHARGING ||
         ui_power_state() == PWR_NO_POWER_TRICKLE) {
+        /* Charge screen keys: any PRESS relights for 5 s; END held
+         * >=1.5 s boots (only once the pack recovered; else bump). */
+        if (ev == EV_PRESS) {
+            if (!g_charge_screen_lit) {
+                lcd_display_on();
+                ui_backlight_fade_to(ui_cfg()->brightness, WAKE_FADE_MS_SHELL);
+                g_charge_screen_lit = 1u;
+            }
+            g_charge_peek_until_ms = now + 5000u;
+            ui_feedback(FB_CLICK);
+        }
+        if (key == KEY_END && ui_input_is_held(KEY_END) &&
+            ui_input_held_ms(KEY_END, now) >= 1500u) {
+            if (bat_filt() >= ui_offcharge_exit_mv() && ui_battery_filt_valid()) {
+                ui_power_set_offcharge(0u);
+                g_charge_screen_lit = 1u;
+                toast_show("BOOTING", 800u);
+            } else {
+                ui_feedback(FB_BUMP);
+                toast_show("LOW PWR", 900u);
+                g_charge_peek_until_ms = now + 5000u;
+            }
+        }
         g_redraw = 1u;
         return;
     }
@@ -7710,6 +7764,56 @@ static void services_tick(uint32_t now)
 
 static void tick_periodic(uint32_t now)
 {
+    /* --- Off-charge session (dead battery / phone off + VBUS) ---
+     * Entry: (a) within 3 s of boot with charger attached and pack
+     * below the boot threshold (dead battery plugged in), or
+     * (b) pack hit the sustained-dead floor while running
+     * (shutdown_requested) with charger attached.
+     * ui_power_tick exits the session itself once filt >= 3550 mV.
+     * Peek: backlight+panel off 10 s after session entry/last key;
+     * any key PRESS relights for 5 s (handled in handle_key).
+     * Unplug below threshold: power off after 2 s (VBUS gone and
+     * pack still dead — nothing to stay on for). */
+    {
+        uint8_t oc = ui_power_offcharge_active() ? 1u : 0u;
+        if (!oc) {
+            uint16_t fv = bat_filt();
+            uint8_t dead = (ui_battery_filt_valid() && fv > 0u &&
+                            fv < ui_offcharge_exit_mv()) ? 1u : 0u;
+            if (dead && bat_is_chg() &&
+                ((uint32_t)(now - g_init_ms) < 3000u ||
+                 ui_power_shutdown_requested())) {
+                ui_power_set_offcharge(1u);
+                g_charge_peek_until_ms = now + 10000u;
+                g_charge_screen_lit = 1u;
+                g_charge_unplug_armed = 0u;
+                oc = 1u;
+            }
+        }
+        if (oc) {
+            if (!bat_is_chg()) {
+                if (!g_charge_unplug_armed) {
+                    g_charge_unplug_armed = 1u;
+                    g_charge_since_unplug_ms = now;
+                } else if ((uint32_t)(now - g_charge_since_unplug_ms) >= 2000u &&
+                           bat_filt() < ui_offcharge_exit_mv()) {
+                    ui_backlight_fade_to(0u, 250u);
+                    ui_power_clean_shutdown(); /* never returns */
+                }
+            } else {
+                g_charge_unplug_armed = 0u;
+            }
+            if (g_charge_screen_lit &&
+                (int32_t)(now - g_charge_peek_until_ms) >= 0) {
+                ui_backlight_fade_to(0u, 320u);
+                lcd_display_off();
+                g_charge_screen_lit = 0u;
+            }
+            g_redraw = 1u; /* liquid/bolt/pct animate in this mode */
+        } else {
+            g_charge_unplug_armed = 0u;
+        }
+    }
     sys_cfg_t *cfg = ui_cfg();
     uint8_t pct, segs, phase;
     uint32_t mk;
