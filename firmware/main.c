@@ -345,7 +345,7 @@ static void boot_usb_log(const char *msg) {
     /* Wait (bounded) until the host is present and sending, then print
      * once.  A single early print is otherwise flushed/discarded within
      * milliseconds when nobody is reading EP1 yet. */
-    for (uint32_t attempt = 0u; attempt < 3000u; attempt++) {
+    for (uint32_t attempt = 0u; attempt < 200u; attempt++) {   /* BISECT cap (was 3000) */
         boot_usb_service_poll(20u);
         if (usb_available()) {
             break;
@@ -1181,7 +1181,9 @@ int main(void) {
     ug_draw_homescreen();
 #endif
     dbg_stage = 3u;
+    PMU_KPLED_CON0 = 0u; delay_ms(2000u);   /* BISECT: pre-homescreen log */
     boot_usb_log("homescreen");
+    PMU_KPLED_CON0 = 3u; delay_ms(2000u);   /* BISECT: homescreen log done */
 #endif
 
     /* ---- Superloop (kernel reverted: proven boot path) ----
@@ -1189,7 +1191,9 @@ int main(void) {
      * 500 ms, battery+charger poll every 2 s, keypad poll (FLASH). */
     auxadc_init();
     dbg_stage = 4u;
+    PMU_KPLED_CON0 = 0u; delay_ms(2000u);   /* BISECT: pre-superloop log */
     boot_usb_log("superloop");
+    PMU_KPLED_CON0 = 3u; delay_ms(2000u);   /* BISECT: superloop log done */
 
 #if defined(FLASH_BUILD) && defined(ENABLE_SCHEDULER)
     /* ---- FreeRTOS startup (opt-in: RAM-sched test target only) ----
