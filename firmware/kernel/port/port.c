@@ -74,13 +74,15 @@ __attribute__((used)) void vTaskExitStub(void) {   /* referenced only from tramp
     }
 }
 
+/* Thumb trampoline (must be Thumb: first-task entry arrives via
+ * movs pc,lr with SPSR.T=1, so ARM code here would decode as garbage
+ * — that was the 2026-12-08 bootloop). r12 = task entry (Thumb). */
 __attribute__((naked, used)) static void vTaskTrampoline(void) {
     __asm__ volatile (
-        ".arm\n"
-        "ldr lr, =vTaskExitStub\n"
+        "ldr r7, =vTaskExitStub\n"   /* Thumb literal load: lo regs only */
+        "mov lr, r7\n"
         "bx r12\n"
         ".ltorg\n"
-        ".thumb\n"
         ::: "memory");
 }
 
