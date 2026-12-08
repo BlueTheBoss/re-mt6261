@@ -39,6 +39,9 @@ static void vUSBTask(void *pvParameters);
 
 /* Software tick counter (500 ms steps), advanced by the superloop. */
 static uint32_t g_sw_tick = 0u;
+volatile uint32_t g_run_hb = 0u, g_run_bat = 0u, g_run_ui = 0u, g_run_usb = 0u;   /* DIAG */
+volatile uint32_t g_switches = 0u;   /* DIAG: incremented in vTaskSwitchContext via extern */
+
 
 void delay_ms(uint32_t ms) {
     if ((GPT4_CON & 1u) == 0u) {
@@ -1076,6 +1079,22 @@ static void ug_draw_homescreen(void) {
         ug_u32_to_str(g_spin_polls, dbg, sizeof(dbg));
         lcd_draw_string(x, y, "SPIN:", fg, bg, 1);
         lcd_draw_string(vx, y, dbg, fg, bg, 1); y += 10u;
+        {   /* DIAG: per-task run counters + switch count */
+            char b2[22];
+            const char *tags[5] = { "HB", "BAT", "UI", "USB", "SW" };
+            uint32_t vals[5] = { g_run_hb, g_run_bat, g_run_ui, g_run_usb, g_switches };
+            for (uint32_t ti = 0; ti < 5u; ti++) {
+                char nb[10];
+                ug_u32_to_str(vals[ti], nb, sizeof(nb));
+                size_t o = 0;
+                while (tags[ti][o] && o < sizeof(b2) - 1u) { b2[o] = tags[ti][o]; o++; }
+                b2[o++] = ':';
+                for (size_t k = 0; nb[k] && o < sizeof(b2) - 1u; k++) b2[o++] = nb[k];
+                b2[o] = '\0';
+                lcd_draw_string(x, y, b2, fg, bg, 1);
+                y += 10u;
+            }
+        }
     }
 
     ug_hex32((uint32_t)RTC_BBPU, hx, sizeof(hx));
@@ -1383,6 +1402,7 @@ static void vHeartbeatTask(void *pvParameters) {
 #endif
     for (;;) {
         dbg_run_mask |= 1u;
+        g_run_hb++;
         g_sw_tick++;
         kpled_on ^= 1u;
         PMU_KPLED_CON0 = kpled_on ? 3u : 0u;
@@ -1399,6 +1419,7 @@ static void vBatteryTask(void *pvParameters) {
         uint16_t raw;
         uint32_t mv;
         dbg_run_mask |= 2u;
+        g_run_bat++;
         chg = PMU_CHRDET() ? 1u : 0u;
         if (chg != last_chg) {
             if (last_chg != 0xFFu) {
@@ -1431,6 +1452,7 @@ static void vUITask(void *pvParameters) {
     dbg_run_mask |= 4u;
     ug_draw_homescreen();   /* first live redraw: SCH should read 1 */
     for (;;) {
+        g_run_ui++;
         struct kpd_event ev;
         uint32_t guard = 0u;
         while (guard++ < 8u && kpd_poll(&ev)) {
@@ -1450,7 +1472,11 @@ static void vUITask(void *pvParameters) {
 /* USB: service EP0/EP1 and handle console commands every 10 ms. */
 static void vUSBTask(void *pvParameters) {
     (void)pvParameters;
+#if defined(ENABLE_SCHEDULER)
+    PMU_KPLED_CON0 = 3u;   /* BISECT: USB task entered */
+#endif
     for (;;) {
+        g_run_usb++;
         dbg_run_mask |= 8u;
         usb_service();
         handle_usb_cmd();

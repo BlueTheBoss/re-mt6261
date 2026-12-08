@@ -36,8 +36,10 @@ extern void vPortFree(void *pv);
 
 /* Task switching (called from SWI handler in port.c) */
 volatile uint32_t g_spin_polls = 0u;   /* DIAG: all-delayed spin iterations */
+extern volatile uint32_t g_switches;   /* DIAG (main.c) */
 __attribute__((used)) void vTaskSwitchContext(void) {
     UBaseType_t uxPrio;
+    g_switches++;
     List_t *pxList;
     ListItem_t *pxItem;
 
