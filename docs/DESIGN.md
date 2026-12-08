@@ -48,11 +48,10 @@ recompositions skip the LCD bus entirely via the diff flush).
 - **Softkeys:** 38×20 neo-brutal buttons at y138; empty label =
   no pill (plain strip). Pressed follows held key; TORCH focused
   while torch on (not while locked).
-- **Boot:** Linux-style terminal splash (kernel timestamps,
-  sequential `[ OK ]` service lines, `LOGIN:` prompt + blinking
-  block cursor) replacing the emblem; any key skips (held-key
-  poll); keys are gated behind the splash. Anim OFF → straight
-  home; REDUCED → 550 ms.
+- **Boot:** emblem (fade lut stages + spring settle), wordmark,
+  segmented progress, HERO percent; any key skips (held-key poll);
+  keys are gated behind the splash. Anim OFF → straight home;
+  REDUCED → 550 ms.
 - **Motion:** scene slides 140 ms (incoming strip bg-masked),
   list/deck/settings pills glide 80 ms ease-out, modal/sheet
   entrances slide +8 px, toast slides up at bottom (y124),
