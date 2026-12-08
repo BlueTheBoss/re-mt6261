@@ -66,6 +66,14 @@ treated as suspect until the sched HW test exercises it.
 Reverted; `os_log` currently has no critical section (audit
 P8.3 deferred to a proven-safe primitive).
 
+## RAM-boot flapping lesson (2026-12-08)
+
+RAM-jump "failures" (device stuck in BROM connect/disconnect
+flap) were brown-out resets: **no battery inserted**. With the
+battery in, the same image jumps and runs. Always test RAM
+boots with the battery fitted; USB-only power is marginal
+during PMU/USB init.
+
 ## Console flood lesson (2026-12-08)
 
 Flooding the USB console with ~44 commands back-to-back desynced
