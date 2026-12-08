@@ -36,11 +36,20 @@ extern void portEnableInterrupts(void);
                                     } \
                                     ulCriticalNesting++; \
                                     portDISABLE_INTERRUPTS(); } while(0)
-#define portEXIT_CRITICAL()    do { if(--ulCriticalNesting == 0u) { \
-                                    portCLEAR_INTERRUPT_MASK(ulSavedInterruptMask); } } while(0)
+#define portEXIT_CRITICAL()    do { \
+                                    if (ulCriticalNesting > 0u) { \
+                                        if (--ulCriticalNesting == 0u) { \
+                                            portCLEAR_INTERRUPT_MASK(ulSavedInterruptMask); \
+                                        } \
+                                    } else { \
+                                        g_critical_underflow++; \
+                                    } } while(0)
 
 /* Context switch request via SWI (Thumb instruction, available on ARMv5TEJ) */
-#define portYIELD() __asm__ volatile ( "swi #0" ::: "r0", "r1", "r2", "r3", "r12", "memory" )
+#define portYIELD() do { \
+                                    if (ulCriticalNesting != 0u) { g_yield_in_critical++; } \
+                                    __asm__ volatile ( "swi #0" ::: "r0", "r1", "r2", "r3", "r12", "lr", "memory" ); \
+                                } while (0)
 
 /* Tickless idle not used */
 #define portSUPPRESS_TICKS_AND_SLEEP( xExpectedIdleTime ) (void)xExpectedIdleTime
@@ -51,6 +60,8 @@ extern void portEnableInterrupts(void);
 /* Critical section nesting (must be initialized to 0) */
 extern volatile uint32_t ulCriticalNesting;
 extern volatile uint32_t ulSavedInterruptMask;
+extern volatile uint32_t g_critical_underflow;   /* DIAG (audit P1-2 phase 1) */
+extern volatile uint32_t g_yield_in_critical;    /* DIAG (audit P1-2 phase 1) */
 
 /* ========================================================================
  *  Context switch macros (ARM mode - used in port.c assembly)
@@ -58,14 +69,6 @@ extern volatile uint32_t ulSavedInterruptMask;
 
 /* Save context and switch to next task */
 
-/* Restore context of next task */
-#define portRESTORE_CONTEXT() \
-    __asm__ volatile ( \
-        ".arm\n" \
-        "ldmfd sp, {r0-r12, lr}^\n" \
-        "add sp, sp, #60\n" \
-        "nop\n" \
-        ".thumb\n" \
-        : : : "memory" )
+/* (portRESTORE_CONTEXT removed: dead macro, frame size mismatched the real handler.) */
 
 #endif /* PORTMACRO_H */

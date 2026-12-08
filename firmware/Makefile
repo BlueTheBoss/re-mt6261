@@ -33,7 +33,7 @@ FLASH_SRCS := $(RAM_SRCS) \
 # trimmed heap/log so it fits 10 KB.  Excludes sd/audio/fonts/queue stubs.
 RAM_SCHED_SRCS := boot/start.S hal/usb_serial.c hal/irq.c \
                   kernel/port/port.c kernel/port/port_arm.S kernel/port/mem.S kernel/tasks.c main.c
-RAM_SCHED_CFLAGS := $(CFLAGS) -DFLASH_BUILD -DRAM_SCHED_TEST -DENABLE_SCHEDULER -DconfigTOTAL_HEAP_SIZE=512u -DSCHED_STACK_HB=32u -DSCHED_STACK_USB=48u -Oz
+RAM_SCHED_CFLAGS := $(CFLAGS) -DFLASH_BUILD -DRAM_SCHED_TEST -DENABLE_SCHEDULER -DconfigTOTAL_HEAP_SIZE=640u -DSCHED_STACK_HB=48u -DSCHED_STACK_USB=48u -Oz
 
 # One-shot PSRAM history dumper (docs/STOCK_RE.md §14): flash-booted payload
 # that streams the LZMA preset-dict history buffer over USB. Not in `all`.

@@ -31,11 +31,7 @@ extern void vPortTickISR(void);
 #if defined(FLASH_BUILD)
 
 /* Forward declarations of C handlers */
-static void undef_handler_c(void);
 static void swi_handler_c(void);
-static void prefetch_abort_handler_c(void);
-static void data_abort_handler_c(void);
-static void reserved_handler_c(void);
 static void irq_handler_c(void);
 static void fiq_handler_c(void);
 
@@ -146,10 +142,11 @@ __attribute__((used, noinline)) static void irq_handler_c(void) {
 }
 
 __attribute__((used, noinline)) static void fiq_handler_c(void) {
+    /* FIQ is never routed/unmasked in this build (FSEL cleared at init);
+     * handler kept as a harmless sink. (Was writing IRQ_EOI2 — the IRQ
+     * ack register — for FIQ sources: wrong register, latent.) */
     uint32_t raw = FIQ_STA2;
-    if (raw != NOFIQ) {
-        IRQ_EOI2 = raw & IRQMASK;
-    }
+    (void)raw;
 }
 
 /* ---- Per-source ISRs ----

@@ -15,16 +15,16 @@
 #include "services/log.h"
 
 #ifndef SCHED_STACK_HB
-#define SCHED_STACK_HB 64u
+#define SCHED_STACK_HB 56u
 #endif
 #ifndef SCHED_STACK_BAT
-#define SCHED_STACK_BAT 192u
+#define SCHED_STACK_BAT 64u
 #endif
 #ifndef SCHED_STACK_UI
-#define SCHED_STACK_UI 256u
+#define SCHED_STACK_UI 208u
 #endif
 #ifndef SCHED_STACK_USB
-#define SCHED_STACK_USB 192u
+#define SCHED_STACK_USB 144u
 #endif
 
 #if defined(FLASH_BUILD)
@@ -65,7 +65,7 @@ void delay_ms(uint32_t ms) {
 
 static uint8_t kpled_on = 0u;   /* live backlight level is lcd_bl_level (hal/lcd.c) */
 
-extern uint32_t _stack_top;
+extern uint32_t _stack_und_top;
 
 struct {
     uint32_t magic;
@@ -676,6 +676,13 @@ int main(void) {
     g_prev_crash_lr = crash_rec.lr;
     g_prev_crash_pc = crash_rec.pc;
     g_prev_crash_sp = crash_rec.sp;
+    if (g_prev_crash_magic != 0xD341BAD1u) {
+        /* No valid previous crash: don't print stale fields as fresh. */
+        g_prev_crash_spsr = 0u;
+        g_prev_crash_lr = 0u;
+        g_prev_crash_pc = 0u;
+        g_prev_crash_sp = 0u;
+    }
     crash_rec.magic = 0u;
     dbg_stage = 1u;
     dbg_run_mask = 0u;
@@ -746,7 +753,7 @@ int main(void) {
     /* Stock ROM: delay_ms(16) after display_on before enabling ISINK backlight */
     delay_ms(16u);
 #if defined(FLASH_BUILD)
-    stack_low_water = (uint32_t)&_stack_top;
+    stack_low_water = (uint32_t)&_stack_und_top;
 
     /* Gradual backlight ramp: instant full backlight can cause momentary
      * battery voltage droop that trips PMIC protection. Ramp 1..4. */

@@ -22,8 +22,11 @@
 #ifndef configTOTAL_HEAP_SIZE
 #define configTOTAL_HEAP_SIZE       4096u  /* bytes (was 512 - too small for 4 tasks) */
 #endif
-#define configUSE_PREEMPTION        1
-#define configUSE_TIME_SLICING      1
+/* Cooperative contract (audit P1-8): tasks switch ONLY at vTaskDelay
+ * yields; the tick ISR never switches. Conservatively advertised as
+ * preemption-off so nobody assumes preemptive semantics. */
+#define configUSE_PREEMPTION        0
+#define configUSE_TIME_SLICING      0
 #define configTICK_RATE_HZ          200u   /* 5 ms tick */
 
 /* Time type */

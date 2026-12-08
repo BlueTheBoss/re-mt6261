@@ -53,5 +53,5 @@ SECTIONS
     _stack_abt_top = _stack_irq_top - 128;
     _stack_und_top = _stack_abt_top - 128;
 }
-ASSERT((_stack_top - _noinit_end) >= 200, "Insufficient SRAM for stack");
+ASSERT((_stack_und_top - _noinit_end) >= 1024, "Insufficient SVC stack budget (disjoint mode carves)");
 ASSERT(_start == 0x1000A5B0, ".text start drifted from GFH entry (alignment bug class)");

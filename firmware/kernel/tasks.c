@@ -34,7 +34,9 @@ extern void vPortFree(void *pv);
  * ======================================================================== */
 
 /* Task switching (called from SWI handler in port.c) */
-volatile uint32_t g_spin_polls = 0u;   /* DIAG: all-delayed spin iterations */
+volatile uint32_t g_spin_polls = 0u;   /* DIAG: all-delayed spin fallback checks */
+volatile uint32_t g_tick_from_spin = 0u;   /* DIAG: ticks advanced by GPT4 fallback (audit P0-1) */
+volatile uint32_t g_tick_from_isr = 0u;    /* DIAG: ticks advanced by GPT1 ISR (port.c) */
 extern volatile uint32_t g_switches;   /* DIAG (main.c) */
 __attribute__((used)) void vTaskSwitchContext(void) {
     UBaseType_t uxPrio;
@@ -69,25 +71,33 @@ __attribute__((used)) void vTaskSwitchContext(void) {
         if (uxPrio > 0u) {
             break;
         }
-        /* All tasks are delayed. Primary tick = GPT1 ISR
-         * (vPortTickISR). GPT4 poll is only a fallback: increment
-         * solely if the tick count has not advanced by itself
-         * since the last check (prevents double-counting when
-         * GPT1 delivery works). */
+        /* All tasks are delayed: wait with IRQs ENABLED (audit
+         * P0-1/P0-2). GPT1 ISR is the sole tick source; the GPT4
+         * fallback fires only if the tick count has not advanced
+         * in >=5 ms (masked re-check). The old masked spin
+         * incremented unconditionally and the latched GPT1 IRQ
+         * double-counted on unmask (delays ran ~33% fast). */
         {
-            /* IRQ is masked by the SWI handler for the whole switch,
-             * so no double-count with the GPT1 ISR is possible here:
-             * increment unconditionally per 5 ms GPT4 poll (audit B5). */
             static uint32_t ulLastTickPoll = 0u;
-            extern volatile uint32_t g_spin_polls;   /* DIAG */
-            g_spin_polls++;
+            static uint32_t ulTickAtPoll = 0u;
+            extern volatile uint32_t g_spin_polls;     /* DIAG */
+            extern volatile uint32_t g_tick_from_spin; /* DIAG */
+            portEnableInterrupts();
             uint32_t now = GPT4_DAT;
             if ((uint32_t)(now - ulLastTickPoll) >= 5u * GPT4_TICKS_MS) {
                 ulLastTickPoll = now;
-                (void)xTaskIncrementTick();
+                g_spin_polls++;
+                uint32_t saved = portSetInterruptMask();
+                if (xTickCount == ulTickAtPoll) {
+                    (void)xTaskIncrementTick();
+                    g_tick_from_spin++;
+                }
+                ulTickAtPoll = xTickCount;
+                portClearInterruptMask(saved);
             }
         }
     }
+    (void)portSetInterruptMask();   /* final pick atomic vs tick ISR */
 
     pxList = &xReadyTasksList[uxTopReadyPriority];
     pxItem = pxList->pxIndex->pxNext;   /* round-robin within priority */
@@ -152,6 +162,9 @@ BaseType_t xTaskCreate(TaskFunction_t pxTaskCode,
                        void *pvParameters,
                        UBaseType_t uxPriority,
                        TaskHandle_t *pxCreatedTask) {
+    if (pxTaskCode == NULL || pcName == NULL) {
+        return pdFAIL;
+    }
     if (uxPriority >= configMAX_PRIORITIES) {
         uxPriority = configMAX_PRIORITIES - 1u;
     }
@@ -282,7 +295,7 @@ BaseType_t xTaskIncrementTick(void) {
     List_t *pxList = pxDelayedTaskList;
     ListItem_t *pxItem = pxList->xListEnd.pxNext;
     while (pxItem != &pxList->xListEnd) {
-        if (pxItem->xItemValue <= xTickCount) {
+        if ((int32_t)(xTickCount - pxItem->xItemValue) >= 0) {   /* signed: wrap-safe (audit P1-1) */
             tskTCB *pxTCB = (tskTCB *)pxItem->pvOwner;
             ListItem_t *pxNextItem = pxItem->pxNext;
             (void)uxListRemove(&pxTCB->xStateListItem);
@@ -298,6 +311,7 @@ BaseType_t xTaskIncrementTick(void) {
 }
 
 void vTaskDelay(TickType_t xTicksToDelay) {
+    if (pxCurrentTCB == NULL) return;   /* pre-scheduler call guard (audit P1-5) */
     if (xTicksToDelay > 0u) {
         /* Critical section over the list surgery: the GPT tick ISR
          * (xTaskIncrementTick) iterates the delayed list; without

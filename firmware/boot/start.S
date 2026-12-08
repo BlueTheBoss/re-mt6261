@@ -68,8 +68,9 @@ reset_handler:
     mov     r1, #3
     str     r1, [r0, #4]
 
-    /* Set up stack pointer in on-chip SRAM */
-    ldr     r13, =_stack_top
+    /* SVC stack: disjoint region below the UND/ABT/IRQ carves
+     * (audit P1-3: previously SVC grew down INTO the carves). */
+    ldr     r13, =_stack_und_top
 
     /* Copy .data from load address to SRAM if needed */
     ldr     r0, =_data_load

@@ -12,6 +12,9 @@
 /* Critical section nesting */
 volatile uint32_t ulCriticalNesting = 0u;
 volatile uint32_t ulSavedInterruptMask = 0u;
+volatile uint32_t g_critical_underflow = 0u;   /* DIAG (audit P1-2) */
+volatile uint32_t g_yield_in_critical = 0u;    /* DIAG (audit P1-2) */
+extern volatile uint32_t g_tick_from_isr;      /* tasks.c */
 
 /* Current TCB pointer (declared extern in tasks.c) */
 extern volatile tskTCB *volatile pxCurrentTCB;
@@ -45,7 +48,7 @@ __attribute__((naked, used)) void vPortSWIHandler(void) {
          * SPSR by the final movs pc,lr (I=0 again in task context).
          * The all-delayed spin polls GPT4 as guarded tick fallback. */
         "mrs r0, cpsr\n"
-        "orr r0, r0, #0x80\n"
+        "orr r0, r0, #0xC0\n"             /* mask I+F during switch (audit P1-4) */
         "msr cpsr_c, r0\n"
         "bl vTaskSwitchContext\n"
         "ldr r0, =pxCurrentTCB\n"
@@ -60,6 +63,27 @@ __attribute__((naked, used)) void vPortSWIHandler(void) {
         ::: "memory");
 }
 
+/* Task-return trap (audit P1-6): a task function must never return.
+ * INIT frame carries entry in r12 and lr = trampoline; the trampoline
+ * presets lr to this stub so a return lands here (counted + spin)
+ * instead of silently restarting the task. */
+volatile uint32_t g_task_returned = 0u;
+__attribute__((used)) void vTaskExitStub(void) {   /* referenced only from trampoline asm: keep vs LTO */
+    g_task_returned++;
+    for (;;) {
+    }
+}
+
+__attribute__((naked, used)) static void vTaskTrampoline(void) {
+    __asm__ volatile (
+        ".arm\n"
+        "ldr lr, =vTaskExitStub\n"
+        "bx r12\n"
+        ".ltorg\n"
+        ".thumb\n"
+        ::: "memory");
+}
+
 /* ========================================================================
  *  Stack initialisation for a new task
  * ======================================================================== */
@@ -68,8 +92,8 @@ StackType_t *pxPortInitialiseStack(StackType_t *pxTopOfStack,
                                    TaskFunction_t pxTaskCode,
                                    void *pvParameters) {
     pxTopOfStack--; *pxTopOfStack = (StackType_t)0x33u;         /* SPSR: SVC+Thumb, IRQ on (audit B1) */
-    pxTopOfStack--; *pxTopOfStack = (StackType_t)pxTaskCode;    /* lr = task_entry */
-    pxTopOfStack--; *pxTopOfStack = (StackType_t)0xDEADBEEFu;   /* r12 */
+    pxTopOfStack--; *pxTopOfStack = (StackType_t)((uintptr_t)&vTaskTrampoline | 1u); /* lr = trampoline (returns -> exit stub) */
+    pxTopOfStack--; *pxTopOfStack = (StackType_t)((uintptr_t)pxTaskCode | 1u);   /* r12 = task entry (Thumb) */
     pxTopOfStack--; *pxTopOfStack = (StackType_t)0xCCCCCCCCu;   /* r11 */
     pxTopOfStack--; *pxTopOfStack = (StackType_t)0xBBBBBBBBu;   /* r10 */
     pxTopOfStack--; *pxTopOfStack = (StackType_t)0xAAAAAAAAu;   /* r9 */
@@ -212,6 +236,7 @@ void vPortTickISR(void) {
      * delayed). vTaskSwitchContext keeps a GPT4-poll fallback that
      * is guarded against double-counting if GPT1 delivery fails. */
     (void)xTaskIncrementTick();
+    g_tick_from_isr++;
 }
 
 /* Install SWI handler address in vector table at 0x28.
