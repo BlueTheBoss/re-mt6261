@@ -27,7 +27,10 @@
 #define SCHED_STACK_BAT 64u
 #endif
 #ifndef SCHED_STACK_UI
-#define SCHED_STACK_UI 208u
+/* 384w: proven by bisect (A1d) — the UI tick->timer->paint chain
+ * overflows 256w (corrupts adjacent BAT TCB -> EP0 death at first
+ * tick). Audit static estimate (616B) understated the LTO chain. */
+#define SCHED_STACK_UI 384u
 #endif
 #ifndef SCHED_STACK_USB
 #define SCHED_STACK_USB 144u
