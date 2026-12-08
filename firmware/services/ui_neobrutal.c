@@ -128,8 +128,3 @@ void nb_draw_status_bar(GDisplay *g, gFont font_sm,
     }
 }
 
-void nb_draw_toast(GDisplay *g, gFont font_sm, const char *msg) {
-    nb_draw_card(g, 16, 22, 96, 18, g_ui_theme->accent, true);
-    gdispGFillStringBox(g, 18, 24, 90, 12, msg, font_sm,
-                        g_ui_theme->text_inv, g_ui_theme->accent, gJustifyCenter);
-}

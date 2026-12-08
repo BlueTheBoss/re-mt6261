@@ -21,6 +21,5 @@ void nb_draw_status_bar(GDisplay *g, gFont font_sm,
                         uint8_t bat_pct, bool sd_ok,
                         bool aux_in, const char *hhmm);
 
-void nb_draw_toast(GDisplay *g, gFont font_sm, const char *msg);
 
 #endif /* UI_NEOBRUTAL_H */

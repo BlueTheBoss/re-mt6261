@@ -244,7 +244,7 @@ static const char *page_softkeys(ui_page_t p, uint8_t slot_hint) {
     (void)slot_hint;
     switch (p) {
     case PG_SOUND:    return (slot_hint == 1) ? "PLAY" : (slot_hint == 0) ? "BACK" : NULL;
-    case PG_SDFILES:  return (slot_hint == 1) ? "OPEN" : (slot_hint == 0) ? "BACK" : NULL;
+    case PG_SDFILES:  return (!s_filehead && slot_hint == 1) ? "OPEN" : (slot_hint == 0) ? "BACK" : NULL;
     case PG_CAMERA:   return (slot_hint == 1) ? "RUN"  : (slot_hint == 0) ? "BACK" : NULL;
     case PG_BT:       return (slot_hint == 1) ? "RUN"  : (slot_hint == 0) ? "BACK" : NULL;
     case PG_SETTINGS: return (slot_hint == 1) ? "SET"  : (slot_hint == 0) ? "BACK" : NULL;
@@ -548,8 +548,9 @@ static void regs_row(uint8_t slot) {
         gdispGFillStringBox(&s_disp, 64, y, 56, 9, hx + 4, &font_pixel_sm,
                             g_ui_theme->text_inv, g_ui_theme->accent, gJustifyRight);
     } else {
-        kit_value_label(&s_disp, &font_pixel_sm, y, ui_regs[idx].name);
-        /* narrow label: value at 64 like kit, but label box is 52 wide (8..59); names <=9ch=54px overflow into gap — acceptable, bg painted by both boxes */
+        /* 56-wide label box (9-char names like EMI_REMAP fit; the 52px kit label would truncate) */
+        gdispGFillStringBox(&s_disp, 8, y, 56, 9, ui_regs[idx].name, &font_pixel_sm,
+                            g_ui_theme->accent2, g_ui_theme->bg, gJustifyLeft);
         kit_value_box(&s_disp, &font_pixel_sm, y, hx + 4);
     }
     size_t o = 0;
