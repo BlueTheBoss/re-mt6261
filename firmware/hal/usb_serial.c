@@ -454,10 +454,16 @@ void usb_serial_init(void) {
     send_cur = 0;
     tx_online = (USB_CTRL_FADDR != 0u) ? 1u : 0u;
 #if defined(FLASH_BUILD)
-    usb_configured = (USB_CTRL_FADDR != 0u) ? 1u : 0u;
+    /* ALWAYS run the cold PHY/UPLL/MUSB-core reset at boot (2026-12-08
+     * USB-dead saga): the warm path (skip when FADDR!=0) seeded
+     * configured=1 from BROM-session leftovers and never reset the
+     * MUSB core, leaving EP0 wedged after dirty sessions. The host
+     * bus-resets on connect anyway; start clean and unconfigured. */
+    usb_configured = 0u;
+    tx_online = 0u;
     pending_addr = 0u;
     ep0_state = 0u;
-    if (USB_CTRL_FADDR == 0u) {
+    {
         /* Cold-boot USB PHY + UPLL + MUSB init (brom.bin @ 0x04b0, 0x1466, 0x1500) */
         UPLL_CON0 |= 1u;
         USB_PHY_CON4 = (USB_PHY_CON4 & ~(1u << 15)) | (3u << 17);   /* stock 0x10024280 */
@@ -466,6 +472,7 @@ void usb_serial_init(void) {
         }
         USB_CTRL_RSTCTRL = 0x80u;
         USB_CTRL_RSTCTRL = 0x00u;
+        USB_CTRL_FADDR = 0u;
         USB_CTRL_POWER = 0x11u; /* SWRSTENAB | SUSPENAB */
     }
     USB_CTRL_CON |= USB_CTRL_CON_DPPULLUP | USB_CTRL_CON_NULLPKT_FIX;
