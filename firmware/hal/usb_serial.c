@@ -466,7 +466,12 @@ void usb_serial_init(void) {
     {
         /* Cold-boot USB PHY + UPLL + MUSB init (brom.bin @ 0x04b0, 0x1466, 0x1500) */
         UPLL_CON0 |= 1u;
-        USB_PHY_CON4 = (USB_PHY_CON4 & ~(1u << 15)) | (3u << 17);   /* stock 0x10024280 */
+        /* BROM PHY-enable (brom.bin 0x1466) only CLEARs CON4 bit15.
+         * Setting bits[18:17]=3 here (old code, from a MAUI citation)
+         * breaks enumeration on cold boots — verified 2026-12-08:
+         * warm boots (BROM config inherited) always worked, cold
+         * boots (drain) never enumerated. Match BROM exactly. */
+        USB_PHY_CON4 &= ~(1u << 15);
         USB_PHY_CON0 |= (1u << 11);
         for (volatile uint32_t w = 0; w < 600000u; w++) {
         }
