@@ -1133,11 +1133,18 @@ int main(void) {
     os_log_init();
     os_log("BOOT", "usb enumerated");
 
-    /* lcd_init() applies the stock pin table before detection. */
+    /* lcd_init() applies the stock pin table before detection.
+     * Skipped in RAM-sched test (lcd.c not linked there). */
+#ifndef RAM_SCHED_TEST
     lcd_panel_t panel = lcd_init();
+#else
+    int panel = 0;
+#endif
     uint32_t t1 = gpt4_now();
 
+#ifndef RAM_SCHED_TEST
     lcd_display_on();
+#endif
     /* Stock ROM: delay_ms(16) after display_on before enabling ISINK backlight */
     delay_ms(16u);
 #if defined(FLASH_BUILD)
@@ -1158,9 +1165,11 @@ int main(void) {
     backlight_set(4u);
 #endif
 
+#ifndef RAM_SCHED_TEST
     (void)lcd_read_id();
     uint8_t pin47 = lcd_read_gpio47();
     (void)pin47;
+#endif
     (void)panel;
     uint32_t t2 = gpt4_now();
     boot_init_ms = (uint32_t)(t1 - t0) / GPT4_TICKS_MS;

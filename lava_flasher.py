@@ -23,8 +23,11 @@ ROOT = Path(__file__).resolve().parent
 MTK_DUMP = ROOT / "mediatek_flash" / "mtk_dump"
 PAYLOAD_BIN = ROOT / "mediatek_flash" / "payload" / "payload.bin"
 FW_DIR = ROOT / "firmware"
-FW_RAM = FW_DIR / "build" / "fw_ram.bin"
-FW_RAM_ELF = FW_DIR / "build" / "fw_ram.elf"
+import os as _os
+# RAM image for option [2]; override for the scheduler test image:
+#   LAVA_RAM_BIN=fw_ram_sched.bin LAVA_RAM_ELF=fw_ram_sched.elf python3 lava_flasher.py
+FW_RAM = FW_DIR / "build" / _os.environ.get("LAVA_RAM_BIN", "fw_ram.bin")
+FW_RAM_ELF = FW_DIR / "build" / _os.environ.get("LAVA_RAM_ELF", "fw_ram.elf")
 FW_FLASH = FW_DIR / "build" / "fw_flash_gfh.bin"
 STOCK_DUMP = ROOT / "dump.bin"
 VERIFY_BIN = ROOT / ".verify_readback.bin"
