@@ -243,7 +243,21 @@ extern void fault_entry(void);
 
 void irq_init(void) {
 #ifdef RAM_SCHED_TEST
-    PMU_KPLED_CON0 = 0u;   /* BISECT: entry (dark) */
+    extern void delay_ms(uint32_t ms);
+    PMU_KPLED_CON0 = 0u;   /* BISECT: entry (dark, held) */
+    delay_ms(700u);
+    /* Ungate all peripheral clocks (EMI may be unclocked in the
+     * download path; writes to an unclocked block can stall). */
+    REG32(0xA0010320u) = 0xFFFFFFFFu;
+    REG32(0xA0010324u) = 0xFFFFFFFFu;
+    REG32(0xA0010328u) = 0xFFFFFFFFu;
+    /* EMI transplant (flash-boot harvest): */
+    REG32(0xA0050060u) = 0x00001001u;
+    REG32(0xA0050070u) = 0x00000011u;
+    REG32(0xA0050088u) = 0x00000001u;
+    REG32(0xA0050090u) = 0x100F0010u;
+    PMU_KPLED_CON0 = 3u;   /* BISECT: ungated+transplanted (lit, held) */
+    delay_ms(700u);
 #endif
     usb_printf("[IRQ] enter mode=%04X\n", (uint32_t)EMI_REMAP);
     /* NOTE: do NOT blind-write 0xA00500E0=0x001F0000 here. That register
@@ -261,7 +275,8 @@ void irq_init(void) {
     /* 1. Ensure PSRAM is mapped at 0x0 (EMI_REMAP = 3), preserving other bits. */
     EMI_REMAP = (uint16_t)((EMI_REMAP & ~3u) | 3u);
 #ifdef RAM_SCHED_TEST
-    PMU_KPLED_CON0 = 3u;   /* BISECT: remapped (lit) */
+    PMU_KPLED_CON0 = 0u;   /* BISECT: remapped (dark) */
+    delay_ms(700u);
 #endif
     usb_printf("[IRQ] remapped mode=%04X\n", (uint32_t)EMI_REMAP);
 
@@ -279,7 +294,8 @@ void irq_init(void) {
     usb_printf("[IRQ] pre-copy\n");
     vt[0] = vector_table[0];
 #ifdef RAM_SCHED_TEST
-    PMU_KPLED_CON0 = 0u;   /* BISECT: vt0 landed (dark) */
+    PMU_KPLED_CON0 = 3u;   /* BISECT: vt0 landed (lit, held) */
+    delay_ms(700u);
 #endif
     usb_printf("[IRQ] wrote0 v=%08X\n", (uint32_t)vt[0]);
     vt[1] = vector_table[1];
@@ -299,7 +315,7 @@ void irq_init(void) {
     vt[14] = (uint32_t)irq_handler & ~1u;
     vt[15] = (uint32_t)fiq_handler & ~1u;
 #ifdef RAM_SCHED_TEST
-    PMU_KPLED_CON0 = 3u;   /* BISECT: vectors done (lit) */
+    PMU_KPLED_CON0 = 0u;   /* BISECT: vectors done (dark) */
 #endif
     usb_printf("[IRQ] vectors\n");
 
