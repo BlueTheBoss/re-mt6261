@@ -1041,10 +1041,6 @@ static void ug_draw_homescreen(void) {
     lcd_draw_string(x, y, "BAT:", fg, bg, 1);
     lcd_draw_string(vx, y, batt, fg, bg, 1); y += 10u;
 
-    ug_u32_to_str((uint32_t)headset_present(), dbg, sizeof(dbg));
-    lcd_draw_string(x, y, "HS:", fg, bg, 1);
-    lcd_draw_string(vx, y, dbg, fg, bg, 1); y += 10u;
-
     ug_hex32((uint32_t)RTC_BBPU, hx, sizeof(hx));
     lcd_draw_string(x, y, "BBPU:", fg, bg, 1);
     lcd_draw_string(vx, y, hx, fg, bg, 1); y += 10u;
