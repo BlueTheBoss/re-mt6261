@@ -1119,6 +1119,391 @@ static void ug_draw_homescreen(void) {
 }
 #endif /* !RAM_SCHED_TEST */
 
+/* ========================================================================
+ * Test UI (FLASH builds; stubbed out in RAM_SCHED_TEST where lcd.c
+ * is not linked). Menu + test pages driven by keypad events via
+ * ui_handle_key(); live pages redraw via ui_periodic_redraw().
+ * ======================================================================== */
+#ifndef RAM_SCHED_TEST
+#include "hal/btif.h"
+#include "hal/fm.h"
+#include "hal/audio.h"
+
+enum {
+    UI_MENU = 0, UI_DIAG, UI_SDFILES, UI_SDVIEW, UI_REGS,
+    UI_SOUND, UI_TORCH, UI_SENSORS, UI_BT, UI_CAMERA, UI_REBOOT,
+    UI_PAGE_COUNT
+};
+static uint8_t ui_page = UI_MENU;
+static uint8_t ui_sel = 0u;
+static uint8_t ui_sd_sel = 0u;
+static uint8_t ui_reg_sel = 0u;
+static uint8_t ui_snd_sel = 0u;
+static uint8_t ui_confirm = 0u;
+static char ui_status[44] = "";
+
+static const char *const ui_menu_items[] = {
+    "DIAG", "SD FILES", "REGISTERS", "SOUND+FM", "TORCH",
+    "SENSORS", "BT TEST", "CAMERA", "REBOOT"
+};
+#define UI_MENU_COUNT 9u
+
+static void ui_line(uint16_t y, const char *label, const char *val) {
+    lcd_draw_string(4u, y, label, 0xFFFFu, 0x0000u, 1);
+    lcd_draw_string(58u, y, val, 0xFFFFu, 0x0000u, 1);
+}
+
+static void ui_header(const char *title) {
+    lcd_fill_rect(0u, 0u, LCD_WIDTH, LCD_HEIGHT, 0x0000u);
+    lcd_draw_string(4u, 2u, title, 0xC48Bu, 0x0000u, 1);
+}
+
+static void ui_hex8(uint8_t v, char *out) {
+    const char *h = "0123456789ABCDEF";
+    out[0] = h[(v >> 4) & 0xFu];
+    out[1] = h[v & 0xFu];
+    out[2] = '\0';
+}
+
+static void ui_draw_menu(void) {
+    char num[10];
+    ui_header("TEST MENU");
+    uint16_t y = 18u;
+    for (uint32_t i = 0; i < UI_MENU_COUNT; i++) {
+        char buf[24];
+        ug_u32_to_str(i + 1u, num, sizeof(num));
+        size_t o = 0;
+        if (i == ui_sel) buf[o++] = '>';
+        else buf[o++] = ' ';
+        for (size_t k = 0; num[k] && o < sizeof(buf) - 1u; k++) buf[o++] = num[k];
+        buf[o++] = ' ';
+        for (size_t k = 0; ui_menu_items[i][k] && o < sizeof(buf) - 1u; k++) buf[o++] = ui_menu_items[i][k];
+        buf[o] = '\0';
+        lcd_draw_string(4u, y, buf, (i == ui_sel) ? 0xFFE0u : 0xFFFFu, 0x0000u, 1);
+        y += 11u;
+    }
+    ui_line(150u, ui_status, "");
+}
+
+static void ui_draw_sdfiles(void) {
+    char num[10];
+    ui_header("SD FILES");
+    uint16_t y = 18u;
+    if (!g_sd.present) {
+        lcd_draw_string(4u, y, "NO CARD (sd_init on open next)", 0xFFFFu, 0x0000u, 1);
+        return;
+    }
+    if (!g_sd.mounted) {
+        lcd_draw_string(4u, y, "NOT MOUNTED err=", 0xFFFFu, 0x0000u, 1);
+        ug_u32_to_str(g_sd.err, num, sizeof(num));
+        lcd_draw_string(104u, y, num, 0xFFFFu, 0x0000u, 1);
+        return;
+    }
+    for (uint32_t i = 0; i < g_sd.file_cnt && y < 150u; i++) {
+        char buf[24];
+        size_t o = 0;
+        buf[o++] = (i == ui_sd_sel) ? '>' : ' ';
+        for (size_t k = 0; g_sd.files[i].name[k] && o < sizeof(buf) - 1u; k++) buf[o++] = g_sd.files[i].name[k];
+        buf[o] = '\0';
+        lcd_draw_string(4u, y, buf, (i == ui_sd_sel) ? 0xFFE0u : 0xFFFFu, 0x0000u, 1);
+        char sz[10];
+        ug_u32_to_str(g_sd.files[i].size, sz, sizeof(sz));
+        lcd_draw_string(84u, y, sz, 0xFFFFu, 0x0000u, 1);
+        y += 11u;
+    }
+}
+
+static void ui_draw_sdview(void) {
+    static uint8_t buf[512];
+    ui_header("FILE HEAD");
+    uint16_t y = 18u;
+    if (!g_sd.mounted || ui_sd_sel >= g_sd.file_cnt) {
+        lcd_draw_string(4u, y, "NO FILE", 0xFFFFu, 0x0000u, 1);
+        return;
+    }
+    int rc = sd_read_file_head((uint8_t)ui_sd_sel, buf);
+    if (rc != 0) {
+        lcd_draw_string(4u, y, "READ ERR", 0xFFFFu, 0x0000u, 1);
+        return;
+    }
+    for (uint32_t off = 0; off < 128u && y < LCD_HEIGHT - 8u; off += 8u) {
+        char line[32];
+        char hx[3];
+        size_t o = 0;
+        ui_hex8((uint8_t)(off >> 8), hx); line[o++] = hx[0]; line[o++] = hx[1];
+        line[o++] = ':';
+        for (uint32_t k = 0; k < 8u; k++) {
+            ui_hex8(buf[off + k], hx);
+            line[o++] = ' '; line[o++] = hx[0]; line[o++] = hx[1];
+        }
+        line[o] = '\0';
+        lcd_draw_string(4u, y, line, 0xFFFFu, 0x0000u, 1);
+        y += 9u;
+    }
+}
+
+static const struct { const char *name; uint32_t addr; } ui_regs[] = {
+    { "EMI_REMAP", 0xA0510000u }, { "EMI+60", 0xA0050060u },
+    { "EMI+90", 0xA0050090u },    { "SDC_STA", 0xA013002Cu },
+    { "CMDSTA", 0xA0130040u },    { "DATSTA", 0xA0130044u },
+    { "BTIF_STA", 0xA00B0014u },  { "BTIF_CTRL", 0xA00B0004u },
+    { "FSPI_CMD", 0xA0260000u },  { "CAM", 0xA0420000u },
+    { "GPT1_CON", 0xA00C0000u },  { "GPT4_DAT", 0xA00C002Cu },
+    { "KPD_STA", 0xA00D0000u },   { "USB_FADDR", 0xA0900000u },
+};
+#define UI_REG_COUNT (sizeof(ui_regs) / sizeof(ui_regs[0]))
+
+static void ui_draw_regs(void) {
+    char hx[9];
+    char num[10];
+    ui_header("REGISTERS");
+    uint16_t y = 18u;
+    for (uint32_t i = 0; i < UI_REG_COUNT && y < 150u; i++) {
+        char buf[20];
+        size_t o = 0;
+        buf[o++] = (i == ui_reg_sel) ? '>' : ' ';
+        for (size_t k = 0; ui_regs[i].name[k] && o < sizeof(buf) - 1u; k++) buf[o++] = ui_regs[i].name[k];
+        buf[o] = '\0';
+        uint16_t col = (i == ui_reg_sel) ? 0xFFE0u : 0xFFFFu;
+        lcd_draw_string(4u, y, buf, col, 0x0000u, 1);
+        ug_hex32(REG32(ui_regs[i].addr), hx, sizeof(hx));
+        /* show low 16 bits to right-align in remaining width */
+        lcd_draw_string(84u, y, hx + 4, col, 0x0000u, 1);
+        y += 10u;
+    }
+    ug_u32_to_str(ui_reg_sel + 1u, num, sizeof(num));
+    ui_line(150u, "/", num);
+}
+
+static const char *const ui_snd_items[] = {
+    "CLICK", "CHIME", "NOTIFY", "BEEP 880", "SELFTEST", "FM INIT"
+};
+#define UI_SND_COUNT 6u
+
+static void ui_draw_sound(void) {
+    ui_header("SOUND+FM");
+    uint16_t y = 18u;
+    for (uint32_t i = 0; i < UI_SND_COUNT; i++) {
+        char buf[20];
+        size_t o = 0;
+        buf[o++] = (i == ui_snd_sel) ? '>' : ' ';
+        for (size_t k = 0; ui_snd_items[i][k] && o < sizeof(buf) - 1u; k++) buf[o++] = ui_snd_items[i][k];
+        buf[o] = '\0';
+        lcd_draw_string(4u, y, buf, (i == ui_snd_sel) ? 0xFFE0u : 0xFFFFu, 0x0000u, 1);
+        y += 11u;
+    }
+    ui_line(150u, ui_status, "");
+}
+
+static void ui_draw_torch(void) {
+    char num[4];
+    ui_header("TORCH");
+    ug_u32_to_str((uint32_t)g_torch_on, num, sizeof(num));
+    ui_line(30u, "STATE:", num);
+    lcd_draw_string(4u, 50u, "OK=TOGGLE END=BACK", 0xFFFFu, 0x0000u, 1);
+}
+
+static void ui_draw_sensors(void) {
+    char hx[9];
+    char num[10];
+    ui_header("SENSORS");
+    uint16_t y = 18u;
+    ug_u32_to_str((uint32_t)g_vbat_mv, num, sizeof(num));
+    ui_line(y, "VBAT:", num); y += 10u;
+    ug_u32_to_str((uint32_t)g_charger, num, sizeof(num));
+    ui_line(y, "CHG:", num); y += 10u;
+    ug_u32_to_str((uint32_t)headset_present(), num, sizeof(num));
+    ui_line(y, "HS:", num); y += 12u;
+    for (uint32_t ch = 0; ch < 8u; ch++) {
+        char lab[8];
+        size_t o = 0;
+        const char *pre = "AUX";
+        while (pre[o]) { lab[o] = pre[o]; o++; }
+        lab[o++] = (char)('0' + ch);
+        lab[o++] = ':';
+        lab[o] = '\0';
+        ug_hex32(auxadc_read((uint8_t)ch), hx, sizeof(hx));
+        ui_line(y, lab, hx + 5);
+        y += 10u;
+    }
+}
+
+static void ui_draw_bt(void) {
+    ui_header("BT TEST");
+    lcd_draw_string(4u, 18u, "HCI RESET SENT", 0xFFFFu, 0x0000u, 1);
+    ui_line(30u, ui_status, "");
+    lcd_draw_string(4u, 50u, "OK=RERUN END=BACK", 0xFFFFu, 0x0000u, 1);
+}
+
+static void ui_draw_current(void) {
+    switch (ui_page) {
+    case UI_MENU: ui_draw_menu(); break;
+    case UI_DIAG: ug_draw_homescreen(); break;
+    case UI_SDFILES: ui_draw_sdfiles(); break;
+    case UI_SDVIEW: ui_draw_sdview(); break;
+    case UI_REGS: ui_draw_regs(); break;
+    case UI_SOUND: ui_draw_sound(); break;
+    case UI_TORCH: ui_draw_torch(); break;
+    case UI_SENSORS: ui_draw_sensors(); break;
+    case UI_BT: ui_draw_bt(); break;
+    case UI_CAMERA:
+        ui_header("CAMERA");
+        lcd_draw_string(4u, 18u, ui_status, 0xFFFFu, 0x0000u, 1);
+        lcd_draw_string(4u, 32u, "DETAIL ON USB LOG", 0xFFFFu, 0x0000u, 1);
+        break;
+    case UI_REBOOT:
+        ui_header("REBOOT?");
+        lcd_draw_string(4u, 18u, ui_confirm ? "OK AGAIN=CONFIRM" : "OK=ARM END=BACK", 0xFFFFu, 0x0000u, 1);
+        break;
+    default: ui_draw_menu(); break;
+    }
+}
+
+static int ui_page_is_live(void) {
+    return (ui_page == UI_DIAG || ui_page == UI_REGS || ui_page == UI_SENSORS);
+}
+
+static void ui_periodic_redraw(void) {
+    if (ui_page_is_live()) {
+        ui_draw_current();
+    }
+}
+
+static void ui_bt_run(void) {
+    uint8_t code = 0u;
+    uint8_t buf[70];
+    uint32_t elen = 0u;
+    btif_init();
+    if (hci_send_cmd(0x0C03u, (const uint8_t *)0, 0u) != 0) {
+        /* snprintf-free status */
+        const char *m = "TX FAIL";
+        size_t o = 0;
+        while (m[o]) { ui_status[o] = m[o]; o++; }
+        ui_status[o] = '\0';
+        return;
+    }
+    int rc = hci_recv_event(&code, buf, sizeof(buf), &elen);
+    if (rc == 0) {
+        char num[10];
+        char *dst = ui_status;
+        const char *pre = "EVT=";
+        size_t o = 0;
+        while (pre[o]) { dst[o] = pre[o]; o++; }
+        ug_u32_to_str(code, num, sizeof(num));
+        for (size_t k = 0; num[k] && o < 40u; k++) dst[o++] = num[k];
+        dst[o] = '\0';
+    } else {
+        const char *m = "NO EVENT (TIMEOUT)";
+        size_t o = 0;
+        while (m[o]) { ui_status[o] = m[o]; o++; }
+        ui_status[o] = '\0';
+    }
+}
+
+static void ui_handle_key(struct kpd_event *ev) {
+    if (!ev->pressed) return;
+    if (ui_page != UI_MENU && (ev->key == KEY_END || ev->key == KEY_LEFT)) {
+        if (ui_page == UI_TORCH) torch_set(0u);
+        ui_page = UI_MENU;
+        ui_confirm = 0u;
+        ui_draw_current();
+        return;
+    }
+    switch (ui_page) {
+    case UI_MENU:
+        if (ev->key == KEY_UP && ui_sel > 0u) ui_sel--;
+        else if (ev->key == KEY_DOWN && ui_sel + 1u < UI_MENU_COUNT) ui_sel++;
+        else if (ev->key >= KEY_1 && ev->key <= KEY_9) {
+            ui_sel = (uint8_t)(ev->key - KEY_1);
+        } else if (ev->key == KEY_OK) {
+            ui_page = (uint8_t)(ui_sel + 1u);   /* pages numbered after MENU */
+            ui_confirm = 0u;
+            if (ui_page == UI_SDFILES && !g_sd.present) {
+                (void)sd_init();
+            } else if (ui_page == UI_TORCH) {
+                torch_set(1u);
+            } else if (ui_page == UI_SOUND) {
+                audio_init();
+            } else if (ui_page == UI_BT) {
+                ui_bt_run();
+            } else if (ui_page == UI_CAMERA) {
+                const char *m = "CAM9 RUNNING (USB)...";
+                size_t o = 0;
+                while (m[o]) { ui_status[o] = m[o]; o++; }
+                ui_status[o] = '\0';
+                probe_camera_hw4();
+            }
+        }
+        ui_draw_current();
+        break;
+    case UI_DIAG:
+        break;
+    case UI_SDFILES:
+        if (ev->key == KEY_UP && ui_sd_sel > 0u) ui_sd_sel--;
+        else if (ev->key == KEY_DOWN && ui_sd_sel + 1u < g_sd.file_cnt) ui_sd_sel++;
+        else if (ev->key == KEY_OK && g_sd.mounted) ui_page = UI_SDVIEW;
+        ui_draw_current();
+        break;
+    case UI_SDVIEW:
+        break;
+    case UI_REGS:
+        if (ev->key == KEY_UP && ui_reg_sel > 0u) ui_reg_sel--;
+        else if (ev->key == KEY_DOWN && ui_reg_sel + 1u < UI_REG_COUNT) ui_reg_sel++;
+        ui_draw_current();
+        break;
+    case UI_SOUND:
+        if (ev->key == KEY_UP && ui_snd_sel > 0u) ui_snd_sel--;
+        else if (ev->key == KEY_DOWN && ui_snd_sel + 1u < UI_SND_COUNT) ui_snd_sel++;
+        else if (ev->key == KEY_OK) {
+            const char *res = "OK";
+            switch (ui_snd_sel) {
+            case 0: audio_click(); break;
+            case 1: audio_chime(); break;
+            case 2: audio_notify(1); break;
+            case 3: audio_beep(880u, 150u); break;
+            case 4: audio_selftest(); break;
+            case 5: res = fm_init() ? "FM OK" : "FM FAIL"; break;
+            default: break;
+            }
+            size_t o = 0;
+            while (res[o] && o < sizeof(ui_status) - 1u) { ui_status[o] = res[o]; o++; }
+            ui_status[o] = '\0';
+        }
+        ui_draw_current();
+        break;
+    case UI_TORCH:
+        if (ev->key == KEY_OK) torch_set(g_torch_on ? 0u : 1u);
+        ui_draw_current();
+        break;
+    case UI_SENSORS:
+        break;
+    case UI_BT:
+        if (ev->key == KEY_OK) ui_bt_run();
+        ui_draw_current();
+        break;
+    case UI_CAMERA:
+        break;
+    case UI_REBOOT:
+        if (ev->key == KEY_OK) {
+            if (ui_confirm) {
+                REG32(0xA003001Cu) = 0x1209u;   /* WDT SWRST */
+                for (;;) {
+                }
+            }
+            ui_confirm = 1u;
+        }
+        ui_draw_current();
+        break;
+    default:
+        break;
+    }
+}
+#else
+static void ui_draw_current(void) {}
+static void ui_periodic_redraw(void) {}
+static void ui_handle_key(struct kpd_event *ev) { (void)ev; }
+#endif /* !RAM_SCHED_TEST */
+
 #endif /* FLASH_BUILD */
 
 int main(void) {
@@ -1230,7 +1615,7 @@ int main(void) {
     /* Draw homescreen using µGFX widgets */
 #if defined(FLASH_BUILD)
 #ifndef RAM_SCHED_TEST
-    ug_draw_homescreen();
+    ui_draw_current();
 #endif
     dbg_stage = 3u;
     boot_usb_log("homescreen");
@@ -1312,6 +1697,7 @@ int main(void) {
                                (uint32_t)ev.word, (uint32_t)ev.bit);
                     os_log("KPD", "%s %s", kpd_key_name(ev.key),
                            ev.pressed ? "dn" : "up");
+                    ui_handle_key(&ev);
                 }
             }
 #endif
@@ -1352,7 +1738,7 @@ int main(void) {
                 }
                 if (g_vbat_mv != 0u) g_batt_valid = 1u;
 #if defined(FLASH_BUILD)
-                ug_draw_homescreen();
+                ui_periodic_redraw();
 #endif
             }
         }
@@ -1407,7 +1793,7 @@ static void vBatteryTask(void *pvParameters) {
                 g_vbat_mv = (7u * g_vbat_mv + mv) / 8u;
             }
         }
-        ug_draw_homescreen();
+        ui_periodic_redraw();
         vTaskDelay(pdMS_TO_TICKS(2000u));
     }
 }
@@ -1416,7 +1802,7 @@ static void vBatteryTask(void *pvParameters) {
 static void vUITask(void *pvParameters) {
     (void)pvParameters;
     dbg_run_mask |= 4u;
-    ug_draw_homescreen();   /* first live redraw: SCH should read 1 */
+    ui_draw_current();   /* first live draw of current UI page */
     for (;;) {
         g_run_ui++;
         struct kpd_event ev;
@@ -1426,6 +1812,7 @@ static void vUITask(void *pvParameters) {
                        ev.pressed ? "dn" : "up",
                        (uint32_t)ev.word, (uint32_t)ev.bit);
             os_log("KPD", "%s %s", kpd_key_name(ev.key), ev.pressed ? "dn" : "up");
+            ui_handle_key(&ev);
             if (ev.pressed && ev.key == KEY_0) {
                 kpled_on ^= 1u;
                 PMU_KPLED_CON0 = kpled_on ? 3u : 0u;
