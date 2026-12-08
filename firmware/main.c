@@ -1253,51 +1253,23 @@ int main(void) {
         uint32_t cmask = 0u;
         irq_init();
         irq_register_gpt(gpt_tick_isr);
-#if defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 3u; delay_ms(800u);   /* BISECT reg-gpt */
-#endif
         dbg_stage = 5u;
         boot_usb_log("irq-init");
-#ifdef SCHED_STOP_AFTER_IRQ
-         * (IRQs still masked at CPSR level — irq_enable not called). */
-        goto sched_done;
-#endif
         vTaskListsInitialise();
-#if defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 0u; delay_ms(800u);   /* BISECT lists-init */
-#endif
         dbg_stage = 6u;
         if (xTaskCreate(vHeartbeatTask, "HB", SCHED_STACK_HB,  NULL, 2, NULL) == pdPASS) cmask |= 1u;
-#if defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 3u; delay_ms(800u);   /* BISECT hb-created */
-#endif
 #ifndef RAM_SCHED_TEST
         if (xTaskCreate(vBatteryTask,   "BAT", SCHED_STACK_BAT, NULL, 1, NULL) == pdPASS) cmask |= 2u;
-#if defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 0u; delay_ms(800u);   /* BISECT bat-created */
-#endif
         if (xTaskCreate(vUITask,        "UI",  SCHED_STACK_UI,  NULL, 3, NULL) == pdPASS) cmask |= 4u;
-#if defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 3u; delay_ms(800u);   /* BISECT ui-created */
-#endif
 #endif
         if (xTaskCreate(vUSBTask,       "USB", SCHED_STACK_USB, NULL, 2, NULL) == pdPASS) cmask |= 8u;
-#if defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 0u; delay_ms(800u);   /* BISECT usb-created */
-#endif
         dbg_create_mask = cmask;
         dbg_stage = 7u;
         boot_usb_log("tasks-created");
         vPortInstallSWIHandler();
-#if defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 3u; delay_ms(800u);   /* BISECT swi-installed */
-#endif
         dbg_stage = 8u;
         boot_usb_log("pre-scheduler");
         irq_enable();
-#if defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 0u; delay_ms(800u);   /* BISECT irq-enabled */
-#endif
         dbg_stage = 9u;
         boot_usb_log("scheduler-start");
         vTaskStartScheduler();
@@ -1397,9 +1369,6 @@ int main(void) {
 /* Heartbeat: toggle KPLED every 500 ms. */
 static void vHeartbeatTask(void *pvParameters) {
     (void)pvParameters;
-#if defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 0u;   /* BISECT: HB task entered */
-#endif
     for (;;) {
         dbg_run_mask |= 1u;
         g_run_hb++;
@@ -1446,9 +1415,6 @@ static void vBatteryTask(void *pvParameters) {
 /* UI: keypad events (bounded) every 50 ms; redraw is done by battery task. */
 static void vUITask(void *pvParameters) {
     (void)pvParameters;
-#if defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 3u;   /* BISECT: UI task entered */
-#endif
     dbg_run_mask |= 4u;
     ug_draw_homescreen();   /* first live redraw: SCH should read 1 */
     for (;;) {
@@ -1472,9 +1438,6 @@ static void vUITask(void *pvParameters) {
 /* USB: service EP0/EP1 and handle console commands every 10 ms. */
 static void vUSBTask(void *pvParameters) {
     (void)pvParameters;
-#if defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 3u;   /* BISECT: USB task entered */
-#endif
     for (;;) {
         g_run_usb++;
         dbg_run_mask |= 8u;
