@@ -36,7 +36,7 @@ static const app_entry_t APP_DECK[APP_ID_COUNT] = {
     [APP_ID_MUSIC]    = { "MUSIC", ICON_MUSIC_16X16 },
     [APP_ID_FILES]    = { "FILES", ICON_FILES_16X16 },
     [APP_ID_CAMERA]   = { "CAM",   ICON_CAM_16X16   },
-    [APP_ID_NOTES]    = { "NOTES", ICON_NOTES_16X16 },
+    [APP_ID_DIAG]     = { "DIAG",  ICON_NOTES_16X16 },
     [APP_ID_SETTINGS] = { "SETUP", ICON_SETUP_16X16 },
 };
 
@@ -345,7 +345,7 @@ static void paint_dots(void) {
 
 static void paint_softkey(uint8_t i) {
     if (i == 0) {
-        nb_draw_button(s_disp, 4, 138, 38, 20, "THEME", s_font_sm,
+        nb_draw_button(s_disp, 4, 138, 38, 20, "APPS", s_font_sm,
                        false, s_pressed_btn == 0);
     } else if (i == 1) {
         nb_draw_button(s_disp, 45, 138, 38, 20, "OPEN", s_font_sm, false, false);
@@ -605,6 +605,12 @@ void ui_homescreen_on_key(ui_key_t key, bool pressed) {
                 s_hal.launch_app((ui_app_id_t)s_selected);
             }
         } else if (released == 0) {
+            /* LSK = APPS (drawer). Theme cycling lives in SETTINGS now.
+             * Fallback if no drawer wired: legacy theme cycle. */
+            if (s_hal.open_drawer) {
+                s_hal.open_drawer();
+                return;
+            }
             ui_theme_cycle();
             invalidate_widget_caches();
             s_dirty = D_ALL;
@@ -633,6 +639,10 @@ void ui_homescreen_on_key(ui_key_t key, bool pressed) {
 
         case UI_KEY_UP:
         case UI_KEY_DOWN: {
+            if (s_hal.open_drawer) {
+                s_hal.open_drawer();
+                return;
+            }
             if (s_hal.audio_toggle_play) s_hal.audio_toggle_play();
             char t[24] = "NO TRACK";
             uint8_t p = 0u;
@@ -683,5 +693,12 @@ void ui_homescreen_on_key(ui_key_t key, bool pressed) {
             break;
     }
 
+    homescreen_paint();
+}
+
+void ui_homescreen_set_selected(uint8_t sel) {
+    if (sel >= APP_ID_COUNT) return;
+    s_selected = sel;
+    s_dirty |= (D_DECKBITS | D_DOTS);
     homescreen_paint();
 }

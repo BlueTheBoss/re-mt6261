@@ -9,7 +9,7 @@ typedef enum {
     APP_ID_MUSIC = 0,
     APP_ID_FILES,
     APP_ID_CAMERA,
-    APP_ID_NOTES,
+    APP_ID_DIAG,
     APP_ID_SETTINGS,
     APP_ID_COUNT
 } ui_app_id_t;
