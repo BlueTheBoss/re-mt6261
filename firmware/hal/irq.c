@@ -246,8 +246,6 @@ extern void fault_entry(void);
 void irq_init(void) {
 #if defined(RAM_SCHED_TEST) || defined(ENABLE_SCHEDULER)
     extern void delay_ms(uint32_t ms);
-    PMU_KPLED_CON0 = 0u;   /* BISECT: entry (dark, held 2s) */
-    delay_ms(2000u);
 #endif
     usb_printf("[IRQ] enter mode=%04X\n", (uint32_t)EMI_REMAP);
     /* NOTE: do NOT blind-write 0xA00500E0=0x001F0000 here. That register
@@ -265,8 +263,6 @@ void irq_init(void) {
     /* 1. Ensure PSRAM is mapped at 0x0 (EMI_REMAP = 3), preserving other bits. */
     EMI_REMAP = (uint16_t)((EMI_REMAP & ~3u) | 3u);
 #if defined(RAM_SCHED_TEST) || defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 3u;   /* BISECT: remapped (lit, held 2s) */
-    delay_ms(2000u);
 #endif
     usb_printf("[IRQ] remapped mode=%04X\n", (uint32_t)EMI_REMAP);
 
@@ -284,8 +280,6 @@ void irq_init(void) {
     usb_printf("[IRQ] pre-copy\n");
     vt[0] = vector_table[0];
 #if defined(RAM_SCHED_TEST) || defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 0u;   /* BISECT: vt0 landed (dark, held 2s) */
-    delay_ms(2000u);
 #endif
     usb_printf("[IRQ] wrote0 v=%08X\n", (uint32_t)vt[0]);
     vt[1] = vector_table[1];
@@ -305,7 +299,6 @@ void irq_init(void) {
     vt[14] = (uint32_t)irq_handler & ~1u;
     vt[15] = (uint32_t)fiq_handler & ~1u;
 #if defined(RAM_SCHED_TEST) || defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 3u;   /* BISECT: vectors done (lit) */
 #endif
     usb_printf("[IRQ] vectors\n");
 
@@ -352,8 +345,6 @@ void irq_init(void) {
     GPT1_CON = GPT_ARepeat | GPT_Enable; /* start auto-repeating */
     usb_printf("[IRQ] gpt-started\n");
 #if defined(RAM_SCHED_TEST) || defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 0u;   /* BISECT: irq_init done (dark, held) */
-    delay_ms(1500u);
 #endif
 }
 

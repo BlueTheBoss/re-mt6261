@@ -345,7 +345,7 @@ static void boot_usb_log(const char *msg) {
     /* Wait (bounded) until the host is present and sending, then print
      * once.  A single early print is otherwise flushed/discarded within
      * milliseconds when nobody is reading EP1 yet. */
-    for (uint32_t attempt = 0u; attempt < 200u; attempt++) {   /* BISECT cap (was 3000) */
+    for (uint32_t attempt = 0u; attempt < 3000u; attempt++) {
         boot_usb_service_poll(20u);
         if (usb_available()) {
             break;
@@ -356,6 +356,17 @@ static void boot_usb_log(const char *msg) {
     usb_printf("[BOOT] %s stage=%u\n", msg, (uint32_t)dbg_stage);
     boot_usb_service_poll(50u);
 #else
+    /* Timed enumeration wait (≤800 ms, host-present only): burst
+     * polling alone spans microseconds and the host abandons a
+     * half-finished enumeration (observed in scheduler build). */
+    if (PMU_CHRDET()) {
+        uint32_t t0 = gpt4_now();
+        while (!usb_is_configured() &&
+               (uint32_t)(gpt4_now() - t0) < 800u * GPT4_TICKS_MS) {
+            usb_service();
+            delay_ms(5u);
+        }
+    }
     boot_usb_service_poll(50u);
     usb_printf("[BOOT] %s stage=%u\n", msg, (uint32_t)dbg_stage);
     boot_usb_service_poll(50u);
@@ -1084,7 +1095,6 @@ int main(void) {
     dbg_run_mask = 0u;
     dbg_create_mask = 0u;
 #if defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 0u; delay_ms(1500u);   /* BISECT entry */
 #endif
 
     /* Enable PMU 26 MHz clock before RTC/PMIC access (origin step 3).
@@ -1141,7 +1151,6 @@ int main(void) {
 #ifndef RAM_SCHED_TEST
     lcd_panel_t panel = lcd_init();
 #if defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 3u; delay_ms(1500u);   /* BISECT lcd-done */
 #endif
 #else
     int panel = 0;
@@ -1187,7 +1196,6 @@ int main(void) {
     ug_draw_homescreen();
 #endif
 #if defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 0u; delay_ms(1500u);   /* BISECT draw-done */
 #endif
     dbg_stage = 3u;
     boot_usb_log("homescreen");
@@ -1208,7 +1216,6 @@ int main(void) {
      * ENABLE_SCHEDULER to keep testing the scheduler path. */
     {
 #if defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 3u; delay_ms(1500u);   /* BISECT sched-block */
 #endif
         uint32_t cmask = 0u;
         irq_init();
@@ -1216,7 +1223,6 @@ int main(void) {
         dbg_stage = 5u;
         boot_usb_log("irq-init");
 #ifdef SCHED_STOP_AFTER_IRQ
-        /* BISECT: fall through to superloop after irq_init only
          * (IRQs still masked at CPSR level — irq_enable not called). */
         goto sched_done;
 #endif
@@ -1230,7 +1236,6 @@ int main(void) {
         if (xTaskCreate(vUSBTask,       "USB", SCHED_STACK_USB, NULL, 2, NULL) == pdPASS) cmask |= 8u;
         dbg_create_mask = cmask;
 #if defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 3u; delay_ms(1500u);   /* BISECT tasks-created */
 #endif
         dbg_stage = 7u;
         boot_usb_log("tasks-created");
@@ -1238,7 +1243,6 @@ int main(void) {
         dbg_stage = 8u;
         boot_usb_log("pre-scheduler");
 #if defined(ENABLE_SCHEDULER)
-    PMU_KPLED_CON0 = 0u; delay_ms(1500u);   /* BISECT pre-scheduler */
 #endif
         irq_enable();
         dbg_stage = 9u;

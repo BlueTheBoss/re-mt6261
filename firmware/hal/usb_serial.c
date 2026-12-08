@@ -386,6 +386,10 @@ static void usb_poll(void) {
     }
 }
 
+int usb_is_configured(void) {
+    return usb_configured ? 1 : 0;
+}
+
 int usb_is_connected(void) {
 #if defined(FLASH_BUILD)
     return (USB_CTRL_FADDR != 0u && (usb_configured || tx_online)) ? 1 : 0;
