@@ -31,7 +31,7 @@ extern uint8_t kpled_on;
 
 enum {
     UI_HOME = 0, UI_MENU, UI_DIAG, UI_SDFILES, UI_SDVIEW, UI_REGS,
-    UI_SOUND, UI_TORCH, UI_SENSORS, UI_BT, UI_CAMERA, UI_REBOOT,
+    UI_SOUND, UI_TORCH, UI_SENSORS, UI_BT, UI_CAMERA, UI_SETTINGS, UI_REBOOT,
     UI_PAGE_COUNT
 };
 static uint8_t ui_page = UI_HOME;
@@ -41,6 +41,9 @@ static uint8_t ui_reg_sel = 0u;
 static uint8_t ui_snd_sel = 0u;
 static uint8_t ui_confirm = 0u;
 static char ui_status[44] = "";
+static uint32_t ui_last_key_ms = 0u;
+static uint8_t ui_saved_bl = 4u;
+static uint8_t ui_dimmed = 0u;
 
 static GDisplay s_disp;
 
@@ -76,21 +79,37 @@ static void fmt_hex8(uint8_t v, char *out) {
 }
 
 /* ---- HAL hooks for homescreen ---- */
+static uint32_t rtc_field(uint16_t raw, uint32_t bin_mask, uint32_t max_ok) {
+    uint32_t bcd = (uint32_t)(((raw >> 4) & 0xFu) * 10u + (raw & 0xFu));
+    if (bcd <= max_ok) return bcd;
+    return (uint32_t)raw & bin_mask;
+}
+
 static void hal_get_time(char *hhmm, char *date) {
-    /* Uptime clock (RTC wall-clock regs not yet mapped). */
-    uint32_t sec = gpt4_now() / (GPT4_TICKS_MS * 1000u);
-    uint32_t hh = (sec / 3600u) % 24u;
-    uint32_t mm = (sec / 60u) % 60u;
+    uint32_t hh = rtc_field(RTC_TC_HOU, 0x1Fu, 23u);
+    uint32_t mm = rtc_field(RTC_TC_MIN, 0x3Fu, 59u);
     const char *d = "0123456789";
+    if (hh > 23u || mm > 59u) {
+        uint32_t sec = gpt4_now() / (GPT4_TICKS_MS * 1000u);
+        hh = (sec / 3600u) % 24u;
+        mm = (sec / 60u) % 60u;
+        const char *pre = "DAY ";
+        size_t o = 0;
+        while (pre[o]) { date[o] = pre[o]; o++; }
+        char nb[10];
+        fmt_u32(sec / 86400u, nb, sizeof(nb));
+        for (size_t k = 0; nb[k] && o < 15u; k++) date[o++] = nb[k];
+        date[o] = '\0';
+    } else {
+        uint32_t dd = rtc_field(RTC_TC_DOM, 0x1Fu, 31u);
+        uint32_t mo = rtc_field(RTC_TC_MTH, 0x0Fu, 12u);
+        uint32_t yy = rtc_field(RTC_TC_YEA, 0x7Fu, 99u);
+        date[0] = d[(dd / 10u) % 10u]; date[1] = d[dd % 10u]; date[2] = '.';
+        date[3] = d[(mo / 10u) % 10u]; date[4] = d[mo % 10u]; date[5] = '.';
+        date[6] = d[(yy / 10u) % 10u]; date[7] = d[yy % 10u]; date[8] = '\0';
+    }
     hhmm[0] = d[hh / 10u]; hhmm[1] = d[hh % 10u]; hhmm[2] = ':';
     hhmm[3] = d[mm / 10u]; hhmm[4] = d[mm % 10u]; hhmm[5] = '\0';
-    const char *pre = "DAY ";
-    size_t o = 0;
-    while (pre[o]) { date[o] = pre[o]; o++; }
-    char nb[10];
-    fmt_u32(sec / 86400u, nb, sizeof(nb));
-    for (size_t k = 0; nb[k] && o < 15u; k++) date[o++] = nb[k];
-    date[o] = '\0';
 }
 
 static uint8_t hal_bat_pct(void) {
@@ -139,9 +158,9 @@ static const ui_homescreen_hal_t hs_hal = {
 /* ---- test pages ---- */
 static const char *const ui_menu_items[] = {
     "DIAG", "SD FILES", "REGISTERS", "SOUND+FM", "TORCH",
-    "SENSORS", "BT TEST", "CAMERA", "REBOOT"
+    "SENSORS", "BT TEST", "CAMERA", "SETTINGS", "REBOOT"
 };
-#define UI_MENU_COUNT 9u
+#define UI_MENU_COUNT 10u
 
 static void ui_header(const char *title) {
     gdispGFillArea(&s_disp, 0, 0, 128, 160, g_ui_theme->bg);
@@ -367,6 +386,38 @@ static void ui_draw_bt(void) {
     lcd_draw_string(4u, 56u, "OK=RERUN END=BACK", g_ui_theme->text, g_ui_theme->bg, 1u);
 }
 
+static uint8_t ui_set_sel = 0u;
+
+static void ui_draw_settings(void) {
+    char num[10];
+    ui_header("SETTINGS");
+    const char *rows[3] = { "THEME", "BACKLIGHT", "VOLUME" };
+    uint16_t y = 24u;
+    for (uint32_t i = 0; i < 3u; i++) {
+        char buf[20];
+        size_t o = 0;
+        buf[o++] = (i == ui_set_sel) ? '>' : ' ';
+        for (size_t k = 0; rows[i][k] && o < sizeof(buf) - 1u; k++) buf[o++] = rows[i][k];
+        buf[o] = '\0';
+        uint16_t col = (i == ui_set_sel) ? g_ui_theme->accent : g_ui_theme->text;
+        lcd_draw_string(4u, y, buf, col, g_ui_theme->bg, 1u);
+        const char *val = "";
+        char nb2[10];
+        if (i == 0u) {
+            val = g_ui_theme->name;
+        } else if (i == 1u) {
+            fmt_u32((uint32_t)lcd_backlight_get(), nb2, sizeof(nb2));
+            val = nb2;
+        } else {
+            fmt_u32((uint32_t)audio_get_volume(), nb2, sizeof(nb2));
+            val = nb2;
+        }
+        lcd_draw_string(78u, y, val, col, g_ui_theme->bg, 1u);
+        y = (uint16_t)(y + 12u);
+    }
+    (void)num;
+}
+
 static void ui_draw_current(void) {
     switch (ui_page) {
     case UI_HOME: ui_homescreen_invalidate_all(); break;
@@ -384,6 +435,7 @@ static void ui_draw_current(void) {
         lcd_draw_string(4u, 24u, ui_status, g_ui_theme->text, g_ui_theme->bg, 1u);
         lcd_draw_string(4u, 38u, "DETAIL ON USB LOG", g_ui_theme->text, g_ui_theme->bg, 1u);
         break;
+    case UI_SETTINGS: ui_draw_settings(); break;
     case UI_REBOOT:
         ui_header("REBOOT?");
         lcd_draw_string(4u, 24u, ui_confirm ? "OK AGAIN=CONFIRM" : "OK=ARM END=BACK",
@@ -482,13 +534,34 @@ static void ui_enter_page(uint8_t page) {
 }
 
 void ui_app_init(void) {
+    extern void delay_ms(uint32_t ms);
     ui_homescreen_init(&s_disp, &font_pixel_lg, &font_pixel_sm, &hs_hal);
     ui_page = UI_HOME;
+    /* Boot splash (premium entry): centered card, brief hold. */
+    gdispGFillArea(&s_disp, 0, 0, 128, 160, g_ui_theme->bg);
+    nb_draw_card(&s_disp, 14, 56, 100, 48, g_ui_theme->surface, true);
+    gdispGFillStringBox(&s_disp, 18, 64, 92, 18, "LAVA A3", &font_pixel_lg,
+                        g_ui_theme->text, g_ui_theme->surface, gJustifyCenter);
+    gdispGFillStringBox(&s_disp, 18, 86, 92, 10, "OS", &font_pixel_sm,
+                        g_ui_theme->accent, g_ui_theme->surface, gJustifyCenter);
+    delay_ms(600u);
+    ui_last_key_ms = gpt4_now() / GPT4_TICKS_MS;
     ui_homescreen_show();
 }
 
 void ui_app_tick(void) {
     gdispTick();
+    {
+        uint32_t now_ms = gpt4_now() / GPT4_TICKS_MS;
+        if (!ui_dimmed && ui_last_key_ms != 0u &&
+            (uint32_t)(now_ms - ui_last_key_ms) > 30000u) {
+            ui_saved_bl = lcd_backlight_get();
+            if (ui_saved_bl > 1u) {
+                lcd_backlight_set(1u);
+                ui_dimmed = 1u;
+            }
+        }
+    }
     if (ui_page == UI_HOME) {
         /* homescreen's own 125ms timer handles periodic repaint */
         return;
@@ -517,6 +590,13 @@ static ui_key_t ui_translate_key(key_id_t k) {
 }
 
 void ui_app_on_kpd(const struct kpd_event *ev) {
+    if (ev->pressed) {
+        ui_last_key_ms = gpt4_now() / GPT4_TICKS_MS;
+        if (ui_dimmed) {
+            lcd_backlight_set(ui_saved_bl);
+            ui_dimmed = 0u;
+        }
+    }
     if (ui_page == UI_HOME) {
         ui_homescreen_on_key(ui_translate_key(ev->key), ev->pressed ? true : false);
         return;
@@ -543,7 +623,7 @@ void ui_app_on_kpd(const struct kpd_event *ev) {
         } else if (ev->key == KEY_OK) {
             static const uint8_t menu_pages[] = {
                 UI_DIAG, UI_SDFILES, UI_REGS, UI_SOUND, UI_TORCH,
-                UI_SENSORS, UI_BT, UI_CAMERA, UI_REBOOT
+                UI_SENSORS, UI_BT, UI_CAMERA, UI_SETTINGS, UI_REBOOT
             };
             ui_enter_page(menu_pages[ui_sel]);
             return;
@@ -592,6 +672,25 @@ void ui_app_on_kpd(const struct kpd_event *ev) {
         break;
     case UI_BT:
         if (ev->key == KEY_OK) ui_bt_run();
+        ui_draw_current();
+        break;
+    case UI_SETTINGS:
+        if (ev->key == KEY_UP && ui_set_sel > 0u) ui_set_sel--;
+        else if (ev->key == KEY_DOWN && ui_set_sel < 2u) ui_set_sel++;
+        else if (ev->key == KEY_OK) {
+            if (ui_set_sel == 0u) {
+                ui_theme_cycle();
+                ui_homescreen_invalidate_all();
+                ui_page = UI_HOME;
+                return;
+            } else if (ui_set_sel == 1u) {
+                uint8_t lv = (uint8_t)((lcd_backlight_get() + 1u) % 5u);
+                lcd_backlight_set(lv);
+            } else {
+                uint8_t v = (uint8_t)((audio_get_volume() + 1u) % 4u);
+                audio_set_volume(v);
+            }
+        }
         ui_draw_current();
         break;
     case UI_REBOOT:

@@ -100,14 +100,7 @@ static void wdt_kick(void) {
 
 static void backlight_set(uint8_t level) {
     bl_level = level;
-    for (uint32_t i = 0; i < PMU_ISINK_CHANNELS; i++) {
-        uint16_t v = PMU_ISINK_CON0(i);
-        v &= (uint16_t)~0x0071u;
-        if (level) {
-            v |= (uint16_t)(((((uint32_t)level & 0x7u) << 4) | 0x03u));
-        }
-        PMU_ISINK_CON0(i) = v;
-    }
+    lcd_backlight_set(level);   /* hal/lcd.c */
 }
 
 

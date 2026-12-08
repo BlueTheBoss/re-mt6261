@@ -626,3 +626,22 @@ void lcd_draw_string(uint16_t x, uint16_t y, const char *s, uint16_t fg, uint16_
         s++;
     }
 }
+
+/* Backlight via PMU ISINK0-2 (moved from main.c; level tracked here). */
+static uint8_t lcd_bl_level = 4u;
+
+void lcd_backlight_set(uint8_t level) {
+    lcd_bl_level = level;
+    for (uint32_t i = 0; i < PMU_ISINK_CHANNELS; i++) {
+        uint16_t v = PMU_ISINK_CON0(i);
+        v &= (uint16_t)~0x0071u;
+        if (level) {
+            v |= (uint16_t)(((((uint32_t)level & 0x7u) << 4) | 0x03u));
+        }
+        PMU_ISINK_CON0(i) = v;
+    }
+}
+
+uint8_t lcd_backlight_get(void) {
+    return lcd_bl_level;
+}
