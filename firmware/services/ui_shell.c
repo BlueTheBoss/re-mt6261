@@ -6674,65 +6674,100 @@ static const char *soft_left(void);
 static const char *soft_center(void);
 static const char *soft_right(void);
 
-/* Boot splash emblem: 32x32 robot head, 2-bit packed MSB-first
- * (4 px/byte, 8 bytes/row), values 0=transparent 1=face 2=shell
- * 3=features.  Drawn through ui_blit_2bit_centered with a theme lut
- * whose brightness steps up over the boot (fade-in), settled by a
- * short spring in y. */
-static const uint8_t BOOT_EMBLEM[256] = {
-    0x00, 0x00, 0x00, 0x0F, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0F, 0xF0, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x03, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xC0, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x0A, 0xAA, 0xAA, 0xA0, 0x00, 0x00, 0x00, 0x00, 0xAA, 0xAA, 0xAA, 0xAA, 0x00, 0x00,
-    0x00, 0x02, 0xAA, 0xAA, 0xAA, 0xAA, 0x80, 0x00, 0x00, 0x02, 0xAA, 0xAA, 0xAA, 0xAA, 0x80, 0x00,
-    0x00, 0x02, 0x95, 0x55, 0x55, 0x56, 0x80, 0x00, 0x00, 0x02, 0x95, 0x55, 0x55, 0x56, 0x80, 0x00,
-    0x00, 0x02, 0x97, 0xFD, 0x7F, 0xD6, 0x80, 0x00, 0x00, 0x02, 0x97, 0xFD, 0x7F, 0xD6, 0x80, 0x00,
-    0x00, 0xAA, 0x97, 0xFD, 0x7F, 0xD6, 0xAA, 0x00, 0x00, 0xBA, 0x97, 0xFD, 0x7F, 0xD6, 0xAE, 0x00,
-    0x00, 0xBA, 0x95, 0x55, 0x55, 0x56, 0xAE, 0x00, 0x00, 0xBA, 0x95, 0x55, 0x55, 0x56, 0xAE, 0x00,
-    0x00, 0xAA, 0x95, 0x55, 0x55, 0x56, 0xAA, 0x00, 0x00, 0x02, 0x95, 0xDD, 0xDD, 0x56, 0x80, 0x00,
-    0x00, 0x02, 0x95, 0xDD, 0xDD, 0x56, 0x80, 0x00, 0x00, 0x02, 0x95, 0xDD, 0xDD, 0x56, 0x80, 0x00,
-    0x00, 0x02, 0x95, 0x55, 0x55, 0x56, 0x80, 0x00, 0x00, 0x02, 0x95, 0x55, 0x55, 0x56, 0x80, 0x00,
-    0x00, 0x02, 0xAA, 0xAA, 0xAA, 0xAA, 0x80, 0x00, 0x00, 0x02, 0xAA, 0xAA, 0xAA, 0xAA, 0x80, 0x00,
-    0x00, 0x00, 0x00, 0xAA, 0xAA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2A, 0xA8, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x2A, 0xAA, 0xAA, 0xA8, 0x00, 0x00, 0x00, 0x00, 0x2A, 0xAA, 0xAA, 0xA8, 0x00, 0x00,
-    0x00, 0x00, 0x02, 0xAA, 0xAA, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-};
+/* ------------------------------------------------------------------ */
+/* Boot terminal (Linux-style dmesg splash, replaces robot emblem)    */
+/*                                                                     */
+/* Lines appear one by one across the boot window (ui_anim_ms(1100)   */
+/* in ui_core; REDUCED halves it, OFF skips to Home). Each line is    */
+/* "[  0.123456] message" kernel-style; service lines end with         */
+/* "[ OK ]". A block cursor blinks at 2 Hz after the last shown line. */
+/* Final line is a login-style prompt. Any keypress skips (existing   */
+/* held-key poll in tick_periodic sets g_boot_skip).                  */
+/* ------------------------------------------------------------------ */
 
-/* Boot splash (viewport only; the status bar still draws above it
- * and the softkey strip stays blank bg below).  The frame clear has
- * already filled the bg; this adds emblem + wordmark + version +
- * eased progress bar + HERO percent, all in the viewport clip. */
+typedef struct {
+    const char *text;   /* message after the timestamp */
+    uint16_t at_ms;     /* appear time within the boot window */
+    uint8_t  ok;        /* append " [ OK ]" */
+} boot_line_t;
+
+static const boot_line_t BOOT_LINES[] = {
+    /* Messages sized for the 128px terminal: timestamp 54px +
+     * message <=40px (plain) / <=30px (with [ OK ] docked). */
+    { "BOOTLOADER",                 40u,   0u },
+    { "MT6261 208M",                120u,  0u },
+    { "PSRAM",                      210u,  1u },
+    { "NOR FLASH",                  300u,  1u },
+    { "MOUNT RO",                   390u,  1u },
+    { "USB SER",                    480u,  1u },
+    { "KEYPAD",                     570u,  1u },
+    { "BAT GAUGE",                  660u,  1u },
+    { "UI SHELL",                   760u,  1u },
+    { "LOGIN:",                     880u,  0u },
+};
+#define BOOT_LINE_COUNT ((uint8_t)(sizeof(BOOT_LINES) / sizeof(BOOT_LINES[0])))
+
+/* Format "[  0.123456] " timestamp for ms into dst. Kernel style:
+ * seconds width 2, micros 6 digits. */
+static void boot_fmt_ts(char *dst, uint8_t cap, uint32_t ms)
+{
+    /* Compact kernel style: "[ 0.040] " (9 chars). Full 6-digit
+     * micros would eat 84 px of the 128 px line; centiseconds
+     * keep the terminal feel while leaving room for text. */
+    uint32_t sec = ms / 1000u;
+    uint32_t cs = (ms % 1000u) / 10u; /* centiseconds 0..99 */
+    uint8_t n = 0u;
+    (void)cap;
+    dst[n++] = '[';
+    dst[n++] = (sec >= 10u) ? (char)('0' + (sec / 10u) % 10u) : ' ';
+    dst[n++] = (char)('0' + sec % 10u);
+    dst[n++] = '.';
+    dst[n++] = (char)('0' + (cs / 10u) % 10u);
+    dst[n++] = (char)('0' + cs % 10u);
+    dst[n++] = ']';
+    dst[n++] = ' ';
+    dst[n] = '\0';
+}
+
 static void draw_boot_screen(uint32_t now, const ui_theme_t *th)
 {
-    char buf[8];
-    uint16_t total = ui_anim_ms(1100u);
     uint32_t el = (uint32_t)(now - g_boot_start_ms);
-    uint16_t eased = (total > 0u) ? ui_ease_out_q8_ms(el, total) : 256u;
-    uint16_t sq = ui_spring_q8_ms(el, ui_anim_ms(300u));
-    uint16_t lut[4];
-    int16_t cy;
-    uint8_t pct;
+    uint8_t shown = 0u;
+    uint8_t i;
+    int16_t y = 18;
 
-    cy = (int16_t)(54 + (int16_t)ui_lerp_i32_q8(6, 0, sq));
-    if (eased < 85u) {
-        lut[1] = th->border; lut[2] = th->muted;  lut[3] = th->accent;
-    } else if (eased < 170u) {
-        lut[1] = th->surface; lut[2] = th->accent2; lut[3] = th->fg;
-    } else {
-        lut[1] = th->surface; lut[2] = th->accent; lut[3] = th->fg;
+    /* Terminal lines in fg, timestamps muted, [ OK ] in accent2.
+     * 11 px leading fits 10 log lines + cursor in the viewport. */
+    for (i = 0u; i < BOOT_LINE_COUNT; i++) {
+        char buf[32];
+        uint16_t w;
+        if (el < (uint32_t)BOOT_LINES[i].at_ms) {
+            break;
+        }
+        shown = (uint8_t)(i + 1u);
+        boot_fmt_ts(buf, (uint8_t)sizeof(buf), BOOT_LINES[i].at_ms);
+        w = (uint16_t)slen(buf);
+        /* Message budget stops before the [ OK ] slot (36 px at
+         * the right edge) so the two never overdraw. */
+        {
+            int16_t msg_x = (int16_t)(4 + (int16_t)w * 6);
+            /* Inline [OK] flows after the message: budget is the
+             * full remainder; messages are sized to fit with it. */
+            int16_t msg_max = (int16_t)(124 - msg_x);
+            txt(4, y, FONT_MICRO, buf, th->muted, 72);
+            txt(msg_x, y, FONT_MICRO, BOOT_LINES[i].text, th->fg, msg_max);
+            if (BOOT_LINES[i].ok) {
+                int16_t okx = (int16_t)(msg_x +
+                    (int16_t)ui_text_width(FONT_MICRO, BOOT_LINES[i].text) + 6);
+                txt(okx, y, FONT_MICRO, "[OK]", th->accent2, 30);
+            }
+        }
+        y = (int16_t)(y + 11);
     }
-    lut[0] = th->bg;
-    ui_blit_2bit_centered(64, cy, 32, 32, BOOT_EMBLEM, lut);
-    txt_cx(64, 74, FONT_MICRO, "RE-MT6261", th->accent2, 100);
-    txt_cx(64, 85, FONT_MICRO, "FW UI2", th->muted, 80);
-    ui_draw_progress_bar(24, 98, 80, 6,
-                         (uint16_t)(((uint32_t)eased * 1000u) / 256u),
-                         th->accent, th->border, th->ink);
-    pct = (uint8_t)(((uint32_t)eased * 100u) / 256u);
-    if (pct > 100u) pct = 100u;
-    fmt_u32(buf, (uint8_t)sizeof(buf), pct);
-    scat(buf, (uint8_t)sizeof(buf), "%");
-    txt_cx(64, 110, FONT_HERO, buf, th->fg, 90);
+    /* Blinking block cursor after the last shown line (2 Hz). */
+    if ((((now / 500u) & 1u) == 0u) && shown > 0u) {
+        ui_fill_rect(6, y, 6, 8, th->accent2);
+    }
 }
 
 static void draw_frame(uint32_t now)
