@@ -130,7 +130,7 @@ static int sd_read_sector_pio(uint32_t lba, uint8_t *buf512) {
     return 0;
 }
 
-static int sd_read_sector_dma(uint32_t lba, uint8_t *buf512) {
+__attribute__((unused)) static int sd_read_sector_dma(uint32_t lba, uint8_t *buf512) {
     /* Stock sequence (0x1000EC0C read path, subagent excavation):
      * BLKLEN=512, DMAEN, GDMA armed, ARG, CMD 0x891, CMDSTA wait,
      * GDMA done, DATSTA wait, DMAEN off, SDC_STA bit4 clear. */
@@ -188,8 +188,12 @@ static int sd_read_sector_dma(uint32_t lba, uint8_t *buf512) {
 int sd_read_sector(uint32_t lba, uint8_t *buf512) {
     if (!g_sd.present) return -1;
     g_sd.sta = MSDC_STA;
-    /* TEMP (CMD17 bisect): PIO-only to isolate GDMA arming. */
-    (void)sd_read_sector_dma;
+    /* PIO is the production path (HW-verified: mounted, files
+     * listed). The DMA variant below is PARKED: arming GDMA chan2
+     * made CMD17 time out at accept (CMDSTA bit1), while the same
+     * command succeeds via PIO. Suspect channel programming/layout
+     * (stride or CON value) — revisit with a GDMA register probe
+     * if DMA speed is ever needed. */
     return sd_read_sector_pio(lba, buf512);
 }
 

@@ -97,6 +97,11 @@ RX overrun handling is a TODO (audit P6-adjacent).
    `log`. Success = mounted + file list. Failures: err −7 GDMA
    done timeout (try other `SD_GDMA_CHAN` values 1,3,14…),
    −8 DATSTA timeout, −9/−10 DATSTA errors. Note sector-0 sig.
+   **DONE 2026-12-08: mounted via PIO** (30435 MB, 4 files).
+   Fixes that mattered: SDC_CFG bit16 kept SET, CMD16 before
+   CMD17, CMD word without blklen<<16. GDMA arming (chan 2)
+   poisons CMD17 accept (CMDSTA bit1 timeout) — DMA path parked
+   in `hal/sd.c` (`sd_read_sector_dma`, unused).
 3. **Scheduler test**: `mtk_dump --wait 10 connect simple_da
    ./firmware/build/fw_ram_sched.bin 0x70008400` (NEW address).
    Expect `[IRQ] …` → `wrote0` → `vectors` → `gpt-started`, then
