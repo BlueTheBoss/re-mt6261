@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include "ui_homescreen.h"
 #include "ui_neobrutal.h"
+#include "ui_kit.h"
 #include "ui_icons.h"
 #include "hal/mt6261.h"
 
@@ -82,7 +83,7 @@ typedef struct {
 static slot_cache_t c_slots[3];
 
 static uint32_t hs_now_ms(void) {
-    return GPT4_DAT / GPT4_TICKS_MS;
+    return gpt4_now_ms();
 }
 
 static bool torch_is_on(void) {
@@ -125,16 +126,11 @@ static void fmt_pct(char *out, uint8_t pct) {
     else { out[0] = (char)('0' + pct); out[1] = '%'; out[2] = '\0'; }
 }
 
-static uint8_t bat_segments(uint8_t bat) {
-    return (bat >= 80u) ? 4u : (bat >= 55u) ? 3u :
-           (bat >= 30u) ? 2u : (bat >= 10u) ? 1u : 0u;
-}
-
 /* ---------------- widget painters ---------------- */
 
 static void paint_batt_icon(void) {
     uint8_t bat = s_hal.get_battery_pct ? s_hal.get_battery_pct() : 85;
-    uint8_t segs = bat_segments(bat);
+    uint8_t segs = ui_bat_segments(bat);
     /* Interior only (outline is chrome): clear + segments. */
     gdispGFillArea(s_disp, 105, 4, 16, 7, g_ui_theme->bar_bg);
     for (uint8_t i = 0; i < segs; i++) {
@@ -419,7 +415,7 @@ static void sample_values(int mark) {
     }
 
     uint8_t bat = s_hal.get_battery_pct ? s_hal.get_battery_pct() : 85;
-    uint8_t segs = bat_segments(bat);
+    uint8_t segs = ui_bat_segments(bat);
     if (segs != c_batsegs) {
         if (mark) s_dirty |= D_BATT;
         c_batsegs = segs;
@@ -580,12 +576,6 @@ void ui_homescreen_show(void) {
 
 void ui_homescreen_hide(void) {
     s_visible = false;
-}
-
-void ui_homescreen_invalidate_all(void) {
-    invalidate_widget_caches();
-    s_dirty = D_ALL;
-    homescreen_paint();
 }
 
 void ui_homescreen_on_key(ui_key_t key, bool pressed) {

@@ -57,7 +57,6 @@ void ui_homescreen_init(GDisplay *g, gFont font_lg, gFont font_sm,
 void ui_homescreen_show(void);
 void ui_homescreen_hide(void);
 void ui_homescreen_on_key(ui_key_t key, bool pressed);
-void ui_homescreen_invalidate_all(void);
 void ui_homescreen_tick(uint32_t now_ms);   /* stage 2: replaces internal gtimer */
 
 #endif /* UI_HOMESCREEN_H */

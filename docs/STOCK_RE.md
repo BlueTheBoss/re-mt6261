@@ -782,9 +782,9 @@ All probes are read-only first; never drive a pin whose load is unknown.
 
 ## 9.6 Ordered implementation checklist (from this RE)
 
-1. **Unwedge `irq_init()` PSRAM vector copy** (RAM boot): establish the
-   full EXT-handoff state (mode 3 + EMI enable at `0xA00500E0`) or keep
-   vectors/stacks in SRAM; goal `SCH=1`, `TICK` advancing (§8).
+1. **Unwedge `irq_init()` PSRAM vector copy** (RAM boot): DONE for
+   flash context (RUN=15/TICK climbing via USB `i`; NB `SCH=` field now
+   reads `xSchedulerRunning`); RAM-boot half still open (§8).
 2. **Keypad map table**: extract stock `DRVKBD` MEM-bit → key decode
    (`0x100202CC` read path → `0x1002B52C`); settle the 25-vs-20-key
    question; wire `hal/keypad.c` enum to match.
@@ -840,9 +840,9 @@ SS/SMS message-ID inventory (`MSG_ID_*` strings in ALICE_2/chunk1);
 | USB CDC-ACM console | `hal/usb_serial.c` | ✅ HW-verified (ours CDC-only PID 0x0003; stock = composite CDC+MSC, runtime-built descriptors, PID cand. 0x0001, MUSB DMA — §4.2) |
 | AUXADC battery/charger | `main.c:auxadc_*` | ✅ HW-verified |
 | Audio amp (PMU_SPK) | `hal/audio.c` | ⚠ amp works, but our AFE writes hit DSP DPRAM `0x82200000` not AFE regs `0x82CE0000` (§4.2) — fix before PCM tones |
-| Torch GPIO1 | `hal/lcd.c`/`main.c` | ✅ HW-verified |
+| Torch GPIO1 | `hal/torch.c`, `main.c` (USB `t`); UI: RSK softkey on homescreen | ✅ HW-verified |
 | SD/MSDC0 | `hal/sd.c` | ❌ CMD0 timeout on HW. Stock init @ `0x1001063C`: clear `MSDC_CLKACB_CFG`(MSDC+0x80) bit7, `SDC_CFG` DTO=`0x50`<<24 via field helper `0x10037248`, `CLK_CONDD`(IOCFG+0xC) `|=1` @ `0x10010656`, clear `MSDC_CFG` bits[4:3]. Our driver already does CLKGATE_CTL1 bit3 + CLK_CONDD bit0 + DTO — so the missing piece is **not** those bits alone (candidates: ANA_CFGSYS LDO for SDVMC, pad mux for pins 31–36 at runtime, or no card inserted). Pin mux for SD is already mode-1 in the board table. |
-| IRQ/CIRQ+GPT tick, FreeRTOS | `hal/irq.c`, `kernel/` | ❌ RAM-boot PSRAM wedge (§8) |
+| IRQ/CIRQ+GPT tick, FreeRTOS | `hal/irq.c`, `kernel/` | ✅ flash-context HW-verified, default build ON (`SCHEDULER.md`); RAM-boot/simple_da PSRAM context still caveated (§8) |
 | I²C controller `0xA0120000` (GPIO43/44) | — new `hal/i2c.c` | 🔄 HW controller proven; transfer helper offsets known (status +0x0C, enable +0x20, data port — agent-3 §8); full reg map UNKNOWN |
 | SPI `0xA01E0000` | — | ✅ proven unused on this board (pins 26–29 = camera mode1; 1 xref = IRQ handler shell) §4.2 |
 | Camera GC6133/GC6153 (SCCB) | — new `hal/camera.c` | 🔄 drivers+tables in ALICE_2 (§6.2); slave addr + PCB presence = HW probe (reg F0=0xBA) |
@@ -1526,7 +1526,9 @@ Run via `/dev/ttyACM0` against probe FW (payload `0x3924`). Raw log:
   in/out (`0xA075003C`=0, `0xA0760300`=0, mask `0x3FFF` uninitialized
   under our FW). **Verdict:** no observable headset signal via AUXADC in
   our init state; stock detection is the ADIE ACCDET comparator (DCL51
-  path, §13.3) which needs RegisterEINT init our superloop never runs.
+  path, §13.3) which needs RegisterEINT init our superloop never runs
+  — superseded by the GPIO52 update below (`hal/headset.c` polls
+  DIN1 bit20).
   AUX5-as-ACCDET remains unproven; implementers should use the ADIE
   EINT path, not AUX polling. Thresholds still U.
   **Update (headset #2, HW-confirmed):** GPIO52 (DIN1 bit20, EINT23

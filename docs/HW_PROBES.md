@@ -73,7 +73,7 @@ For each probe: record the exact output and paste it back.
 
 ## Safety bounds
 - All probes read-only except: `vb1` (motor LDO, short bursts),
-  `scan`/`cam` (bus traffic on camera/I2C pins — normal operation),
+  `scan`/`cam9` (bus traffic on camera/I2C pins — normal operation),
   `w` poke (only use addresses from this list; never poke PMU/RTC
   power registers casually), `l` (keypad LED harmless).
 - Never poke: `0xA071xxxx` (RTC), `0xA0700A80+` (STRUP), `0xA0510000`

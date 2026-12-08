@@ -17,13 +17,13 @@ RAM_CFLAGS := $(CFLAGS)
 LDFLAGS := -nostdlib -lgcc -flto $(LD_RWX_FLAG)
 RAM_LDFLAGS := $(LDFLAGS)
 
-# Layer 1 + 2 glue: CPU/boot bring-up and the superloop (main.c is the
-# composition root until Phase B/C split it). Hardware drivers come from hal/.
+# Layer 1 + 2 glue: CPU/boot bring-up and the superloop (main.c is
+# the composition root). Hardware drivers come from hal/.
 RAM_SRCS := boot/start.S hal/usb_serial.c hal/lcd.c hal/torch.c hal/nor.c main.c
 
 # Layer 3 HAL + Layer 4 services + FreeRTOS kernel (flash build).
 FLASH_SRCS := $(RAM_SRCS) \
-              services/fonts.c hal/headset.c \
+              hal/headset.c \
               hal/keypad.c hal/i2c.c hal/btif.c hal/fm.c \
               hal/sd.c hal/audio.c hal/irq.c services/log.c services/lapdm.c \
               services/gdisp.c services/ui_neobrutal.c services/ui_kit.c services/ui_homescreen.c services/ui_app.c \

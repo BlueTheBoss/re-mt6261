@@ -46,17 +46,6 @@ void usb_isr(void);
 void lcd_dma_isr(void);
 
 /* Assembly thunk that saves context and calls the C handler */
-__attribute__((naked)) static void undef_handler(void) {
-    __asm__ volatile (
-        ".arm\n"
-        "stmfd sp!, {r0-r3, r12, lr}\n"
-        "bl undef_handler_c\n"
-        "ldmfd sp!, {r0-r3, r12, lr}\n"
-        "subs pc, lr, #4\n"
-        ".thumb\n"
-    );
-}
-
 __attribute__((naked)) static void swi_handler(void) {
     /* SWI: LR already points at the NEXT instruction (unlike IRQ/exceptions),
      * so the return is `mov pc, lr` — `subs pc,lr,#4` re-executed the SWI forever. */
@@ -66,40 +55,6 @@ __attribute__((naked)) static void swi_handler(void) {
         "bl swi_handler_c\n"
         "ldmfd sp!, {r0-r3, r12, lr}\n"
         "mov pc, lr\n"
-        ".thumb\n"
-    );
-}
-
-__attribute__((naked)) static void prefetch_abort_handler(void) {
-    __asm__ volatile (
-        ".arm\n"
-        "stmfd sp!, {r0-r3, r12, lr}\n"
-        "bl prefetch_abort_handler_c\n"
-        "ldmfd sp!, {r0-r3, r12, lr}\n"
-        "subs pc, lr, #4\n"
-        ".thumb\n"
-    );
-}
-
-__attribute__((naked)) static void data_abort_handler(void) {
-    __asm__ volatile (
-        ".arm\n"
-        "sub lr, lr, #8\n"
-        "stmfd sp!, {r0-r3, r12, lr}\n"
-        "bl data_abort_handler_c\n"
-        "ldmfd sp!, {r0-r3, r12, lr}\n"
-        "subs pc, lr, #4\n"
-        ".thumb\n"
-    );
-}
-
-__attribute__((naked)) static void reserved_handler(void) {
-    __asm__ volatile (
-        ".arm\n"
-        "stmfd sp!, {r0-r3, r12, lr}\n"
-        "bl reserved_handler_c\n"
-        "ldmfd sp!, {r0-r3, r12, lr}\n"
-        "subs pc, lr, #4\n"
         ".thumb\n"
     );
 }
@@ -176,32 +131,8 @@ static void irq_dispatch(uint32_t src) {
 }
 
 /* C entry points for the assembly thunks */
-__attribute__((used, noinline)) static void undef_handler_c(void) {
-    os_log("FAULT", "Undefined instruction");
-    fault_entry();   /* records crash_rec, WDT-resets; never returns */
-    while (1);
-}
-
 __attribute__((used, noinline)) static void swi_handler_c(void) {
     /* SWI used for FreeRTOS context switch in Phase C */
-}
-
-__attribute__((used, noinline)) static void prefetch_abort_handler_c(void) {
-    os_log("FAULT", "Prefetch abort");
-    fault_entry();   /* records crash_rec, WDT-resets; never returns */
-    while (1);
-}
-
-__attribute__((used, noinline)) static void data_abort_handler_c(void) {
-    os_log("FAULT", "Data abort");
-    fault_entry();   /* records crash_rec, WDT-resets; never returns */
-    while (1);
-}
-
-__attribute__((used, noinline)) static void reserved_handler_c(void) {
-    os_log("FAULT", "Reserved exception");
-    fault_entry();   /* records crash_rec, WDT-resets; never returns */
-    while (1);
 }
 
 __attribute__((used, noinline)) static void irq_handler_c(void) {
@@ -253,8 +184,6 @@ extern void _start(void);
 extern void fault_entry(void);
 
 void irq_init(void) {
-#if defined(RAM_SCHED_TEST) || defined(ENABLE_SCHEDULER)
-#endif
     usb_printf("[IRQ] enter mode=%04X\n", (uint32_t)EMI_REMAP);
     /* NOTE: do NOT blind-write 0xA00500E0=0x001F0000 here. That register
      * is a BROM PSRAM delay-calibration field (step 1 of a sweep), not

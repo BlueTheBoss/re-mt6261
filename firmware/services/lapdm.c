@@ -5,7 +5,7 @@
  * Simplified vs full 04.06: no FRMR generation (protocol errors
  * are dropped), single-buffer I-frame (no send queue — caller must
  * wait for ack via lapdm_send_i returning busy while unacked),
- * RNR flow control honoured on RX via peer_rr_pend flag below. */
+ * RNR flow control honoured on RX via peer_rnr flag below. */
 
 #define LAPDM_T200_MS   1000u
 #define LAPDM_N200_MAX  4u

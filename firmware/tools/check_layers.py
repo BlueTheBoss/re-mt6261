@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Enforce the firmware layer boundaries (Phase A).
+"""Enforce the firmware layer boundaries.
 
 Layer rules, lowest to highest:
 
     boot/     reset, linker scripts, image packaging      -> may include nothing upward
     hal/      SoC registers + device drivers              -> hal/ only
-    services/ services on top of drivers (log, renderer)  -> hal/ + services/
-    apps/     UI modules on top of services               -> hal/ + services/ + apps/
-    main.c    composition root                            -> anything (temporary)
+    services/ services on top of drivers (log, gdisp, ui) -> hal/ + services/
+    main.c    composition root                            -> anything
 
 One documented exception exists: every layer may include "services/log.h"
 because logging is a cross-cutting leaf that drivers need. It is the only

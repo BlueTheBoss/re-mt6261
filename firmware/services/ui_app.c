@@ -161,19 +161,12 @@ void ui_app_init(void) {
     gdispGFillStringBox(&s_disp, 18, 86, 92, 10, "OS", &font_pixel_sm,
                         g_ui_theme->accent, g_ui_theme->surface, gJustifyCenter);
     delay_ms(600u);
-    ui_last_key_ms = gpt4_now() / GPT4_TICKS_MS;
+    ui_last_key_ms = gpt4_now_ms();
     ui_homescreen_show();
 }
 
-static uint8_t bat_segs_now(void) {
-    uint8_t bat = hal_bat_pct();
-    return (bat >= 80u) ? 4u : (bat >= 55u) ? 3u :
-           (bat >= 30u) ? 2u : (bat >= 10u) ? 1u : 0u;
-}
-
 void ui_app_tick(void) {
-    uint32_t now_ms = gpt4_now() / GPT4_TICKS_MS;
-    gdispTick();
+    uint32_t now_ms = gpt4_now_ms();
     if (!ui_dimmed && ui_last_key_ms != 0u &&
         (uint32_t)(now_ms - ui_last_key_ms) > 30000u) {
         ui_saved_bl = lcd_backlight_get();
@@ -188,7 +181,7 @@ void ui_app_tick(void) {
     }
     {
         static uint8_t last_segs = 0xFFu;
-        uint8_t segs = bat_segs_now();
+        uint8_t segs = ui_bat_segments(hal_bat_pct());
         if (segs != last_segs) {
             last_segs = segs;
             kit_battery_icon(&s_disp, hal_bat_pct());
@@ -221,7 +214,7 @@ static ui_key_t ui_translate_key(key_id_t k) {
 
 void ui_app_on_kpd(const struct kpd_event *ev) {
     if (ev->pressed) {
-        ui_last_key_ms = gpt4_now() / GPT4_TICKS_MS;
+        ui_last_key_ms = gpt4_now_ms();
         if (ui_dimmed) {
             lcd_backlight_set(ui_saved_bl);
             ui_dimmed = 0u;

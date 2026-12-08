@@ -10,6 +10,12 @@
  * status bar y0-15, header fp (4,18,120,18), body y38..137,
  * softkeys fp y138 h20 at x=4/45/86 w38. */
 
+/* Battery segment thresholds (0-4), shared by kit/homescreen/status bar. */
+static inline uint8_t ui_bat_segments(uint8_t pct) {
+    return (pct >= 80u) ? 4u : (pct >= 55u) ? 3u :
+           (pct >= 30u) ? 2u : (pct >= 10u) ? 1u : 0u;
+}
+
 void kit_status_bar(GDisplay *g, gFont font_sm, uint8_t bat_pct);
 void kit_battery_icon(GDisplay *g, uint8_t bat_pct);   /* interior+segs only */
 void kit_page_header(GDisplay *g, gFont font_sm, const char *title, const char *counter);

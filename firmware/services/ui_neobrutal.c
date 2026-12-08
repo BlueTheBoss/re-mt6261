@@ -1,4 +1,5 @@
 #include "ui_neobrutal.h"
+#include "ui_kit.h"
 
 const ui_theme_t *g_ui_theme = &UI_THEMES[UI_THEME_FLIPPER_CYBER];
 static ui_theme_id_t s_theme_idx = UI_THEME_FLIPPER_CYBER;
@@ -118,10 +119,7 @@ void nb_draw_status_bar(GDisplay *g, gFont font_sm,
     gdispGDrawBox(g, 104, 3, 18, 9, g_ui_theme->bar_text);
     gdispGFillArea(g, 122, 5, 2, 5, g_ui_theme->bar_text); /* Terminal nub */
 
-    uint8_t segs = (bat_pct >= 80) ? 4 :
-                   (bat_pct >= 55) ? 3 :
-                   (bat_pct >= 30) ? 2 :
-                   (bat_pct >= 10) ? 1 : 0;
+    uint8_t segs = ui_bat_segments(bat_pct);
 
     for (uint8_t i = 0; i < segs; i++) {
         gdispGFillArea(g, (gCoord)(106 + (i * 4)), 5, 3, 5, g_ui_theme->bar_text);

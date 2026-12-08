@@ -6,13 +6,8 @@
  * Chrome is painted on screen entry; steady-state updates repaint the
  * battery interior only. */
 
-static uint8_t bat_segments(uint8_t bat) {
-    return (bat >= 80u) ? 4u : (bat >= 55u) ? 3u :
-           (bat >= 30u) ? 2u : (bat >= 10u) ? 1u : 0u;
-}
-
 void kit_battery_icon(GDisplay *g, uint8_t bat_pct) {
-    uint8_t segs = bat_segments(bat_pct);
+    uint8_t segs = ui_bat_segments(bat_pct);
     gdispGFillArea(g, 105, 4, 16, 7, g_ui_theme->bar_bg);
     for (uint8_t i = 0; i < segs; i++) {
         gdispGFillArea(g, (gCoord)(106 + (i * 4)), 5, 3, 5, g_ui_theme->bar_text);

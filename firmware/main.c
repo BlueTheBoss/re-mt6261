@@ -40,7 +40,8 @@ static void vUSBTask(void *pvParameters);
 
 #include <stddef.h>
 
-/* Software tick counter (500 ms steps), advanced by the superloop. */
+/* Software tick counter (500 ms steps), advanced by the superloop
+ * and by vHeartbeatTask in scheduler builds. */
 static uint32_t g_sw_tick = 0u;
 volatile uint32_t g_run_hb = 0u, g_run_bat = 0u, g_run_ui = 0u, g_run_usb = 0u;   /* DIAG */
 volatile uint32_t g_switches = 0u;   /* DIAG: incremented in vTaskSwitchContext via extern */
@@ -61,10 +62,7 @@ void delay_ms(uint32_t ms) {
     }
 }
 
-static uint8_t bl_level = 4u;
-static uint8_t kpled_on = 0u;
-static uint32_t boot_init_ms = 0u;
-static uint32_t boot_ui_ms = 0u;
+static uint8_t kpled_on = 0u;   /* live backlight level is lcd_bl_level (hal/lcd.c) */
 
 extern uint32_t _stack_top;
 
@@ -100,25 +98,12 @@ static void wdt_kick(void) {
 #endif
 
 static void backlight_set(uint8_t level) {
-    bl_level = level;
 #ifndef RAM_SCHED_TEST
     lcd_backlight_set(level);   /* hal/lcd.c (not linked in ram-sched) */
 #endif
 }
 
 
-
-/* Dark Lofi Dusk RGB565 palette */
-#define COL_BG     LCD_BG_LOFI
-#define COL_CARD   0x10A4u
-#define COL_LINE   0x2106u
-#define COL_INK    0xDEB9u
-#define COL_MUTE   0x6B50u
-#define COL_ROSE   0xB30Du
-#define COL_AMBER  0xC48Bu
-#define COL_SAGE   0x6CCFu
-#define COL_TEAL   0x5C54u
-#define COL_PLUM   0x8B75u
 
 static void rtc_latch_power(void) {
     /* Latch battery power hold (BL1 0x100065f8 / ROM 0x100264c4): write
@@ -252,19 +237,6 @@ static char *ug_u32_to_str(uint32_t val, char *buf, size_t bufsize) {
     return buf + len;
 }
 
-#if defined(FLASH_BUILD)
-static void ug_hex32(uint32_t val, char *buf, size_t bufsize) {
-    static const char hexd[] = "0123456789ABCDEF";
-    size_t i;
-    if (bufsize < 9u) { if (bufsize > 0u) buf[0] = '\0'; return; }
-    for (i = 0u; i < 8u; i++) {
-        buf[i] = hexd[(val >> (28u - i * 4u)) & 0xFu];
-    }
-    buf[8] = '\0';
-}
-
-#endif /* FLASH_BUILD */
-
 /* ---- Battery voltage label helper ----
  * Formats the current battery voltage into a string for the status bar.
  */
@@ -292,11 +264,6 @@ static uint32_t g_prev_crash_spsr;
 
 static void ug_batt_label(char *buf, size_t bufsize) {
     if (g_batt_valid) {
-        size_t len = 0;
-        while (len + 1u < bufsize && g_vbat_mv / 1000u != 0u && len < 3u) {
-            /* handle thousands */
-            len++;
-        }
         /* Simple format: just digits + "mV" */
         char numbuf[8];
         ug_u32_to_str((uint32_t)g_vbat_mv, numbuf, sizeof(numbuf));
@@ -365,7 +332,11 @@ static void boot_usb_log(const char *msg) {
 
 static void usb_print_diag(void) {
     char batt[16];
+#if defined(FLASH_BUILD) && defined(ENABLE_SCHEDULER)
+    int sch = (int)xSchedulerRunning;   /* was hardcoded 0 */
+#else
     int sch = 0;
+#endif
     uint32_t tick = g_sw_tick;
     ug_batt_label(batt, sizeof(batt));
     usb_printf("DIAG PSTG=%u PRUN=%u PCRE=%u CSTG=%u RUN=%u SCH=%d LED=%u TICK=%u BAT=%s CHG=%u BBPU=%04X CLR=%08X CPC=%08X CSP=%08X CSPtk=%08X\n",
@@ -430,18 +401,6 @@ static uint8_t bb_read_byte(uint8_t sda, uint8_t scl, uint8_t ack) {
     if (ack) bb_low(sda); else bb_release(sda);
     probe_delay(); bb_release(scl); probe_delay(); bb_low(scl);
     return v;
-}
-static uint8_t i2c_read_regs(uint8_t sda, uint8_t scl, uint8_t slave7, uint8_t reg, uint8_t *out, uint8_t n) {
-    bb_start(sda, scl);
-    if (!bb_write(sda, scl, (uint8_t)(slave7 << 1))) { bb_stop(sda, scl); return 0u; }
-    if (!bb_write(sda, scl, reg)) { bb_stop(sda, scl); return 0u; }
-    bb_start(sda, scl);
-    if (!bb_write(sda, scl, (uint8_t)((slave7 << 1) | 1u))) { bb_stop(sda, scl); return 0u; }
-    for (uint8_t i = 0; i < n; i++) {
-        out[i] = bb_read_byte(sda, scl, (uint8_t)(i + 1u < n));
-    }
-    bb_stop(sda, scl);
-    return 1u;
 }
 static void probe_i2c_scan(void) {
     uint8_t sda = 44u, scl = 43u;
@@ -700,14 +659,8 @@ static void handle_usb_cmd(void) {
     }
 }
 
-/* ---- µGFX Widget System (Flipper Zero + Neobrutalist + Pixel Art) ----
- * Design: 128×160 RGB565, 8px macro-grid, 4px micro-spacing,
- * Neobrutalist geometry with 2px ink borders and drop shadows.
- * Screen zones:
- *   Top Status Bar:     0,  0, 128, 16  (ink, 2px bottom border)
- *   Main Viewport:      0, 16, 128, 124 (4px side padding)
- *   Bottom Softkey Bar: 0, 140, 128, 20 (3 pill slots)
- */
+/* UI lives in services/ (ui_homescreen + ui_kit drawer shell);
+ * main() only boots it via ui_app_init() below. */
 
 
 int main(void) {
@@ -758,7 +711,6 @@ int main(void) {
     CLKGATE_CTL1_SET = CLKGATE_CTL1_DMA;    /* LCD ROI-DMA unused in prod (dma_dead=1) */
     CLKGATE_CTL2_CLR = CLKGATE_CTL2_PWM | CLKGATE_CTL2_GPT | CLKGATE_CTL2_AUXADC;
     GPT4_CON = 1u;
-    uint32_t t0 = gpt4_now();
 
     /* Illuminate KPLED early as hardware heartbeat (backlight stays off). */
     kpled_on = 1u;
@@ -785,7 +737,6 @@ int main(void) {
 #else
     int panel = 0;
 #endif
-    uint32_t t1 = gpt4_now();
 
 #ifndef RAM_SCHED_TEST
     lcd_display_on();
@@ -801,7 +752,6 @@ int main(void) {
         backlight_set(lv);
         delay_ms(22u);
     }
-    bl_level = 4u;
     PMU_KPLED_CON0 = 3u;
 #ifndef RAM_SCHED_TEST
     kpd_init();
@@ -816,11 +766,8 @@ int main(void) {
     (void)pin47;
 #endif
     (void)panel;
-    uint32_t t2 = gpt4_now();
-    boot_init_ms = (uint32_t)(t1 - t0) / GPT4_TICKS_MS;
-    boot_ui_ms = (uint32_t)(t2 - t1) / GPT4_TICKS_MS;
 
-    /* Draw homescreen using µGFX widgets */
+    /* Boot splash, then homescreen (ui_app_init) */
 #if defined(FLASH_BUILD)
 #ifndef RAM_SCHED_TEST
     ui_app_init();
@@ -829,7 +776,8 @@ int main(void) {
     boot_usb_log("homescreen");
 #endif
 
-    /* ---- Superloop (kernel reverted: proven boot path) ----
+    /* ---- Superloop fallback (scheduler builds start tasks and
+     * never return here; see ENABLE_SCHEDULER block below) ----
      * USB service/commands every iteration, KPLED heartbeat every
      * 500 ms, battery+charger poll every 2 s, keypad poll (FLASH). */
     auxadc_init();
@@ -875,7 +823,7 @@ int main(void) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         uint8_t last_hs = 0xFFu;
 #endif
-        /* Initial battery/charger sample so diag shows a real value. */
+        /* Initial battery/charger sample so USB `i` diag shows a real value. */
         {
             uint16_t raw = auxadc_read(AUXADC_CH_VBAT);
             g_vbat_mv = auxadc_vbat_mv(raw);

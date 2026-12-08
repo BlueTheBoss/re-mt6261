@@ -15,7 +15,6 @@ volatile tskTCB *volatile pxCurrentTCB = NULL;
 static List_t xDelayedTaskList1;
 static List_t xDelayedTaskList2;
 static List_t *pxDelayedTaskList = &xDelayedTaskList1;
-static List_t *pxOverflowDelayedTaskList = &xDelayedTaskList2;
 
 /* Ready task lists - one per priority */
 static List_t xReadyTasksList[ configMAX_PRIORITIES ];

@@ -406,6 +406,10 @@ static inline uint32_t gpt4_now(void) {
     return GPT4_DAT;
 }
 
+static inline uint32_t gpt4_now_ms(void) {
+    return GPT4_DAT / GPT4_TICKS_MS;
+}
+
 void delay_ms(uint32_t ms);
 
 #endif /* MT6261_H */
