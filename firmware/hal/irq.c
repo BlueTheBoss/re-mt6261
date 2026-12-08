@@ -242,7 +242,7 @@ extern void _start(void);
 extern void fault_entry(void);
 
 void irq_init(void) {
-#ifdef RAM_SCHED_TEST
+#if defined(RAM_SCHED_TEST) || defined(ENABLE_SCHEDULER)
     extern void delay_ms(uint32_t ms);
     PMU_KPLED_CON0 = 0u;   /* BISECT: entry (dark, held 2s) */
     delay_ms(2000u);
@@ -262,7 +262,7 @@ void irq_init(void) {
  * +90=0x100F0010 (docs/OVERNIGHT.md). */
     /* 1. Ensure PSRAM is mapped at 0x0 (EMI_REMAP = 3), preserving other bits. */
     EMI_REMAP = (uint16_t)((EMI_REMAP & ~3u) | 3u);
-#ifdef RAM_SCHED_TEST
+#if defined(RAM_SCHED_TEST) || defined(ENABLE_SCHEDULER)
     PMU_KPLED_CON0 = 3u;   /* BISECT: remapped (lit, held 2s) */
     delay_ms(2000u);
 #endif
@@ -281,7 +281,7 @@ void irq_init(void) {
     volatile uint32_t *vt = (volatile uint32_t *)(uintptr_t)vec_addr;
     usb_printf("[IRQ] pre-copy\n");
     vt[0] = vector_table[0];
-#ifdef RAM_SCHED_TEST
+#if defined(RAM_SCHED_TEST) || defined(ENABLE_SCHEDULER)
     PMU_KPLED_CON0 = 0u;   /* BISECT: vt0 landed (dark, held 2s) */
     delay_ms(2000u);
 #endif
@@ -302,7 +302,7 @@ void irq_init(void) {
     vt[13] = (uint32_t)fault_entry & ~1u;
     vt[14] = (uint32_t)irq_handler & ~1u;
     vt[15] = (uint32_t)fiq_handler & ~1u;
-#ifdef RAM_SCHED_TEST
+#if defined(RAM_SCHED_TEST) || defined(ENABLE_SCHEDULER)
     PMU_KPLED_CON0 = 3u;   /* BISECT: vectors done (lit) */
 #endif
     usb_printf("[IRQ] vectors\n");
@@ -316,11 +316,9 @@ void irq_init(void) {
     ADIE_EINT_MASK_SET = ADIE_EINT_MASK_ALL;
     ADIE_EINT_D0EN = 0;
 
-    for (uint32_t i = 0; i < 18; i++) {
-        uint32_t sel_reg = CIRQ_BASE + 0x0200 + 4 * (i >> 2);
-        REG32(sel_reg) = (REG32(sel_reg) & ~(0xFFu << (8 * (i & 3u)))) |
-                         ((uint32_t)i << (8 * (i & 3u)));
-    }
+    /* IRQ_SEL identity routing removed: stock never writes IRQ_SEL
+     * (identity is the POR default) and the writes may hit unmapped
+     * CIRQ registers in flash context (bus-hang suspect). */
 
     usb_printf("[IRQ] cirq sta=%08X\n", (uint32_t)IRQ_STA2);
     /* 4. Clear any pending IRQs (compare raw status: NOIRQ is bit8,
