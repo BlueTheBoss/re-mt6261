@@ -696,9 +696,3 @@ void ui_homescreen_on_key(ui_key_t key, bool pressed) {
     homescreen_paint();
 }
 
-void ui_homescreen_set_selected(uint8_t sel) {
-    if (sel >= APP_ID_COUNT) return;
-    s_selected = sel;
-    s_dirty |= (D_DECKBITS | D_DOTS);
-    homescreen_paint();
-}
