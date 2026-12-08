@@ -198,6 +198,58 @@ class Link:
                 break
         return lines, False
 
+    def read_exact(self, n, timeout=3.0):
+        end = time.time() + timeout
+        while len(self.buf) < n:
+            if time.time() >= end:
+                raise DbgError(f"timeout reading {n} binary bytes "
+                               f"(got {len(self.buf)})", code=3)
+            self._fill(min(0.2, max(0.0, end - time.time())))
+        out = bytes(self.buf[:n])
+        del self.buf[:n]
+        return out
+
+    def cmd_binary(self, addr, length, timeout=3.0):
+        """mb chunk: header line, raw bytes, END line with fnv."""
+        self._write(f"mb {addr:X} {length:X}".encode() + b"\r\n")
+        # consume lines until MB header
+        end = time.time() + timeout
+        while time.time() < end:
+            self._fill(min(0.2, max(0.0, end - time.time())))
+            ln = self._pop_line()
+            if ln is None:
+                continue
+            if ASYNC_RE.match(ln):
+                if self.verbose_async:
+                    print(ln, file=sys.stderr)
+                continue
+            if ln.startswith("MB "):
+                break
+            if ln.startswith("ERR"):
+                raise DbgError(f"mb refused: {ln}", code=2)
+        else:
+            raise DbgError("timeout waiting for MB header", code=3)
+        data = self.read_exact(length, timeout=timeout)
+        # END line follows (may need a fill)
+        fnv = None
+        end = time.time() + timeout
+        while time.time() < end and fnv is None:
+            self._fill(min(0.2, max(0.0, end - time.time())))
+            ln = self._pop_line()
+            if ln is None:
+                continue
+            m = re.search(r"fnv=([0-9A-Fa-f]{8})", ln)
+            if ln.startswith("END mb") and m:
+                fnv = int(m.group(1), 16)
+        if fnv is None:
+            raise DbgError("timeout waiting for END mb", code=3)
+        got = fnv1a32(data)
+        if got != fnv:
+            raise DbgError(f"mb fnv mismatch: device {fnv:08X} host {got:08X}",
+                           code=3)
+        time.sleep(0.03)
+        return data
+
     def cmd(self, line, timeout=2.0, write=False):
         """Send one command, wait for its full response. Returns (lines, rc)."""
         if self.fd is None:
@@ -349,11 +401,13 @@ def cmd_memdump(ctx):
     while off < length:
         n = min(chunk, length - off)
         if ctx.args.binary:
-            lines = ctx.run(f"mb {addr+off:X} {n:X}", timeout=3.0)
-            # binary payload lines are not text-parsed by the legacy reader;
-            # v2 devices send raw bytes — handled by read_exact in Link.
-            raise DbgError("binary memdump requires protocol-v2 firmware "
-                           "(mb); use --text on legacy firmware", code=2)
+            if ctx.link.legacy:
+                raise DbgError("binary memdump requires protocol-v2 firmware "
+                               "(mb); use --text on legacy firmware", code=2)
+            data = ctx.link.cmd_binary(addr + off, n, timeout=3.0)
+            out += data
+            off += n
+            continue
         else:
             lines = ctx.run(f"md {addr+off:X} {n:X}", timeout=3.0)
             for ln in lines:
