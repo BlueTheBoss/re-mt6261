@@ -249,17 +249,12 @@ void irq_init(void) {
      * simple_da RAM-boot path nobody initializes EMI timing — the fix
      * is transplanting the flash-boot EMI register state (harvest via
      * console `pA00500xx`), see docs/STOCK_RE.md §14.2 / overnight log. */
-#ifdef RAM_SCHED_TEST
-    /* EMI transplant: flash-boot state is zero except these four
-     * words (harvested 2026-12-08, docs/OVERNIGHT.md). In the
-     * simple_da RAM-boot path nobody wrote them, so PSRAM bank-0
-     * accesses hang. Leave the delay fields (+0xC0/+0xE0, read 0 in
-     * flash boot) alone. */
-    REG32(0xA0050060u) = 0x00001001u;
-    REG32(0xA0050070u) = 0x00000011u;
-    REG32(0xA0050088u) = 0x00000001u;
-    REG32(0xA0050090u) = 0x100F0010u;
-#endif
+/* EMI transplant DISABLED (bisect): writing 0xA0050060/70/88/90 in
+ * the download path appears to stall the bus before any print
+ * (device stayed in BROM enumerate flap). Suspect the EMI block is
+ * unclocked at that point. Re-enable behind a clock-gate ungate
+ * once identified. Harvest values: +60=0x1001 +70=0x11 +88=0x1
+ * +90=0x100F0010 (docs/OVERNIGHT.md). */
     /* 1. Ensure PSRAM is mapped at 0x0 (EMI_REMAP = 3), preserving other bits. */
     EMI_REMAP = (uint16_t)((EMI_REMAP & ~3u) | 3u);
     usb_printf("[IRQ] remapped mode=%04X\n", (uint32_t)EMI_REMAP);
