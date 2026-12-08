@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include "hal/i2c.h"
 #include "hal/mt6261.h"
 #include "services/log.h"
@@ -53,10 +54,10 @@ static void i2c_common_setup(void) {
 }
 
 static int i2c_poll_done(void) {
-    uint32_t to = 400000u;
-    while (to-- && ((I2C_STA0C & 0x8000u) != 0u)) {
-    }
-    to = 400000u;
+    /* Stock semantics (dump 0x10049224): single wait for bit15 SET.
+     * (The earlier clear->set variant returned false success when
+     * bit15 idled high — the cam9 artifact.) */
+    uint32_t to = 800000u;
     while (to-- && ((I2C_STA0C & 0x8000u) == 0u)) {
     }
     return to ? 0 : -1;
@@ -84,12 +85,12 @@ void i2c_hw_init(void) {
 }
 
 int i2c_hw_write(uint8_t slave_byte, const uint8_t *buf, uint32_t len) {
-    if (len == 0u || len > 0xFFFFu) return -2;
+    if (buf == NULL || len == 0u || len > 0xFFFFu) return -2;
     return i2c_write_phase(slave_byte, buf, len);
 }
 
 int i2c_hw_read(uint8_t slave_byte, uint8_t *buf, uint32_t len) {
-    if (len == 0u || len > 0xFFFFu) return -2;
+    if (buf == NULL || len == 0u || len > 0xFFFFu) return -2;
     i2c_common_setup();
     I2C_RXCFG48 = (uint16_t)((I2C_RXCFG48 & (uint16_t)~0x7701u) |
                              (7u << 12) | 1u);

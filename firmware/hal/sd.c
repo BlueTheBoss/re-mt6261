@@ -103,7 +103,10 @@ static int sdc_cmd(uint8_t cmd, uint32_t arg, uint8_t resp_type, uint16_t blk_le
 static int sd_read_sector_pio(uint32_t lba, uint8_t *buf512) {
     uint32_t addr = g_sd.sdhc ? lba : (lba << 9);
     msdc_clear_fifo();
-    (void)sdc_cmd(16u, 512u, 1u, 0u, 0u);
+    SDC_CFG = (SDC_CFG & ~0xFFFu) | 512u;   /* BLKLEN explicit (was init side-effect) */
+    if (sdc_cmd(16u, 512u, 1u, 0u, 0u) != 0) {
+        os_log("SD", "CMD16 fail");
+    }
     if (sdc_cmd(17u, addr, 1u, 512u, 1u) != 0) return -2;
 
     uint32_t *dst = (uint32_t *)buf512;

@@ -32,12 +32,19 @@ static int fspi_spin(void) {
     return -1;
 }
 
-uint16_t fspi_read(uint8_t reg) {
+int fspi_read_ex(uint8_t reg, uint16_t *out) {
     FSPI_REG = (uint16_t)(reg + 0x100u);
     FSPI_R14 = 0u;
     FSPI_CMD = 1u;
-    if (fspi_spin() != 0) return 0xFFFFu;   /* timeout: stale data invalid */
-    return FSPI_RVAL;
+    if (fspi_spin() != 0) return -1;
+    *out = FSPI_RVAL;
+    return 0;
+}
+
+uint16_t fspi_read(uint8_t reg) {
+    uint16_t v = 0u;
+    (void)fspi_read_ex(reg, &v);
+    return v;
 }
 
 void fspi_write(uint8_t reg, uint16_t val) {
@@ -95,7 +102,7 @@ static const struct fm_entry fm_init_table[31] = {
 int fm_init(void) {
     fspi_reset();
     /* Clock-gate clear bit14 @ 0xA0010328 (stock power-on). */
-    REG32(0xA0010328u) |= (1u << 14);
+    REG32(0xA0010328u) = (1u << 14);   /* CLR reg: assign, never RMW */
     fm_delay(1u);
 
     int polls_ok = 0;
@@ -105,7 +112,9 @@ int fm_init(void) {
         case FM_W: {
             uint16_t v = e->val;
             if (e->mask != 0u) {
-                v = (uint16_t)(v | (fspi_read(e->reg) & e->mask));
+                uint16_t cur = 0u;
+                if (fspi_read_ex(e->reg, &cur) != 0) break;  /* dead FSPI: abort entry */
+                v = (uint16_t)(v | (cur & e->mask));
             }
             fspi_write(e->reg, v);
             break;
@@ -119,7 +128,8 @@ int fm_init(void) {
         case FM_P: {
             int ok = 0;
             for (uint32_t t = 0; t < 1000u; t++) {
-                if ((fspi_read(e->reg) & e->val) != 0u) {
+                uint16_t cur = 0u;
+                if (fspi_read_ex(e->reg, &cur) == 0 && (cur & e->val) != 0u) {
                     ok = 1;
                     break;
                 }

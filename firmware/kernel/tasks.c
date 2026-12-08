@@ -124,6 +124,9 @@ BaseType_t xTaskCreate(TaskFunction_t pxTaskCode,
     if (uxPriority >= configMAX_PRIORITIES) {
         uxPriority = configMAX_PRIORITIES - 1u;
     }
+    if (usStackDepth < 24u) {
+        return pdFAIL;   /* pxPortInitialiseStack frame needs >= 15 words + margin */
+    }
 
     StackType_t *pxStack = (StackType_t *)pvPortMalloc(usStackDepth * sizeof(StackType_t));
     if (pxStack == NULL) {

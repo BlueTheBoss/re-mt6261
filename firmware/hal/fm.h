@@ -12,6 +12,7 @@
  * Tuning/RDS register programming is not yet mapped (later work). */
 
 uint16_t fspi_read(uint8_t reg);
+int fspi_read_ex(uint8_t reg, uint16_t *out);
 void fspi_write(uint8_t reg, uint16_t val);
 
 /* Full power-on: FSPI reset, clock-gate bit14 clear, init table.

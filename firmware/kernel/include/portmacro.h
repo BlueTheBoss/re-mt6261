@@ -41,7 +41,6 @@ extern void portEnableInterrupts(void);
 
 /* Context switch request via SWI (Thumb instruction, available on ARMv5TEJ) */
 #define portYIELD() __asm__ volatile ( "swi #0" ::: "r0", "r1", "r2", "r3", "r12", "memory" )
-#define portYIELD_FROM_ISR() portYIELD()
 
 /* Tickless idle not used */
 #define portSUPPRESS_TICKS_AND_SLEEP( xExpectedIdleTime ) (void)xExpectedIdleTime
@@ -58,14 +57,6 @@ extern volatile uint32_t ulSavedInterruptMask;
  * ======================================================================== */
 
 /* Save context and switch to next task */
-#define portSAVE_CONTEXT() \
-    __asm__ volatile ( \
-        ".arm\n" \
-        "stmfd sp!, {r0-r14, lr}^\n" \
-        "nop\n" \
-        "sub lr, lr, #4\n" \
-        ".thumb\n" \
-        : : : "memory" )
 
 /* Restore context of next task */
 #define portRESTORE_CONTEXT() \

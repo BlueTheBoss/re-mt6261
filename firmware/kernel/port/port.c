@@ -145,10 +145,11 @@ static uint8_t ucHeap[ configTOTAL_HEAP_SIZE ] __attribute__((aligned(8)));
  * whose vPortFree leaked every block).
  * Block header (8 bytes inside ucHeap): word0 = total block size
  * (multiple of 8), bit0 = used; word1 = next free block offset
- * (HEAP_NIL at list end). Free list is offset-sorted; vPortFree
- * coalesces with the following physical block when it is free.
- * (No prev-side merge — acceptable for a 640B-4KB kernel heap
- * whose allocations are mostly long-lived.) */
+ * (HEAP_NIL at list end). Free list is UNSORTED (head-insert, no
+ * coalescing): freed blocks are reused by first-fit search but
+ * adjacent free blocks never merge. Acceptable for this kernel's
+ * mostly long-lived allocations; fragmentation under churn is
+ * the accepted trade-off.) */
 #define HEAP_HDR_SIZE   8u
 #define HEAP_NIL        0xFFFFFFFFu
 #define HEAP_USED_BIT   1u
@@ -167,6 +168,7 @@ static void heap_init_locked(void) {
 
 void *pvPortMalloc(size_t xWantedSize) {
     uint8_t *p = NULL;
+    if (xWantedSize > (size_t)configTOTAL_HEAP_SIZE) return NULL;  /* overflow guard */
     uint32_t need = (uint32_t)(((xWantedSize + 7u) & ~(size_t)7u) +
                                HEAP_HDR_SIZE);
     portENTER_CRITICAL();
@@ -210,6 +212,7 @@ void vPortFree(void *pv) {
     if (pv == NULL) return;
     uint32_t blk = (uint32_t)((uint8_t *)pv - ucHeap) - HEAP_HDR_SIZE;
     if (blk >= (uint32_t)configTOTAL_HEAP_SIZE) return;
+    if ((blk & 7u) != 0u) return;   /* block-aligned pointers only */
     portENTER_CRITICAL();
     if (xHeapInited == 0u) heap_init_locked();
     if ((HEAP_W(blk) & HEAP_USED_BIT) == 0u) {

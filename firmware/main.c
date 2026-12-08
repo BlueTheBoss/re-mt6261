@@ -345,12 +345,15 @@ static void boot_usb_log(const char *msg) {
     /* Wait (bounded) until the host is present and sending, then print
      * once.  A single early print is otherwise flushed/discarded within
      * milliseconds when nobody is reading EP1 yet. */
-    for (uint32_t attempt = 0u; attempt < 3000u; attempt++) {
-        boot_usb_service_poll(20u);
-        if (usb_available()) {
-            break;
+    {
+        uint32_t t0 = gpt4_now();
+        while ((uint32_t)(gpt4_now() - t0) < 800u * GPT4_TICKS_MS) {
+            boot_usb_service_poll(20u);
+            if (usb_available()) {
+                break;
+            }
+            delay_ms(10u);
         }
-        delay_ms(10u);
     }
     boot_usb_service_poll(50u);
     usb_printf("[BOOT] %s stage=%u\n", msg, (uint32_t)dbg_stage);
@@ -1094,8 +1097,6 @@ int main(void) {
     dbg_stage = 1u;
     dbg_run_mask = 0u;
     dbg_create_mask = 0u;
-#if defined(ENABLE_SCHEDULER)
-#endif
 
     /* Enable PMU 26 MHz clock before RTC/PMIC access (origin step 3).
      * (Backlight-off ISINK writes below need the PMU clocked; a
@@ -1150,8 +1151,6 @@ int main(void) {
      * Skipped in RAM-sched test (lcd.c not linked there). */
 #ifndef RAM_SCHED_TEST
     lcd_panel_t panel = lcd_init();
-#if defined(ENABLE_SCHEDULER)
-#endif
 #else
     int panel = 0;
 #endif
@@ -1195,8 +1194,6 @@ int main(void) {
 #ifndef RAM_SCHED_TEST
     ug_draw_homescreen();
 #endif
-#if defined(ENABLE_SCHEDULER)
-#endif
     dbg_stage = 3u;
     boot_usb_log("homescreen");
 #endif
@@ -1208,15 +1205,13 @@ int main(void) {
     dbg_stage = 4u;
     boot_usb_log("superloop");
 
-#if defined(FLASH_BUILD) && defined(ENABLE_SCHEDULER) && !defined(SCHED_RUNTIME_OFF)
+#if defined(FLASH_BUILD) && defined(ENABLE_SCHEDULER)
     /* ---- FreeRTOS startup (opt-in: RAM-sched test target only) ----
      * irq_init() wedges on the PSRAM vector copy in flash boot too
      * (observed: homescreen then no USB). Default flash boot goes
      * straight to the proven superloop below. RAM_SCHED_CFLAGS defines
      * ENABLE_SCHEDULER to keep testing the scheduler path. */
     {
-#if defined(ENABLE_SCHEDULER)
-#endif
         uint32_t cmask = 0u;
         irq_init();
         irq_register_gpt(gpt_tick_isr);
@@ -1235,15 +1230,11 @@ int main(void) {
 #endif
         if (xTaskCreate(vUSBTask,       "USB", SCHED_STACK_USB, NULL, 2, NULL) == pdPASS) cmask |= 8u;
         dbg_create_mask = cmask;
-#if defined(ENABLE_SCHEDULER)
-#endif
         dbg_stage = 7u;
         boot_usb_log("tasks-created");
         vPortInstallSWIHandler();
         dbg_stage = 8u;
         boot_usb_log("pre-scheduler");
-#if defined(ENABLE_SCHEDULER)
-#endif
         irq_enable();
         dbg_stage = 9u;
         boot_usb_log("scheduler-start");
@@ -1252,7 +1243,6 @@ int main(void) {
         boot_usb_log("scheduler-returned");
     }
 #endif
-sched_done: ;
     {
         uint32_t last_hb = gpt4_now();
         uint32_t last_bat = gpt4_now();
@@ -1321,8 +1311,10 @@ sched_done: ;
                 raw = auxadc_read(AUXADC_CH_VBAT);
                 {
                     uint32_t mv = auxadc_vbat_mv(raw);
-                    /* Same EMA as vBatteryTask (was raw assignment here). */
-                    g_vbat_mv = (g_vbat_mv != 0u) ? (7u * g_vbat_mv + mv) / 8u : mv;
+                    /* Same EMA as vBatteryTask; skip on mv==0 (no battery). */
+                    if (mv != 0u) {
+                        g_vbat_mv = (g_vbat_mv != 0u) ? (7u * g_vbat_mv + mv) / 8u : mv;
+                    }
                 }
                 if (g_vbat_mv != 0u) g_batt_valid = 1u;
 #if defined(FLASH_BUILD)
