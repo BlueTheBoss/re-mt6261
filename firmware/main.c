@@ -1083,6 +1083,10 @@ int main(void) {
     dbg_stage = 1u;
     dbg_run_mask = 0u;
     dbg_create_mask = 0u;
+    /* BISECT (RAM-boot crash): KPLED stage markers, visible without USB.
+     * off=entry, on=after rtc latch, off=after lcd_init. Remove later. */
+    PMU_KPLED_CON0 = 0u;
+    delay_ms(500u);
 
     /* Enable PMU 26 MHz clock before RTC/PMIC access (origin step 3).
      * (Backlight-off ISINK writes below need the PMU clocked; a
@@ -1093,6 +1097,8 @@ int main(void) {
     backlight_set(0u);
 
     rtc_latch_power();
+    PMU_KPLED_CON0 = 3u;   /* BISECT marker 2 */
+    delay_ms(500u);
 
     /* Leave USBDL download mode (DZ09 PMU_DisableUSBDLMode): clear
      * STRUP USBDL_EN, then CHR_CON10 RST=1/SET=0.  Entering USBDL on
@@ -1137,6 +1143,8 @@ int main(void) {
      * Skipped in RAM-sched test (lcd.c not linked there). */
 #ifndef RAM_SCHED_TEST
     lcd_panel_t panel = lcd_init();
+    PMU_KPLED_CON0 = 0u;   /* BISECT marker 3 */
+    delay_ms(500u);
 #else
     int panel = 0;
 #endif
