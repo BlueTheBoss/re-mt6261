@@ -147,6 +147,10 @@ static int sd_read_sector_dma(uint32_t lba, uint8_t *buf512) {
     gd[0x14u / 4u] = 0x16u;                             /* CON (word mode) */
     gd[0x18u / 4u] = 0x8000u;                           /* IRQ enable */
     MSDC_CFG |= (1u << 17);                             /* DMAEN */
+    /* Stock reader issues CMD16 (template 0x90, arg=512) + BLKLEN
+     * before transfers (0x10012446 → 0x100126C8). Harmless on SDHC,
+     * required parity for non-HC; try before blaming GDMA. */
+    (void)sdc_cmd(16u, 512u, 1u, 0u, 0u);
     if (sdc_cmd(17u, addr, 1u, 512u, 1u) != 0) {
         os_log("SDDMA", "c17 fail sta=%08X gdma=%08X", SDC_STA, REG32(GDMA_BASE));
         MSDC_CFG &= ~(1u << 17);
