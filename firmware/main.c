@@ -1130,11 +1130,11 @@ static void ug_draw_homescreen(void) {
 #include "hal/audio.h"
 
 enum {
-    UI_MENU = 0, UI_DIAG, UI_SDFILES, UI_SDVIEW, UI_REGS,
+    UI_HOME = 0, UI_MENU, UI_DIAG, UI_SDFILES, UI_SDVIEW, UI_REGS,
     UI_SOUND, UI_TORCH, UI_SENSORS, UI_BT, UI_CAMERA, UI_REBOOT,
     UI_PAGE_COUNT
 };
-static uint8_t ui_page = UI_MENU;
+static uint8_t ui_page = UI_HOME;
 static uint8_t ui_sel = 0u;
 static uint8_t ui_sd_sel = 0u;
 static uint8_t ui_reg_sel = 0u;
@@ -1163,6 +1163,363 @@ static void ui_hex8(uint8_t v, char *out) {
     out[0] = h[(v >> 4) & 0xFu];
     out[1] = h[v & 0xFu];
     out[2] = '\0';
+}
+
+/* ---- Neubrutalist homescreen (design ref: user spec 2026-12-08) ---- */
+#define NB_C565(hex) (uint16_t)(((((uint32_t)(hex) >> 16) & 0xFFu) >> 3) << 11 | \
+                                ((((uint32_t)(hex) >> 8) & 0xFFu) >> 2) << 5 | \
+                                (((uint32_t)(hex) & 0xFFu) >> 3))
+
+typedef struct {
+    const char *name;
+    uint16_t bg, surface, accent, accent2, ink, text, text_inv, bar_bg, bar_text;
+} ui_theme_t;
+
+static const ui_theme_t ui_themes[] = {
+    { "CYBER", NB_C565(0x111111), NB_C565(0x1E1E1E), NB_C565(0xFF8200),
+      NB_C565(0x00E5FF), NB_C565(0x000000), NB_C565(0xF4F1EA), NB_C565(0x111111),
+      NB_C565(0x080808), NB_C565(0xFF8200) },
+    { "PAPER", NB_C565(0xF4F1EA), NB_C565(0xFFFFFF), NB_C565(0xB8FF00),
+      NB_C565(0xFF5E5B), NB_C565(0x111111), NB_C565(0x111111), NB_C565(0x111111),
+      NB_C565(0x111111), NB_C565(0xB8FF00) },
+    { "DMG", NB_C565(0x9BBC0F), NB_C565(0x8BAC0F), NB_C565(0x306230),
+      NB_C565(0x306230), NB_C565(0x0F380F), NB_C565(0x0F380F), NB_C565(0x9BBC0F),
+      NB_C565(0x0F380F), NB_C565(0x9BBC0F) },
+};
+static uint8_t ui_theme_idx = 0u;
+#define TH ui_themes[ui_theme_idx]
+
+static const uint8_t ICON_MUSIC_16X16[32] = {
+    0x00,0x00, 0x03,0xF0, 0x07,0xF8, 0x06,0x18,
+    0x06,0x18, 0x06,0x18, 0x06,0x18, 0x06,0x18,
+    0x06,0x18, 0x1E,0x78, 0x3E,0xF8, 0x3E,0xF8,
+    0x1C,0x70, 0x00,0x00, 0x00,0x00, 0x00,0x00
+};
+static const uint8_t ICON_FILES_16X16[32] = {
+    0x00,0x00, 0x3E,0x00, 0x7F,0x00, 0x7F,0xFC,
+    0x60,0x06, 0x60,0x06, 0x67,0xE6, 0x60,0x06,
+    0x67,0xE6, 0x60,0x06, 0x60,0x06, 0x7F,0xFE,
+    0x3F,0xFC, 0x00,0x00, 0x00,0x00, 0x00,0x00
+};
+static const uint8_t ICON_CAM_16X16[32] = {
+    0x00,0x00, 0x03,0xC0, 0x07,0xE0, 0x3F,0xFC,
+    0x7F,0xFE, 0x73,0xCE, 0x67,0xE6, 0x66,0x66,
+    0x67,0xE6, 0x73,0xCE, 0x7F,0xFE, 0x3F,0xFC,
+    0x00,0x00, 0x00,0x00, 0x00,0x00, 0x00,0x00
+};
+static const uint8_t ICON_NOTES_16X16[32] = {
+    0x00,0x00, 0x1F,0xF8, 0x3F,0xFC, 0x30,0x0C,
+    0x37,0xEC, 0x30,0x0C, 0x37,0xEC, 0x30,0x0C,
+    0x37,0x8C, 0x30,0x0C, 0x30,0x0C, 0x3F,0xFC,
+    0x1F,0xF8, 0x00,0x00, 0x00,0x00, 0x00,0x00
+};
+static const uint8_t ICON_SETUP_16X16[32] = {
+    0x00,0x00, 0x03,0xC0, 0x03,0xC0, 0x1B,0xD8,
+    0x3F,0xFC, 0x3E,0x7C, 0x7C,0x3E, 0x7C,0x3E,
+    0x3E,0x7C, 0x3F,0xFC, 0x1B,0xD8, 0x03,0xC0,
+    0x03,0xC0, 0x00,0x00, 0x00,0x00, 0x00,0x00
+};
+static const uint8_t ICON_PAUSE_8X8[8] = {
+    0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66
+};
+
+static void nb_fill(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t c) {
+    if (w && h) lcd_fill_rect(x, y, w, h, c);
+}
+
+static void nb_box(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t c) {
+    nb_fill(x, y, w, 2u, c);
+    nb_fill(x, y + h - 2u, w, 2u, c);
+    nb_fill(x, y, 2u, h, c);
+    nb_fill(x + w - 2u, y, 2u, h, c);
+}
+
+static void nb_draw_card(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                         uint16_t fill, int shadow) {
+    uint16_t fw = shadow ? (uint16_t)(w - 2u) : w;
+    uint16_t fh = shadow ? (uint16_t)(h - 2u) : h;
+    if (shadow) nb_fill(x + 2u, y + 2u, fw, fh, TH.ink);
+    nb_fill(x, y, fw, fh, fill);
+    nb_box(x, y, fw, fh, TH.ink);
+    if (fw > 4u && fh > 4u) nb_box(x + 1u, y + 1u, fw - 2u, fh - 2u, TH.ink);
+}
+
+static void nb_bitmap(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                      const uint8_t *rows, uint16_t fg) {
+    uint16_t stride = (uint16_t)((w + 7u) / 8u);
+    for (uint16_t py = 0; py < h; py++) {
+        for (uint16_t px = 0; px < w; px++) {
+            uint8_t byte = rows[py * stride + (px >> 3)];
+            if (byte & (uint8_t)(0x80u >> (px & 7u))) {
+                nb_fill(x + px, y + py, 1u, 1u, fg);
+            }
+        }
+    }
+}
+
+static void nb_button(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                      const char *label, int focused, int pressed) {
+    nb_fill(x, y, w, h, TH.bg);
+    uint16_t fw = (uint16_t)(w - 2u);
+    uint16_t fh = (uint16_t)(h - 2u);
+    nb_fill(x + 2u, y + 2u, fw, fh, TH.ink);
+    uint16_t fx = pressed ? (uint16_t)(x + 2u) : x;
+    uint16_t fy = pressed ? (uint16_t)(y + 2u) : y;
+    uint16_t fill = focused ? TH.accent : TH.surface;
+    uint16_t fg = focused ? TH.text_inv : TH.text;
+    nb_fill(fx, fy, fw, fh, fill);
+    nb_box(fx, fy, fw, fh, TH.ink);
+    if (label && label[0]) {
+        /* center-ish: 6px/char at scale 1 (5x7 font + spacing assumed) */
+        uint16_t tw = 0;
+        for (const char *p = label; *p; p++) tw = (uint16_t)(tw + 6u);
+        uint16_t tx = (fw > tw) ? (uint16_t)(fx + (fw - tw) / 2u) : fx;
+        uint16_t ty = (fh > 8u) ? (uint16_t)(fy + (fh - 8u) / 2u) : fy;
+        lcd_draw_string(tx, ty, label, fg, fill, 1u);
+    }
+}
+
+static uint8_t ui_bat_pct(void) {
+    if (g_vbat_mv < 3400u) return 0u;
+    if (g_vbat_mv >= 4200u) return 100u;
+    return (uint8_t)((g_vbat_mv - 3400u) * 100u / 800u);
+}
+
+static void ui_time_str(char *hhmm, char *date) {
+    /* Uptime clock (no RTC wall-clock mapped yet). */
+    uint32_t sec = gpt4_now() / (GPT4_TICKS_MS * 1000u);
+    uint32_t hh = (sec / 3600u) % 24u;
+    uint32_t mm = (sec / 60u) % 60u;
+    const char *d = "0123456789";
+    hhmm[0] = d[hh / 10u]; hhmm[1] = d[hh % 10u]; hhmm[2] = ':';
+    hhmm[3] = d[mm / 10u]; hhmm[4] = d[mm % 10u]; hhmm[5] = '\0';
+    /* date = uptime days */
+    const char *pre = "DAY ";
+    size_t o = 0;
+    while (pre[o]) { date[o] = pre[o]; o++; }
+    char nb[10];
+    ug_u32_to_str(sec / 86400u, nb, sizeof(nb));
+    for (size_t k = 0; nb[k] && o < 15u; k++) date[o++] = nb[k];
+    date[o] = '\0';
+}
+
+static void nb_status_bar(uint8_t bat_pct, int sd_ok, int aux_in,
+                          const char *hhmm) {
+    nb_fill(0u, 0u, 128u, 14u, TH.bar_bg);
+    nb_fill(0u, 14u, 128u, 2u, TH.ink);
+    if (sd_ok) {
+        nb_fill(4u, 3u, 15u, 9u, TH.accent);
+        lcd_draw_string(6u, 3u, "SD", TH.text_inv, TH.accent, 1u);
+    }
+    if (aux_in) {
+        nb_fill(22u, 3u, 19u, 9u, TH.accent2);
+        lcd_draw_string(24u, 3u, "AUX", TH.text_inv, TH.accent2, 1u);
+    }
+    /* center clock (scale 1, ~30px wide) */
+    {
+        uint16_t tw = 30u;
+        uint16_t tx = (uint16_t)(46u + (38u - tw) / 2u);
+        lcd_draw_string(tx, 3u, hhmm, TH.bar_text, TH.bar_bg, 1u);
+    }
+    nb_box(104u, 3u, 18u, 9u, TH.bar_text);
+    nb_fill(122u, 5u, 2u, 5u, TH.bar_text);
+    uint8_t segs = (bat_pct >= 80u) ? 4u : (bat_pct >= 55u) ? 3u :
+                   (bat_pct >= 30u) ? 2u : (bat_pct >= 10u) ? 1u : 0u;
+    for (uint8_t i = 0; i < segs; i++) {
+        nb_fill((uint16_t)(106u + i * 4u), 5u, 3u, 5u, TH.bar_text);
+    }
+}
+
+#define HS_DIRTY_STATUS     (1U << 0)
+#define HS_DIRTY_CLOCK      (1U << 1)
+#define HS_DIRTY_TELEMETRY  (1U << 2)
+#define HS_DIRTY_NOWPLAYING (1U << 3)
+#define HS_DIRTY_DECK       (1U << 4)
+#define HS_DIRTY_SOFTKEYS   (1U << 5)
+#define HS_DIRTY_ALL        (0x3FU)
+
+static uint8_t hs_selected = 0u;
+static int8_t hs_pressed_btn = -1;
+static uint8_t hs_toast_ticks = 0u;
+static char hs_toast_msg[20] = "";
+static uint32_t hs_dirty = HS_DIRTY_ALL;
+
+static const struct { const char *label; const uint8_t *icon; uint8_t page; } hs_apps[] = {
+    { "MUSIC", ICON_MUSIC_16X16, UI_SOUND },
+    { "FILES", ICON_FILES_16X16, UI_SDFILES },
+    { "CAM", ICON_CAM_16X16, UI_CAMERA },
+    { "NOTES", ICON_NOTES_16X16, UI_DIAG },
+    { "SETUP", ICON_SETUP_16X16, UI_MENU },
+};
+#define HS_APP_COUNT 5u
+
+static void ui_enter_page(uint8_t page);
+
+static void hs_render_clock(void) {
+    char hhmm[8];
+    char date[16];
+    ui_time_str(hhmm, date);
+    nb_draw_card(4u, 20u, 72u, 38u, TH.surface, 1);
+    lcd_draw_string(8u, 24u, hhmm, TH.text, TH.surface, 2u);
+    lcd_draw_string(8u, 44u, date, TH.accent, TH.surface, 1u);
+}
+
+static void hs_render_telemetry(void) {
+    nb_draw_card(80u, 20u, 44u, 38u, TH.surface, 1);
+    nb_fill(82u, 22u, 38u, 10u, TH.accent2);
+    lcd_draw_string(86u, 23u, "MT6261", TH.text_inv, TH.accent2, 1u);
+    lcd_draw_string(83u, 34u, "4M RAM", TH.text, TH.surface, 1u);
+    lcd_draw_string(83u, 44u, "260MHZ", TH.text, TH.surface, 1u);
+}
+
+static void hs_render_nowplaying(void) {
+    static const uint8_t bands[8] = {1, 2, 1, 2, 1, 2, 1, 1};
+    nb_draw_card(4u, 62u, 120u, 26u, TH.surface, 1);
+    nb_bitmap(8u, 70u, 8u, 8u, ICON_PAUSE_8X8, TH.text);
+    lcd_draw_string(19u, 65u, "SYS IDLE // READY", TH.text, TH.surface, 1u);
+    for (uint8_t i = 0; i < 8u; i++) {
+        uint16_t bh = (uint16_t)(bands[i] + 1u);
+        nb_fill((uint16_t)(88u + i * 4u), (uint16_t)(75u - bh), 3u, bh, TH.accent);
+    }
+    nb_box(8u, 78u, 110u, 5u, TH.ink);
+}
+
+static void hs_render_deck(void) {
+    nb_fill(4u, 92u, 120u, 44u, TH.bg);
+    uint8_t start = 0u;
+    if (hs_selected >= 2u) {
+        start = (uint8_t)(hs_selected - 1u);
+        if (start > HS_APP_COUNT - 3u) start = HS_APP_COUNT - 3u;
+    }
+    for (uint8_t slot = 0; slot < 3u; slot++) {
+        uint8_t idx = (uint8_t)(start + slot);
+        if (idx >= HS_APP_COUNT) break;
+        int focused = (idx == hs_selected);
+        int pressed = focused && (hs_pressed_btn == 1);
+        uint16_t cx = (uint16_t)(4u + slot * 41u);
+        uint16_t cy = 92u;
+        uint16_t cw = 38u;
+        uint16_t ch = 44u;
+        nb_fill(cx + 2u, cy + 2u, cw - 2u, ch - 2u, TH.ink);
+        uint16_t fx = pressed ? (uint16_t)(cx + 2u) : cx;
+        uint16_t fy = pressed ? (uint16_t)(cy + 2u) : cy;
+        uint16_t fw = (uint16_t)(cw - 2u);
+        uint16_t fh = (uint16_t)(ch - 2u);
+        uint16_t fill = focused ? TH.accent : TH.surface;
+        uint16_t fg = focused ? TH.text_inv : TH.text;
+        nb_fill(fx, fy, fw, fh, fill);
+        nb_box(fx, fy, fw, fh, TH.ink);
+        if (fw > 4u && fh > 4u) nb_box(fx + 1u, fy + 1u, fw - 2u, fh - 2u, TH.ink);
+        if (focused) {
+            nb_fill(fx + 4u, fy + 4u, 1u, 1u, fg);
+            nb_fill(fx + 4u, fy + 5u, 1u, 1u, fg);
+            nb_fill(fx + 5u, fy + 5u, 1u, 1u, fg);
+            nb_fill(fx + 4u, fy + 6u, 1u, 1u, fg);
+        }
+        nb_bitmap((uint16_t)(fx + 10u), (uint16_t)(fy + 6u), 16u, 16u,
+                  hs_apps[idx].icon, fg);
+        /* label centered (approx 6px/char) */
+        uint16_t tw = 0;
+        for (const char *p = hs_apps[idx].label; *p; p++) tw = (uint16_t)(tw + 6u);
+        uint16_t tx = (fw > tw) ? (uint16_t)(fx + (fw - tw) / 2u) : fx;
+        lcd_draw_string(tx, (uint16_t)(fy + 25u), hs_apps[idx].label, fg, fill, 1u);
+    }
+}
+
+static void hs_render_softkeys(void) {
+    nb_button(4u, 140u, 38u, 19u, "THEME", 0, hs_pressed_btn == 0);
+    nb_button(45u, 140u, 38u, 19u, "OPEN", 1, hs_pressed_btn == 1);
+    nb_button(86u, 140u, 38u, 19u, g_torch_on ? "LED*" : "TORCH",
+              g_torch_on ? 1 : 0, hs_pressed_btn == 2);
+}
+
+static void hs_toast(const char *msg) {
+    size_t o = 0;
+    while (msg[o] && o < sizeof(hs_toast_msg) - 1u) { hs_toast_msg[o] = msg[o]; o++; }
+    hs_toast_msg[o] = '\0';
+    hs_toast_ticks = 3u;   /* x ~500ms periodic redraws */
+    hs_dirty |= (HS_DIRTY_CLOCK | HS_DIRTY_TELEMETRY);
+}
+
+static void hs_paint(void) {
+    if (ui_page != UI_HOME) return;
+    if (hs_dirty == HS_DIRTY_ALL) {
+        nb_fill(0u, 16u, 128u, 144u, TH.bg);
+    }
+    if (hs_dirty & HS_DIRTY_STATUS) {
+        char hhmm[8];
+        char date[16];
+        ui_time_str(hhmm, date);
+        nb_status_bar(ui_bat_pct(), g_sd.mounted ? 1 : 0,
+                      headset_present(), hhmm);
+    }
+    if (hs_dirty & HS_DIRTY_CLOCK) hs_render_clock();
+    if (hs_dirty & HS_DIRTY_TELEMETRY) hs_render_telemetry();
+    if (hs_dirty & HS_DIRTY_NOWPLAYING) hs_render_nowplaying();
+    if (hs_dirty & HS_DIRTY_DECK) hs_render_deck();
+    if (hs_dirty & HS_DIRTY_SOFTKEYS) hs_render_softkeys();
+    if (hs_toast_ticks > 0u) {
+        nb_draw_card(16u, 22u, 96u, 18u, TH.accent, 1);
+        lcd_draw_string(20u, 26u, hs_toast_msg, TH.text_inv, TH.accent, 1u);
+    }
+    hs_dirty = 0u;
+}
+
+static void ui_homescreen_on_key(struct kpd_event *ev) {
+    if (!ev->pressed) {
+        if (hs_pressed_btn == 1) {
+            hs_pressed_btn = -1;
+            hs_dirty |= (HS_DIRTY_DECK | HS_DIRTY_SOFTKEYS);
+            hs_paint();
+            ui_enter_page(hs_apps[hs_selected].page);
+        } else if (hs_pressed_btn >= 0) {
+            hs_pressed_btn = -1;
+            hs_dirty |= (HS_DIRTY_DECK | HS_DIRTY_SOFTKEYS);
+            hs_paint();
+        }
+        return;
+    }
+    switch (ev->key) {
+    case KEY_LEFT:
+        hs_selected = (hs_selected == 0u) ? (uint8_t)(HS_APP_COUNT - 1u) : (uint8_t)(hs_selected - 1u);
+        hs_dirty |= HS_DIRTY_DECK;
+        break;
+    case KEY_RIGHT:
+        hs_selected = (uint8_t)((hs_selected + 1u) % HS_APP_COUNT);
+        hs_dirty |= HS_DIRTY_DECK;
+        break;
+    case KEY_UP:
+    case KEY_DOWN:
+        hs_dirty |= HS_DIRTY_NOWPLAYING;   /* audio toggle: stub (no playback yet) */
+        break;
+    case KEY_OK:
+        hs_pressed_btn = 1;
+        hs_dirty |= (HS_DIRTY_DECK | HS_DIRTY_SOFTKEYS);
+        break;
+    case KEY_LSK:
+        hs_pressed_btn = 0;
+        ui_theme_idx = (uint8_t)((ui_theme_idx + 1u) % 3u);
+        hs_dirty = HS_DIRTY_ALL;
+        hs_toast(TH.name);
+        hs_paint();
+        return;
+    case KEY_RSK:
+        hs_pressed_btn = 2;
+        torch_set(g_torch_on ? 0u : 1u);
+        hs_dirty |= HS_DIRTY_SOFTKEYS;
+        hs_toast(g_torch_on ? "[TORCH: ON]" : "[TORCH: OFF]");
+        hs_paint();
+        return;
+    case KEY_1: case KEY_2: case KEY_3: case KEY_4: case KEY_5:
+        hs_selected = (uint8_t)(ev->key - KEY_1);
+        hs_dirty |= HS_DIRTY_DECK;
+        hs_paint();
+        ui_enter_page(hs_apps[hs_selected].page);
+        return;
+    default:
+        break;
+    }
+    hs_paint();
 }
 
 static void ui_draw_menu(void) {
@@ -1337,6 +1694,7 @@ static void ui_draw_bt(void) {
 
 static void ui_draw_current(void) {
     switch (ui_page) {
+    case UI_HOME: hs_paint(); break;
     case UI_MENU: ui_draw_menu(); break;
     case UI_DIAG: ug_draw_homescreen(); break;
     case UI_SDFILES: ui_draw_sdfiles(); break;
@@ -1364,6 +1722,15 @@ static int ui_page_is_live(void) {
 }
 
 static void ui_periodic_redraw(void) {
+    if (ui_page == UI_HOME) {
+        if (hs_toast_ticks > 0u) {
+            hs_toast_ticks--;
+            if (hs_toast_ticks == 0u) hs_dirty |= (HS_DIRTY_CLOCK | HS_DIRTY_TELEMETRY);
+        }
+        hs_dirty |= (HS_DIRTY_STATUS | HS_DIRTY_CLOCK | HS_DIRTY_NOWPLAYING);
+        hs_paint();
+        return;
+    }
     if (ui_page_is_live()) {
         ui_draw_current();
     }
@@ -1400,7 +1767,33 @@ static void ui_bt_run(void) {
     }
 }
 
+static void ui_enter_page(uint8_t page) {
+    ui_page = page;
+    ui_confirm = 0u;
+    if (page == UI_SDFILES && !g_sd.present) {
+        (void)sd_init();
+    } else if (page == UI_TORCH) {
+        torch_set(1u);
+    } else if (page == UI_SOUND) {
+        audio_init();
+    } else if (page == UI_BT) {
+        ui_bt_run();
+    } else if (page == UI_CAMERA) {
+        const char *m = "CAM9 RUNNING (USB)...";
+        size_t o = 0;
+        while (m[o]) { ui_status[o] = m[o]; o++; }
+        ui_status[o] = '\0';
+        ui_draw_current();
+        probe_camera_hw4();
+    }
+    ui_draw_current();
+}
+
 static void ui_handle_key(struct kpd_event *ev) {
+    if (ui_page == UI_HOME) {
+        ui_homescreen_on_key(ev);
+        return;
+    }
     if (!ev->pressed) return;
     if (ui_page != UI_MENU && (ev->key == KEY_END || ev->key == KEY_LEFT)) {
         if (ui_page == UI_TORCH) torch_set(0u);
@@ -1411,28 +1804,23 @@ static void ui_handle_key(struct kpd_event *ev) {
     }
     switch (ui_page) {
     case UI_MENU:
+        if (ev->key == KEY_END) {
+            ui_page = UI_HOME;
+            hs_dirty = HS_DIRTY_ALL;
+            ui_draw_current();
+            return;
+        }
         if (ev->key == KEY_UP && ui_sel > 0u) ui_sel--;
         else if (ev->key == KEY_DOWN && ui_sel + 1u < UI_MENU_COUNT) ui_sel++;
         else if (ev->key >= KEY_1 && ev->key <= KEY_9) {
             ui_sel = (uint8_t)(ev->key - KEY_1);
         } else if (ev->key == KEY_OK) {
-            ui_page = (uint8_t)(ui_sel + 1u);   /* pages numbered after MENU */
-            ui_confirm = 0u;
-            if (ui_page == UI_SDFILES && !g_sd.present) {
-                (void)sd_init();
-            } else if (ui_page == UI_TORCH) {
-                torch_set(1u);
-            } else if (ui_page == UI_SOUND) {
-                audio_init();
-            } else if (ui_page == UI_BT) {
-                ui_bt_run();
-            } else if (ui_page == UI_CAMERA) {
-                const char *m = "CAM9 RUNNING (USB)...";
-                size_t o = 0;
-                while (m[o]) { ui_status[o] = m[o]; o++; }
-                ui_status[o] = '\0';
-                probe_camera_hw4();
-            }
+            static const uint8_t menu_pages[] = {
+                UI_DIAG, UI_SDFILES, UI_REGS, UI_SOUND, UI_TORCH,
+                UI_SENSORS, UI_BT, UI_CAMERA, UI_REBOOT
+            };
+            ui_enter_page(menu_pages[ui_sel]);
+            return;
         }
         ui_draw_current();
         break;
