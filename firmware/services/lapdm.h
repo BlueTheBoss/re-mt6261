@@ -51,8 +51,12 @@ typedef struct {
     uint8_t vs;            /* send seq (our Ns) */
     uint8_t vr;            /* expect seq (peer Ns next) */
     uint8_t va;            /* acked up to */
-    uint8_t t200_ms;       /* retransmit timer, ms units x10 below */
+    uint32_t t200_ms;      /* retransmit timer accumulator (ms) */
     uint8_t n200_cnt;      /* retransmits used */
+    uint8_t peer_rnr;      /* peer sent RNR: hold I-frame sends */
+    uint8_t tx_valid;      /* tx_buf holds unacked I-frame */
+    uint8_t tx_len;        /* retained frame length (padded) */
+    uint8_t tx_buf[23];    /* retained I-frame for T200/REJ resend */
     uint8_t total_len;     /* 21 or 23 */
     uint8_t random_pad;    /* 0 = 0x2B pad (stock default) */
     lapdm_send_fn send;
