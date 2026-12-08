@@ -1215,6 +1215,11 @@ int main(void) {
         irq_register_gpt(gpt_tick_isr);
         dbg_stage = 5u;
         boot_usb_log("irq-init");
+#ifdef SCHED_STOP_AFTER_IRQ
+        /* BISECT: fall through to superloop after irq_init only
+         * (IRQs still masked at CPSR level — irq_enable not called). */
+        goto sched_done;
+#endif
         vTaskListsInitialise();
         dbg_stage = 6u;
         if (xTaskCreate(vHeartbeatTask, "HB", SCHED_STACK_HB,  NULL, 2, NULL) == pdPASS) cmask |= 1u;
@@ -1243,6 +1248,7 @@ int main(void) {
         boot_usb_log("scheduler-returned");
     }
 #endif
+sched_done: ;
     {
         uint32_t last_hb = gpt4_now();
         uint32_t last_bat = gpt4_now();
