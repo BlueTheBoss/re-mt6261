@@ -33,6 +33,8 @@ __attribute__((naked, used)) void vPortSWIHandler(void) {
     __asm__ volatile (
         ".arm\n"
         "stmfd sp!, {r0-r12, lr}\n"
+        "mrs r12, SPSR\n"
+        "stmfd sp!, {r12}\n"          /* per-task SPSR (audit B1) */
         "ldr r0, =pxCurrentTCB\n"
         "ldr r0, [r0]\n"
         "str sp, [r0]\n"
@@ -50,6 +52,8 @@ __attribute__((naked, used)) void vPortSWIHandler(void) {
         "ldr r0, [r0]\n"
         "ldr sp, [r0]\n"
         "ldmfd sp!, {r0-r12, lr}\n"
+        "ldr r12, [sp], #4\n"
+        "msr SPSR, r12\n"
         "movs pc, lr\n"
         ".ltorg\n"
         ".thumb\n"
@@ -98,6 +102,7 @@ __attribute__((naked)) void portEnableInterrupts(void) {
 StackType_t *pxPortInitialiseStack(StackType_t *pxTopOfStack,
                                    TaskFunction_t pxTaskCode,
                                    void *pvParameters) {
+    pxTopOfStack--; *pxTopOfStack = (StackType_t)0x33u;         /* SPSR: SVC+Thumb, IRQ on (audit B1) */
     pxTopOfStack--; *pxTopOfStack = (StackType_t)pxTaskCode;    /* lr = task_entry */
     pxTopOfStack--; *pxTopOfStack = (StackType_t)0xDEADBEEFu;   /* r12 */
     pxTopOfStack--; *pxTopOfStack = (StackType_t)0xCCCCCCCCu;   /* r11 */
@@ -126,9 +131,9 @@ __attribute__((naked, used)) void vPortStartFirstTask(void) {
         "ldr r0, =pxCurrentTCB\n"
         "ldr r0, [r0]\n"
         "ldr sp, [r0]\n"
-        "mov r1, #0x33\n"           /* SPSR: SVC mode (0x13) + Thumb (0x20), IRQ/FIQ on */
-        "msr spsr, r1\n"
         "ldmfd sp!, {r0-r12, lr}\n"
+        "ldr r12, [sp], #4\n"
+        "msr SPSR, r12\n"
         "movs pc, lr\n"
         ".ltorg\n"
         ".thumb\n"

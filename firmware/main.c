@@ -688,6 +688,7 @@ static void handle_usb_cmd(void) {
     static uint8_t len = 0u;
     while (usb_available()) {
         int c = usb_getc();
+        if (c < 0) break;
         if (c == '\r') {
             continue;
         }

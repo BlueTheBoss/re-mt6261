@@ -495,8 +495,10 @@ int usb_available(void) {
 }
 
 int usb_getc(void) {
+    uint32_t guard = 1000000u;
     while (recv_size == 0) {
         usb_poll();
+        if (--guard == 0u) return -1;   /* bounded (audit B6) */
     }
     recv_size--;
     return (int)recv_bfr[recv_offset++];

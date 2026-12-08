@@ -145,6 +145,17 @@ fault_save:
     str     r2, [r1, #12]                 /* pc (same as lr) */
     mov     r2, r13
     str     r2, [r1, #16]                 /* sp at fault entry */
+    /* Enable WDT (LENGTH + MODE key) then software-reset, so the
+     * reset actually fires even though boot disabled the WDT;
+     * next boot's homescreen shows CLR/CPC (audit B2). */
+    ldr     r1, =0xA0030004
+    ldr     r2, =0x1FE8
+    str     r2, [r1]                    /* LENGTH = (255<<5)|8 */
+    ldr     r1, =0xA0030000
+    ldr     r2, [r1]
+    orr     r2, r2, #0x2200
+    orr     r2, r2, #1
+    str     r2, [r1]                    /* MODE key 0x22 + enable */
     /* WDT software reset (BootROM/fernly key at 0xA003001C). */
     ldr     r2, =0x1209
     ldr     r1, =0xA003001C

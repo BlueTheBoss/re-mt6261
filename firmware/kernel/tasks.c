@@ -56,15 +56,14 @@ __attribute__((used)) void vTaskSwitchContext(void) {
          * since the last check (prevents double-counting when
          * GPT1 delivery works). */
         {
+            /* IRQ is masked by the SWI handler for the whole switch,
+             * so no double-count with the GPT1 ISR is possible here:
+             * increment unconditionally per 5 ms GPT4 poll (audit B5). */
             static uint32_t ulLastTickPoll = 0u;
-            static TickType_t xLastSeenTick = 0u;
             uint32_t now = GPT4_DAT;
             if ((uint32_t)(now - ulLastTickPoll) >= 5u * GPT4_TICKS_MS) {
                 ulLastTickPoll = now;
-                if (xTickCount == xLastSeenTick) {
-                    (void)xTaskIncrementTick();
-                }
-                xLastSeenTick = xTickCount;
+                (void)xTaskIncrementTick();
             }
         }
     }
