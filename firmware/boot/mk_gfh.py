@@ -69,8 +69,8 @@ def main() -> int:
         fail(f"{raw_path} does not start with an ARM branch (0x{entry:08x})")
 
     total_len = len(hdr) + len(payload)
-    if total_len > 0x2AB000:
-        fail(f"wrapped image (0x{total_len:x}) exceeds the 0x00A000..0x2B5000 slot")
+    if total_len > 0x210000:
+        fail(f"wrapped image (0x{total_len:x}) exceeds the 0x00A000..0x2B0000 slot (settings pool reserved above)")
 
     # Update FILE_INFO.file_len at offset 0x20 (little-endian uint32)
     struct.pack_into("<I", hdr, 0x20, total_len)

@@ -8,6 +8,7 @@
 #include "hal/keypad.h"
 #include "services/ui_app.h"
 #include "hal/torch.h"
+#include "hal/nor.h"
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
 #include "hal/headset.h"
 #endif
@@ -100,7 +101,9 @@ static void wdt_kick(void) {
 
 static void backlight_set(uint8_t level) {
     bl_level = level;
-    lcd_backlight_set(level);   /* hal/lcd.c */
+#ifndef RAM_SCHED_TEST
+    lcd_backlight_set(level);   /* hal/lcd.c (not linked in ram-sched) */
+#endif
 }
 
 
@@ -604,6 +607,17 @@ static void usb_handle_line(const char *line) {
         addr &= ~3u;
         usb_printf("[0x%08X]=0x%08X\n", (uint32_t)addr, (uint32_t)REG32(addr));
 #ifndef RAM_SCHED_TEST
+    } else if (line[0] == 'n' && line[1] == '\0') {
+        /* NOR pool probe (read-only): JEDEC + first 64B of settings pool */
+        uint8_t buf[64];
+        usb_printf("NOR jedec=%06X pool0:", (unsigned)nor_jedec());
+        if (nor_read(NOR_POOL_OFF, buf, sizeof(buf)) == 0) {
+            for (uint32_t i = 0; i < sizeof(buf); i++) {
+                usb_printf(" %02X", (uint32_t)buf[i]);
+                if ((i & 15u) == 15u) usb_puts("\n  ");
+            }
+        }
+        usb_puts("\n");
     } else if (line[0] == 't' && line[1] == '\0') {
         torch_toggle();
         usb_printf("TORCH=%u\n", (uint32_t)torch_get());
@@ -738,6 +752,8 @@ int main(void) {
     /* Un-gate only required clocks (LCD, SLCD, DMA, USB, PWM, GPT) */
     CLKGATE_CTL0_CLR = CLKGATE_CTL0_LCD | CLKGATE_CTL0_SLCD;
     CLKGATE_CTL1_CLR = CLKGATE_CTL1_DMA | CLKGATE_CTL1_USB;
+    CLKGATE_CTL0_SET = CLKGATE_CTL0_SLCD;   /* unused in prod: keep gated (perf audit #8) */
+    CLKGATE_CTL1_SET = CLKGATE_CTL1_DMA;    /* LCD ROI-DMA unused in prod (dma_dead=1) */
     CLKGATE_CTL2_CLR = CLKGATE_CTL2_PWM | CLKGATE_CTL2_GPT | CLKGATE_CTL2_AUXADC;
     GPT4_CON = 1u;
     uint32_t t0 = gpt4_now();

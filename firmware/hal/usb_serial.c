@@ -495,10 +495,11 @@ int usb_available(void) {
 }
 
 int usb_getc(void) {
-    uint32_t guard = 1000000u;
+    /* GPT4-timeboxed (audit B6/perf #13): ~5 ms max spin. */
+    uint32_t t0 = GPT4_DAT;
     while (recv_size == 0) {
         usb_poll();
-        if (--guard == 0u) return -1;   /* bounded (audit B6) */
+        if ((uint32_t)(GPT4_DAT - t0) >= 5u * GPT4_TICKS_MS) return -1;
     }
     recv_size--;
     return (int)recv_bfr[recv_offset++];

@@ -378,7 +378,9 @@ int sd_init(void) {
         /* Try IOCON[7:0] combinations without blocking */
         static uint32_t sec32[128];   /* static: see parse_fat32 note */
         uint8_t *sec = (uint8_t *)sec32;
+        uint32_t fb_t0 = GPT4_DAT;
         for (uint16_t lo = 1u; lo <= 255u; lo++) {
+            if ((uint32_t)(GPT4_DAT - fb_t0) > 200u * GPT4_TICKS_MS) break;  /* timebox (perf #12) */
             MSDC_IOCON = (MSDC_IOCON & ~0xFFu) | (uint32_t)lo;
             int rr = sd_read_sector(0u, sec);
             if (rr == 0 && rd16(&sec[510]) == 0xAA55u) {

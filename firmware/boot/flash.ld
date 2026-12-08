@@ -5,7 +5,7 @@ ENTRY(_start)
 
 MEMORY
 {
-    FLASH (rx) : ORIGIN = 0x1000A5B0, LENGTH = 0x002AA250
+    FLASH (rx) : ORIGIN = 0x1000A5B0, LENGTH = 0x0020AA50   /* ends 0x2B0000: settings pool reserved above */
     /* MT6261 BROM SYSRAM ceiling is 0x7000B000 */
     SRAM  (rwx) : ORIGIN = 0x70008000, LENGTH = 0x00003000
 }
@@ -54,3 +54,4 @@ SECTIONS
     _stack_und_top = _stack_abt_top - 128;
 }
 ASSERT((_stack_top - _noinit_end) >= 200, "Insufficient SRAM for stack");
+ASSERT(_start == 0x1000A5B0, ".text start drifted from GFH entry (alignment bug class)");

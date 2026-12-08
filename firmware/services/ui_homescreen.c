@@ -213,7 +213,55 @@ static void homescreen_timer_cb(void *param) {
         }
     }
 
-    s_dirty |= (DIRTY_NOWPLAYING | DIRTY_STATUS | DIRTY_CLOCK);
+    /* Value-gated dirty marking (perf audit #2): only repaint regions
+     * whose values changed since last paint. */
+    {
+        static char last_hhmm[8] = "";
+        static char last_date[16] = "";
+        static uint8_t last_batsegs = 0xFFu;
+        static int last_sd = -1;
+        static int last_aux = -1;
+        static char last_title[24] = "";
+        static uint8_t last_pct = 0xFFu;
+        static uint8_t last_playing = 0xFFu;
+        static uint8_t last_bands[8] = {0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu};
+        char hhmm[8] = "12:00";
+        char date[16] = "";
+        if (s_hal.get_time_str) s_hal.get_time_str(hhmm, date);
+        uint8_t bat = s_hal.get_battery_pct ? s_hal.get_battery_pct() : 85;
+        uint8_t segs = (bat >= 80u) ? 4u : (bat >= 55u) ? 3u :
+                       (bat >= 30u) ? 2u : (bat >= 10u) ? 1u : 0u;
+        int sd = s_hal.is_sd_mounted ? 1 : 0;
+        int aux = s_hal.is_aux_connected ? 1 : 0;
+        int time_changed = 0;
+        for (int i = 0; i < 8; i++) if (hhmm[i] != last_hhmm[i]) time_changed = 1;
+        for (int i = 0; i < 16; i++) if (date[i] != last_date[i]) time_changed = 1;
+        if (time_changed || segs != last_batsegs || sd != last_sd || aux != last_aux) {
+            s_dirty |= DIRTY_STATUS;
+            if (time_changed) s_dirty |= DIRTY_CLOCK;
+        }
+        for (int i = 0; i < 8; i++) last_hhmm[i] = hhmm[i];
+        for (int i = 0; i < 16; i++) last_date[i] = date[i];
+        last_batsegs = segs;
+        last_sd = sd;
+        last_aux = aux;
+
+        char title[24] = "SYS IDLE // READY";
+        uint8_t pct = 0u;
+        uint8_t bands[8] = {1, 2, 1, 2, 1, 2, 1, 1};
+        uint8_t playing = (s_hal.audio_is_playing && s_hal.audio_is_playing()) ? 1u : 0u;
+        if (s_hal.audio_get_track) s_hal.audio_get_track(title, &pct, bands);
+        int np_changed = (playing != last_playing || pct != last_pct);
+        for (int i = 0; i < 24; i++) if (title[i] != last_title[i]) np_changed = 1;
+        for (int i = 0; i < 8; i++) if (bands[i] != last_bands[i]) np_changed = 1;
+        if (np_changed) {
+            s_dirty |= DIRTY_NOWPLAYING;
+            for (int i = 0; i < 24; i++) last_title[i] = title[i];
+            for (int i = 0; i < 8; i++) last_bands[i] = bands[i];
+            last_pct = pct;
+            last_playing = playing;
+        }
+    }
     homescreen_paint();
 }
 
