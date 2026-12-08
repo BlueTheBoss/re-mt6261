@@ -107,7 +107,12 @@ RX overrun handling is a TODO (audit P6-adjacent).
    Expect `[IRQ] …` → `wrote0` → `vectors` → `gpt-started`, then
    heartbeat. Hang at wrote0 ⇒ EMI transplant from step 1.
 4. **END key**: press END — watch for `KPD end dn/up` (polarity).
+   **DONE: works, polarity active-high correct** (paired dn/up in
+   os_log; key 5 also verified).
 5. **Headset**: insert/remove — watch `HS=1/0` transitions.
+   **DONE: `HS:` homescreen field goes 1 on insert** (0 on remove
+   per earlier DIN1 probe). Live `HS=` serial prints also emitted
+   on change.
 6. **LCD DMA**: watch homescreen redraws (2 s) for corruption.
 7. **Camera cam10**: not yet written (dispatch was pruned). Write
    it using `hal/i2c.c` + `+0x0C` status sampling, then flash-test.
