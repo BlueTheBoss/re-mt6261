@@ -1200,7 +1200,7 @@ int main(void) {
     dbg_stage = 4u;
     boot_usb_log("superloop");
 
-#if defined(FLASH_BUILD) && defined(ENABLE_SCHEDULER)
+#if defined(FLASH_BUILD) && defined(ENABLE_SCHEDULER) && !defined(SCHED_RUNTIME_OFF)
     /* ---- FreeRTOS startup (opt-in: RAM-sched test target only) ----
      * irq_init() wedges on the PSRAM vector copy in flash boot too
      * (observed: homescreen then no USB). Default flash boot goes
