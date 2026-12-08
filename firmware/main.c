@@ -752,7 +752,8 @@ int main(void) {
     /* Un-gate only required clocks (LCD, SLCD, DMA, USB, PWM, GPT) */
     CLKGATE_CTL0_CLR = CLKGATE_CTL0_LCD | CLKGATE_CTL0_SLCD;
     CLKGATE_CTL1_CLR = CLKGATE_CTL1_DMA | CLKGATE_CTL1_USB;
-    CLKGATE_CTL0_SET = CLKGATE_CTL0_SLCD;   /* unused in prod: keep gated (perf audit #8) */
+    /* SLCD clock NOT re-gated: suspect in 2026-12-08 white-screen HW report
+     * (stock ungates LCD|SLCD together; leave SLCD running until proven) */
     CLKGATE_CTL1_SET = CLKGATE_CTL1_DMA;    /* LCD ROI-DMA unused in prod (dma_dead=1) */
     CLKGATE_CTL2_CLR = CLKGATE_CTL2_PWM | CLKGATE_CTL2_GPT | CLKGATE_CTL2_AUXADC;
     GPT4_CON = 1u;
@@ -809,7 +810,7 @@ int main(void) {
 #endif
 
 #ifndef RAM_SCHED_TEST
-    (void)lcd_read_id();
+    os_log("LCD", "panel=%u id=%04X", (unsigned)panel, (unsigned)lcd_read_id());   /* diag: white-screen bisect */
     uint8_t pin47 = lcd_read_gpio47();
     (void)pin47;
 #endif

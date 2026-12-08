@@ -192,10 +192,11 @@ uint16_t lcd_read_id(void) {
  * the bus returns an implausible value (no panel response).
  */
 static lcd_panel_t lcd_detect_panel(void) {
+    /* Single ID read + GPIO47 fallback = the HW-proven path. The F14
+     * retry (2nd read) was reverted 2026-12-08: on a transient implausible
+     * first read it could accept garbage and run the GC9106 seq on an
+     * ST7735S panel (white screen). Explicit 0x9108 check kept. */
     uint16_t id = lcd_read_id();
-    if (id == 0x0000u || id == 0xFFFFu) {
-        id = lcd_read_id();   /* stock retries (max 2): one transient bad read must not pick the wrong panel (F14) */
-    }
     if (id == 0x89F0u) {
         return LCD_PANEL_ST7735S;
     }
@@ -306,8 +307,7 @@ static const uint8_t st7735s_init_seq[] = {
     0x35u, 1u, 0x00u,
     0x3Au, 1u, 0x05u,
     15u,   LCD_SEQ_DELAY,
-    0x29u, 0u,   /* DISPLAY ON (stock seqs end with 0x29; main re-sends harmlessly) */
-};
+};   /* no 0x29 here: main calls lcd_display_on() after GRAM clear + first draw (HW-proven flow) */
 
 static const uint8_t gc9106_init_seq[] = {
     0xFEu, 0u,
@@ -330,8 +330,7 @@ static const uint8_t gc9106_init_seq[] = {
     0xFFu, 0u,
     0x11u, 0u,
     120u,  LCD_SEQ_DELAY,
-    0x29u, 0u,   /* DISPLAY ON */
-};
+};   /* DISPLAY ON after GRAM clear, via lcd_display_on() (see ST seq note) */
 
 static void lcd_apply_panel(lcd_panel_t panel) {
     if (panel == LCD_PANEL_GC9106) {

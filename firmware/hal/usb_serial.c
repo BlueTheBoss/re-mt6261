@@ -169,18 +169,12 @@ static void usb_ep0_service_inner(void) {
         USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SSETUPEND;
         ep0_state = 0u;
     }
-    /* Apply SET_ADDRESS only after the status packet's INPKTRDY has been
-     * seen set-then-clear (applying it early can wedge enumeration on
-     * stricter hosts — bug hunt F6). addr_seen_pkt tracks the set phase. */
-    if (pending_addr != 0u) {
-        if (csr & USB_EP0_CSR_INPKTRDY) {
-            addr_seen_pkt = 1u;
-        } else if (addr_seen_pkt) {
-            USB_CTRL_FADDR = pending_addr;
-            pending_addr = 0u;
-            addr_seen_pkt = 0u;
-        }
-    }
+    if (pending_addr != 0u && !(csr & USB_EP0_CSR_INPKTRDY)) {
+        USB_CTRL_FADDR = pending_addr;
+        pending_addr = 0u;
+        addr_seen_pkt = 0u;
+    }   /* NOTE: set-then-clear staging (F6) broke enumeration on the test
+           host 2026-12-08 (no ttyACM); immediate apply restored. */
 
     if (ep0_state == 1u) {
         if (!(csr & USB_EP0_CSR_INPKTRDY)) {
