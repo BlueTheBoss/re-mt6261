@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include "hal/sd.h"
 #include "hal/mt6261.h"
 #include "services/log.h"
@@ -52,11 +53,12 @@ static void msdc_set_clock(uint8_t sclkf) {
 
 /* resp_type: 0=none, 1=R1/R6/R7 (48-bit), 2=R2 (136-bit), 3=R3 (48-bit no CRC), 7=R1b */
 static int sdc_cmd(uint8_t cmd, uint32_t arg, uint8_t resp_type, uint16_t blk_len, uint8_t is_read) {
-    uint32_t g = 200000u;
-    while ((SDC_STA & 0x01u) && g > 0u) { /* SDCBUSY */
-        g--;
+    /* GPT4-timeboxed waits (10 ms): iteration-count timeouts vary ~10x
+     * with CPU clock (audit round 3). */
+    uint32_t t0 = GPT4_DAT;
+    while ((SDC_STA & 0x01u) && (uint32_t)(GPT4_DAT - t0) < 10u * GPT4_TICKS_MS) {
     }
-    if (g == 0u) return -1;
+    if (SDC_STA & 0x01u) return -1;   /* SDCBUSY */
 
     (void)SDC_CMDSTA;
     (void)SDC_DATSTA;
@@ -77,15 +79,14 @@ static int sdc_cmd(uint8_t cmd, uint32_t arg, uint8_t resp_type, uint16_t blk_le
     }
     SDC_CMD = c;
 
-    g = 300000u;
     uint32_t sta = 0u;
-    while (g > 0u) {
-        g--;
+    t0 = GPT4_DAT;
+    while ((uint32_t)(GPT4_DAT - t0) < 10u * GPT4_TICKS_MS) {
         sta = SDC_CMDSTA;
         if (sta & 0x07u) break; /* CMDRDY | CMDTO | RSPCRCERR */
     }
-    if (g == 0u || (sta & 0x02u)) {
-        if (g == 0u) os_log("SD", "c%u TO s=%04X cs=%04X ds=%04X", (uint32_t)cmd, SDC_STA & 0xFFFFu, SDC_CMDSTA & 0xFFFFu, SDC_DATSTA & 0xFFFFu);
+    if ((sta & 0x02u) || !(sta & 0x07u)) {
+        if (!(sta & 0x07u)) os_log("SD", "c%u TO s=%04X cs=%04X ds=%04X", (uint32_t)cmd, SDC_STA & 0xFFFFu, SDC_CMDSTA & 0xFFFFu, SDC_DATSTA & 0xFFFFu);
         return -2; /* timeout */
     }
     if ((sta & 0x04u) && resp_type != 3u) return -3; /* CRC error */
@@ -192,6 +193,7 @@ __attribute__((unused)) static int sd_read_sector_dma(uint32_t lba, uint8_t *buf
 }
 
 int sd_read_sector(uint32_t lba, uint8_t *buf512) {
+    if (buf512 == NULL) return -2;
     if (!g_sd.present) return -1;
     g_sd.sta = MSDC_STA;
     /* PIO is the production path (HW-verified: mounted, files
@@ -289,6 +291,8 @@ static void parse_fat32(void) {
 int sd_init(void) {
     g_sd.present = 0u;
     g_sd.mounted = 0u;
+    g_sd.sig = 0u;
+    g_sd.w0 = 0u;
     g_sd.sdhc = 0u;
     g_sd.err = 0u;
     g_sd.mb_total = 0u;
@@ -303,8 +307,8 @@ int sd_init(void) {
      * (MODE4 nibbles0-4). Previously muxed GPIO25-27 (camera pins) —
      * harmless only because lcd.c sets MODE(24)/(32)=0x11111111 at boot;
      * align to stock so sd_init does not depend on LCD init order. */
-    GPIO_MODE(24u) |= (1u << 28);
-    GPIO_MODE(32u) |= 0x00011111u;
+    GPIO_MODE(24u) = (GPIO_MODE(24u) & ~(0xFu << 28)) | (1u << 28);
+    GPIO_MODE(32u) = (GPIO_MODE(32u) & ~0xFFFFFu) | 0x00011111u;
     sd_delay_us(5000u);
 
     /* 2. Soft-reset MSDC0 (bit 1 = RST) and set ~400 kHz init clock */
@@ -377,6 +381,27 @@ int sd_init(void) {
     msdc_set_clock(64u);
     g_sd.present = 1u;
     g_sd.iocon_lo = 0u;
+    /* Clock trial (audit round 3): fastest divider whose sector-0 read
+     * verifies the 0xAA55 signature; fall back to 64 on any failure.
+     * At divider 64 a sector read costs ~2.6-10 ms; the fastest working
+     * divider should be 10-60x quicker. SDC_CFG bit16 kept set (stock). */
+    {
+        static const uint8_t divs[5] = {32u, 16u, 8u, 4u, 2u};
+        static uint32_t sec32[128];
+        uint8_t *sec = (uint8_t *)sec32;
+        uint8_t chosen = 64u;
+        for (uint32_t i = 0; i < 5u; i++) {
+            msdc_set_clock(divs[i]);
+            if (sd_read_sector(0u, sec) == 0 && rd16(&sec[510]) == 0xAA55u) {
+                chosen = divs[i];
+                break;
+            }
+        }
+        if (chosen == 64u) {
+            msdc_set_clock(64u);
+        }
+        os_log("SDCLK", "div=%u", (uint32_t)chosen);
+    }
 
     parse_fat32();
     /* NOTE (bug hunt F3): the old IOCON[7:0] brute-force (255 CMD17
@@ -392,10 +417,11 @@ int sd_init(void) {
     } else {
         os_log("SD", "OK %uMB sdhc=%u", g_sd.mb_total, (uint32_t)g_sd.sdhc);
     }
-    return 0;
+    return g_sd.err ? -6 : 0;   /* was unconditional 0: API lied on mount failure */
 }
 
 int sd_read_file_head(uint8_t file_idx, uint8_t *buf512) {
+    if (buf512 == NULL) return -2;
     if (!g_sd.mounted || file_idx >= g_sd.file_cnt) return -1;
     uint32_t clus = g_sd.files[file_idx].first_clus;
     if (clus < 2u) return -2;

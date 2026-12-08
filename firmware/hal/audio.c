@@ -135,7 +135,7 @@ void audio_beep(uint16_t freq_hz, uint16_t dur_ms) {
         }
     }
 
-    PMU_SPK_CON0 |= SPK_CON0_EN;
+    audio_mute();   /* amp was left ON forever after every tone (audit) */
 }
 
 /* Short square-wave "tick" for key feedback (~2 ms, 1 kHz). */
@@ -151,7 +151,7 @@ void audio_click(void) {
         while ((uint32_t)(GPT4_DAT - t0) < 13000u && guard--) {
         }
     }
-    PMU_SPK_CON0 |= SPK_CON0_EN;
+    PMU_SPK_CON0 &= (uint16_t)~SPK_CON0_EN;   /* amp off, stay initialized for fast re-click */
 }
 
 /* Plug/unplug notification: rising two-note chirp, falling single note. */
@@ -175,11 +175,14 @@ void audio_chime(void) {
  * whether the analog writes actually stuck. */
 void audio_selftest(void) {
     audio_init();
+    /* Stock order: amp EN first (domain accepts writes only when on),
+     * then CON3/6/7, then volume. Was reversed (audit round 3). */
+    PMU_SPK_CON0 = (uint16_t)((PMU_SPK_CON0 & (uint16_t)~SPK_VOL_MASK) |
+                              SPK_CON0_EN | (uint16_t)((spk_vol & 3u) << 4));
+    audio_delay_ms(5u);
     PMU_SPK_CON3 = (uint16_t)((PMU_SPK_CON3 & (uint16_t)~0x48FFu) | 0x4800u);
     PMU_SPK_CON6 = (uint16_t)((PMU_SPK_CON6 & (uint16_t)~0x0F00u) | 0x0800u);
     PMU_SPK_CON7 |= 0x0100u;
-    PMU_SPK_CON0 = (uint16_t)((PMU_SPK_CON0 & (uint16_t)~SPK_VOL_MASK) |
-                              SPK_CON0_EN | (uint16_t)((spk_vol & 3u) << 4));
     audio_delay_ms(5u);
 
     usb_printf("SPK CON0=%04X CON3=%04X CON6=%04X CON7=%04X CG0=%04X\n",

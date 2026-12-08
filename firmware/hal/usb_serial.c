@@ -10,6 +10,8 @@ static int recv_size = 0;
 static int recv_offset = 0;
 static int send_cur = 0;
 static uint8_t tx_online = 0;
+static uint32_t usb_flush_drop_cnt = 0, usb_flush_drop_bytes = 0;   /* diag: silent-loss counters (audit r3) */
+static uint32_t usb_rx_drop_cnt = 0, usb_rx_drop_bytes = 0;
 
 #if defined(FLASH_BUILD)
 static uint8_t usb_configured = 0;
@@ -259,6 +261,11 @@ static void usb_ep0_service_inner(void) {
             USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY;
             ep0_start_tx(z2, 2u, wLen);
             return;
+        } else if (bReq == 0x0Bu || bReq == 0x01u || bReq == 0x03u) {
+            /* SET_INTERFACE / CLEAR_FEATURE / SET_FEATURE: no-op success
+             * (was stall; Linux tolerates, stricter hosts may not) */
+            USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY | USB_EP0_CSR_DATAEND;
+            return;
         }
     } else if ((bmReq & 0x60u) == 0x20u) {
         /* CDC Class Requests */
@@ -271,7 +278,7 @@ static void usb_ep0_service_inner(void) {
             ep0_start_tx(line_coding, 7u, wLen);
             return;
         } else if (bReq == 0x22u) { /* SET_CONTROL_LINE_STATE */
-            if (wVal & 1u) tx_online = 1u;
+            tx_online = (wVal & 1u) ? 1u : 0u;   /* DTR clear parks TX (was set-only) */
             USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY | USB_EP0_CSR_DATAEND;
             return;
         }
@@ -311,6 +318,8 @@ void usb_flush(void) {
         timeout--;
     }
     if (timeout == 0u) {
+        usb_flush_drop_cnt++;
+        usb_flush_drop_bytes += (uint32_t)send_cur;
         USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_FLUSHFIFO;
 #if !defined(FLASH_BUILD)
         tx_online = 0u;
@@ -336,8 +345,11 @@ static void usb_receive_packet(void) {
         cnt = (uint16_t)sizeof(recv_bfr);
     }
 
-    /* Never overwrite an unread packet: drain-and-drop instead (F6). */
-    int unread = (recv_size > recv_offset) ? 1 : 0;
+    /* Never overwrite an unread packet: drain-and-drop instead (F6).
+     * Unread iff bytes remain (recv_size is remaining-count, decremented
+     * by usb_getc — the old recv_size>recv_offset test was wrong in the
+     * packet's second half). */
+    int unread = (recv_size > 0) ? 1 : 0;
     for (uint16_t i = 0; i < cnt; i++) {
         uint8_t b = REG8(USB_CTRL_EP1_FIFO_DB0);
         if (!unread) recv_bfr[i] = b;
@@ -349,6 +361,9 @@ static void usb_receive_packet(void) {
 #if defined(FLASH_BUILD)
         usb_rx_cnt += (uint32_t)cnt;
 #endif
+    } else {
+        usb_rx_drop_cnt++;
+        usb_rx_drop_bytes += (uint32_t)cnt;
     }
 
     USB_CTRL_EP_OUTCSR1 = 0u;
@@ -625,5 +640,10 @@ void usb_debug_dump(void) {
                (uint32_t)USB_CTRL_EP_INCSR1, (uint32_t)USB_CTRL_EP_INCSR2,
                (uint32_t)USB_CTRL_EP_OUTCSR1, (uint32_t)USB_CTRL_EP_COUNT1,
                usb_rst_cnt, usb_ep0_cnt, usb_tx_cnt, usb_rx_cnt);
+    usb_printf("USBQ pend=%u ep0st=%u cur=%u rem=%d fldrop=%u/%u rxdrop=%u/%u\n",
+               (uint32_t)pending_addr, (uint32_t)ep0_state,
+               (uint32_t)send_cur, recv_size,
+               usb_flush_drop_cnt, usb_flush_drop_bytes,
+               usb_rx_drop_cnt, usb_rx_drop_bytes);
 }
 #endif

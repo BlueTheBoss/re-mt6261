@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include "hal/lcd.h"
 #include "hal/mt6261.h"
 
@@ -45,7 +46,7 @@ void lcd_write_rgb565(uint8_t hi, uint8_t lo) {
 
 __attribute__((section(".ramfunc")))
 void lcd_push_pixels(const uint16_t *px, uint32_t count) {
-    if (count == 0u) return;
+    if (px == NULL || count == 0u) return;
     lcd_sif_wait();
     while (count--) {
         uint16_t c = *px++;
@@ -162,6 +163,7 @@ uint8_t lcd_read_gpio47(void) {
 }
 
 void lcd_read_reg(uint8_t cmd, uint8_t *out, uint8_t n) {
+    if (out == NULL) return;
     lcd_sif_wait();
     LCD_SIF_CS &= ~(1u << 24);
     LCD_SIF_RDCTL &= ~1u;
@@ -192,21 +194,16 @@ uint16_t lcd_read_id(void) {
  * the bus returns an implausible value (no panel response).
  */
 static lcd_panel_t lcd_detect_panel(void) {
-    /* Single ID read + GPIO47 fallback = the HW-proven path. The F14
-     * retry (2nd read) was reverted 2026-12-08: on a transient implausible
-     * first read it could accept garbage and run the GC9106 seq on an
-     * ST7735S panel (white screen). Explicit 0x9108 check kept. */
+    /* Known IDs win outright. Implausible (0/FFFF/garbage): ONE retry;
+     * if still implausible, GPIO47 strap fallback (never a blind GC9106
+     * fallthrough — that class caused the 2026-12-08 white screen). */
     uint16_t id = lcd_read_id();
-    if (id == 0x89F0u) {
-        return LCD_PANEL_ST7735S;
-    }
-    if (id == 0x9108u) {
-        return LCD_PANEL_GC9106;   /* GC9106 valid ID, explicit */
-    }
-    if (id == 0x0000u || id == 0xFFFFu) {
-        return lcd_read_gpio47() ? LCD_PANEL_GC9106 : LCD_PANEL_ST7735S;
-    }
-    return LCD_PANEL_GC9106;
+    if (id == 0x89F0u) return LCD_PANEL_ST7735S;
+    if (id == 0x9108u) return LCD_PANEL_GC9106;
+    id = lcd_read_id();
+    if (id == 0x89F0u) return LCD_PANEL_ST7735S;
+    if (id == 0x9108u) return LCD_PANEL_GC9106;
+    return lcd_read_gpio47() ? LCD_PANEL_GC9106 : LCD_PANEL_ST7735S;
 }
 
 static void lcd_init_interface(lcd_panel_t panel) {
@@ -430,14 +427,19 @@ static int lcd_dma_blit(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint32
      * the next blit aborts the active DMA transfer mid-flight. */
     uint32_t t_start = gpt4_now();
     uint32_t guard = 4096u;
+    int saw_busy = 0;
     while ((uint32_t)(gpt4_now() - t_start) < 8u && guard--) {
+        if (LCD_STA & 1u) saw_busy = 1;
     }
     guard = 1000000u;
     while ((LCD_STA & 1u) &&
            (uint32_t)(gpt4_now() - t_start) < (10u * GPT4_TICKS_MS) &&
            guard--) {
+        saw_busy = 1;
     }
-    if (LCD_STA & 1u) {
+    /* Never-asserted BUSY (clock gated / engine dead) must FAIL, not
+     * false-succeed: the old code returned 0 in exactly that case. */
+    if (!saw_busy || (LCD_STA & 1u)) {
         dma_timeout_cnt++;
         dma_dead = 1u;
         LCD_START = 1u;
@@ -634,6 +636,8 @@ void lcd_draw_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg, uin
 }
 
 void lcd_draw_string(uint16_t x, uint16_t y, const char *s, uint16_t fg, uint16_t bg, uint8_t scale) {
+    if (s == NULL) return;
+    if (scale == 0u) scale = 1u;
     uint16_t cx = x;
     while (*s) {
         if (*s == '\n') {
@@ -651,7 +655,8 @@ void lcd_draw_string(uint16_t x, uint16_t y, const char *s, uint16_t fg, uint16_
 static uint8_t lcd_bl_level = 4u;
 
 void lcd_backlight_set(uint8_t level) {
-    lcd_bl_level = level;
+    lcd_bl_level = (uint8_t)(level & 0x7u);   /* stored==HW (was unclamped) */
+    level = lcd_bl_level;
     for (uint32_t i = 0; i < PMU_ISINK_CHANNELS; i++) {
         uint16_t v = PMU_ISINK_CON0(i);
         v &= (uint16_t)~0x0071u;

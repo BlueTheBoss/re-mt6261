@@ -103,7 +103,9 @@ int i2c_hw_write(uint8_t slave_byte, const uint8_t *buf, uint32_t len) {
 }
 
 int i2c_hw_read(uint8_t slave_byte, uint8_t *buf, uint32_t len) {
-    if (buf == NULL || len == 0u || len > 0xFFFFu) return -2;   /* read len counts bytes clocked, not FIFO pushes */
+    /* Cap reads at the (unproven) FIFO push bound too: beyond FIFO depth
+     * pops return stale bytes as success (audit round 3). */
+    if (buf == NULL || len == 0u || len > I2C_MAX_PUSH) return -2;
     i2c_common_setup();
     I2C_RXCFG48 = (uint16_t)((I2C_RXCFG48 & (uint16_t)~0x7701u) |
                              (7u << 12) | 1u);

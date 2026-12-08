@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include "hal/fm.h"
 #include "hal/mt6261.h"
 
@@ -17,10 +18,13 @@
 #define FSPI_RST48  REG16(FSPI_BASE + 0x48u)
 
 static void fm_delay(uint32_t n) {
-    /* ~1us per iteration at 26 MHz, very rough. */
-    volatile uint32_t loops = n * 26u;
-    while (loops > 0u) {
-        loops--;
+    /* GPT4-timed (26 ticks/us nominal; stock delay units assumed us):
+     * clock-independent, unlike the old iteration-count loop which ran
+     * ~7x fast at 260 MHz (audit round 3). */
+    uint32_t ticks = n * 26u;
+    uint32_t t0 = GPT4_DAT;
+    uint32_t guard = ticks * 8u + 1024u;
+    while ((uint32_t)(GPT4_DAT - t0) < ticks && guard--) {
     }
 }
 
@@ -33,6 +37,7 @@ static int fspi_spin(void) {
 }
 
 int fspi_read_ex(uint8_t reg, uint16_t *out) {
+    if (out == NULL) return -2;
     FSPI_REG = (uint16_t)(reg + 0x100u);
     FSPI_R14 = 0u;
     FSPI_CMD = 1u;
@@ -47,11 +52,11 @@ uint16_t fspi_read(uint8_t reg) {
     return v;
 }
 
-void fspi_write(uint8_t reg, uint16_t val) {
+int fspi_write(uint8_t reg, uint16_t val) {
     FSPI_REG = reg;
     FSPI_VAL = val;
     FSPI_CMD = 1u;
-    (void)fspi_spin();
+    return fspi_spin();   /* was void: dead-FSPI writes vanished silently */
 }
 
 static void fspi_reset(void) {

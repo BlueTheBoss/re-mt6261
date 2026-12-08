@@ -15,9 +15,11 @@ void torch_set(uint8_t on) {
 }
 
 uint8_t torch_get(void) {
-    return torch_state;
+    /* HW truth (DOUT bit), not the shadow: lcd_setup_gpio() can clear
+     * GPIO1 behind our back, desyncing torch_state (audit round 3). */
+    return (uint8_t)((GPIO_DOUT(0u) >> GPIO_TORCH_PIN) & 1u);
 }
 
 void torch_toggle(void) {
-    torch_set(torch_state ? 0u : 1u);
+    torch_set(torch_get() ? 0u : 1u);
 }

@@ -20,6 +20,12 @@
 
 #define BTIF_POLL_LOOPS 2000000u
 
+static uint32_t btif_rx_drained_cnt = 0u;
+
+uint32_t btif_rx_drained_count(void) {
+    return btif_rx_drained_cnt;
+}
+
 void btif_init(void) {
     /* BT clock gates first (stock clock-on Fn 0x1032B3B4 +
      * prim 0x1002394C): without these the core is unclocked and
@@ -31,6 +37,16 @@ void btif_init(void) {
     BTIF_R48 = 1u;
     BTIF_R4C = 1u;
     BTIF_R4C = 3u;
+    /* Drain stale POR/BROM FIFO garbage so the first "event" is real
+     * (audit round 3: hdr!=0x04 bail otherwise desyncs permanently). */
+    {
+        uint32_t n = 0u;
+        while ((BTIF_STA14 & BTIF_RX_AVAIL) != 0u && n < 4096u) {
+            (void)BTIF_DATA;
+            n++;
+        }
+        btif_rx_drained_cnt = n;
+    }
     /* IRQ left off: transport is polled (stock ends with [+4]=1
      * RXIE because its drain is interrupt-driven). */
 }

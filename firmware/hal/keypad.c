@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include "hal/keypad.h"
 #include "hal/mt6261.h"
 
@@ -54,6 +55,7 @@ void kpd_init(void) {
 }
 
 uint8_t kpd_poll(struct kpd_event *ev) {
+    if (ev == NULL) return 0u;
     /* END/POWER: not a matrix key — analog-die sense bit
      * [0xA0730048] bit0 (stock 0x10025CAC). Polarity UNKNOWN
      * (assumed active-high); verify on HW by pressing END. */

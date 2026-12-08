@@ -8,8 +8,7 @@
  * currently DISABLED (NOR_WRITE_ENABLE=0) until the SFI
  * erase/program path is HW-proven from SRAM (.ramfunc).
  * Protected regions 0x000000-0x00A000 and 0x2B5000+ are never
- * written by any code path here. See docs/OS_DESIGN.md §0.2/§2.1
- * (once landed) and docs/OVERNIGHT.md. */
+ * written by any code path here. See docs/OVERNIGHT.md. */
 
 #define NOR_POOL_OFF   0x2B0000u
 #define NOR_POOL_SIZE  0x4000u

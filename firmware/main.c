@@ -32,6 +32,7 @@
 #include "task.h"
 extern void vPortInstallSWIHandler(void);
 extern volatile BaseType_t xSchedulerRunning;
+extern volatile uint32_t gpt_irq_cnt;
 static void vHeartbeatTask(void *pvParameters);
 static void vBatteryTask(void *pvParameters);
 static void vUITask(void *pvParameters);
@@ -347,6 +348,7 @@ static void usb_print_diag(void) {
                (uint32_t)g_prev_crash_lr, (uint32_t)g_prev_crash_pc,
                (uint32_t)g_prev_crash_spsr, (uint32_t)g_prev_crash_sp);
 #if defined(FLASH_BUILD)
+    usb_printf("IRQ gpt=%u\n", (uint32_t)gpt_irq_cnt);
     usb_debug_dump();
 #endif
 }
@@ -948,6 +950,17 @@ static void vBatteryTask(void *pvParameters) {
                 g_vbat_mv = (7u * g_vbat_mv + mv) / 8u;
             }
         }
+        /* Headset edge (was superloop-only; BAT task never polled it) */
+#ifndef RAM_SCHED_TEST
+        {
+            static uint8_t last_hs = 0xFFu;
+            uint8_t hs = (uint8_t)headset_present();
+            if (hs != last_hs) {
+                if (last_hs != 0xFFu) usb_printf("HS=%u\n", (uint32_t)hs);
+                last_hs = hs;
+            }
+        }
+#endif
         /* No ui_app_tick here (stage 2): BAT task must not draw — the UI
          * task is the single LCD writer (audit P0-6 race). */
         vTaskDelay(pdMS_TO_TICKS(2000u));
@@ -977,7 +990,7 @@ static void vUITask(void *pvParameters) {
 #ifndef RAM_SCHED_TEST
         ui_app_tick();   /* single LCD writer: UI-task context (stage 2) */
 #endif
-        vTaskDelay(pdMS_TO_TICKS(50u));
+        vTaskDelay(pdMS_TO_TICKS(10u));   /* 10 ms poll: 50 ms could miss fast taps */
     }
 }
 

@@ -13,7 +13,7 @@
 
 uint16_t fspi_read(uint8_t reg);
 int fspi_read_ex(uint8_t reg, uint16_t *out);
-void fspi_write(uint8_t reg, uint16_t val);
+int fspi_write(uint8_t reg, uint16_t val);   /* 0 ok, -1 spin timeout */
 
 /* Full power-on: FSPI reset, clock-gate bit14 clear, init table.
  * Returns 1 if both table POLL entries succeeded, else 0. */
