@@ -1570,3 +1570,16 @@ Run via `/dev/ttyACM0` against probe FW (payload `0x3924`). Raw log:
   there, ignored at `0x82CE0000`. (Both bases appear in stock code;
   `0x82CE0000` references are to a different block / dead configs.)
 - **P8 BTIF:** STATUS+0x14=`0x60` (TX-ready idle), CTRL=0 — sane idle.
+- **P9 calibration pass (2026-12-08 eve, console v2):** GPT4 rate
+  measured 25.7 MHz over 20 s (26041 ticks/ms assumption holds);
+  SD clock trial picks divider 32 (sig-verified), sector 0 read back
+  byte-exact (MBR `0xAA55`, part type `0x0C`); FM FSPI registers latch
+  writes (VAL=0xF sticks) but chip never responds (all reads 0) —
+  power/clock prerequisites live in the ALICE_2 FM driver, deferred;
+  BTIF TX proven (`btcmd 0C03` rc=0), RX event never arrives even
+  with `CTRL=1` — patch-first hypothesis, needs `btpatch` exposure;
+  SCCB pins 27/28 have no latchable internal pullup and idle low —
+  camera bus unusable without board pulls; audio beep measures
+  ~0.5x requested duration (toggle-loop overhead, cosmetic); END-key
+  polarity active-high confirmed live; task stack watermarks
+  HB20/BAT24/UI77/USB84 free words at current sizes (56/64/224/256).

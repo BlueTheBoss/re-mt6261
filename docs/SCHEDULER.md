@@ -61,6 +61,16 @@ because BL1 initialized EMI.
   CSTG=9/RUN=15 when running; tick ISR ~200 Hz.
 - USB enumeration completes (ttyACM0) with the timed wait in
   `boot_usb_log`.
+- Tick accounting proven: `tickspin=0` over 91k+ ticks (GPT1 ISR sole
+  source; the masked-spin double-count is gone).
+- Stacks measured via `tasks` watermarks (2026-12-08): HB 56w (peak
+  36w), BAT 64w (peak 40w), UI 224w (peak 131w), USB 256w (peak
+  172w under v2 console load). Two historical overflows found by
+  bisect + canary strobe: UI 256w in stage-2 era (tick chain), USB
+  144w under v2 dispatch — both fixed by the sizes above.
+- Task entry via Thumb trampoline (entry in r11; SWI restore owns
+  r12 for SPSR). A task returning lands in `vTaskExitStub` (counted
+  spin), never restarts silently.
 
 ## Historical: freeze signature (RESOLVED — see top of file)
 

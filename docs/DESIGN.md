@@ -138,3 +138,7 @@ budget. Rules (UI cleanup stages 1–3):
   The BAT task never draws.
 - Batched fills/string writes (no per-pixel windows); icons as
   horizontal runs; shadows as exposed strips.
+- Task stacks sized from measured watermarks (`tasks` command):
+  HB 56w / BAT 64w / UI 224w (peak 131w) / USB 256w (peak 172w).
+  Undersizing either UI or USB stack wedges the scheduler via the
+  switch-away canary — keep >40% margin over measured peaks.

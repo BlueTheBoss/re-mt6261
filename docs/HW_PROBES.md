@@ -1,7 +1,7 @@
 # HW probe list — Lava A3 (run with device in hand)
 
 Status: probe firmware = normal flash build (`fw_flash_gfh.bin`, payload
-0x625C at `0b0136c`; recompute after rebuild) with extra USB-console commands. Flash via flasher `[5]`
+0x9E24 at calibration build; recompute after rebuild) with extra USB-console commands. Flash via flasher `[5]`
 (power off, hold `0`/`*` while plugging in), boot normally, then open
 the console (`python3 serial_mon.py` or any tty on `/dev/ttyACM*`).
 
@@ -22,11 +22,17 @@ For each probe: record the exact output and paste it back.
 - `scan` → record ACK address list.
 - Expected ACKs: camera at `0x40` **iff populated**. FM is internal
   (no ACK expected). Any other ACK = unknown device, report it.
+- **Result (2026-12-08):** no ACKs anywhere (bitbang + HW `scanhw`).
 
 ## P2 — Camera ID probe
-- `cam` → prints I2C1 (43/44) and SCCB (30/27) results for slave `0x40`.
+- `cam9` → prints I2C1 (43/44) and SCCB (30/27) results for slave `0x40`.
 - GC6133: reg `F0` = `BA`. GC6153: `F0:F1` = `6153`. Both NACK = no
   camera populated (or SCCB on other pins — report as-is).
+- **Result (2026-12-08):** attempts A/B identical garbage for correct
+  slave `0x80` and wrong-slave control `0x82` (`STA=0001`, pops
+  `00E1`). Pins 27/28/30 idle low; PULLEN bits for 27/28 do not
+  latch (no internal pullup on SCCB pins) — bus unusable without
+  board-level pulls. Camera verdict: not viable on this unit as-is.
 
 ## P3 — Headset / AUXADC channels
 - `v` three times: (a) nothing plugged, (b) headset plugged in,
@@ -60,9 +66,11 @@ For each probe: record the exact output and paste it back.
 
 - **Next HW session:** SD CMD17 retest (`sd` console command with
   microSD inserted) after the static pass in STOCK_RE §14.2-P6 —
-  if it still stalls, a DMAEN=1 variant test follows. Scheduler
-  wedge: DONE — shipped default-ON (`SCHEDULER.md`); retest only
-  on regression.
+  DONE (2026-12-08): PIO path verified end-to-end (mount, div=32
+  clock trial chosen by sig verify, sector 0/MBR read back via
+  `sdsec`). DMA path remains parked (see STOCK_RE §14.2-P6).
+  Scheduler wedge: DONE — shipped default-ON (`SCHEDULER.md`);
+  retest only on regression.
 - **Parked:** camera `cam10` diagnostic (flash + `cam10` runs;
   resume plan in STOCK_RE §14.2 camera entry).
 - **Verification only (implementation is static):** HW I²C driver,
