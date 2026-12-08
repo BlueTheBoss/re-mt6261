@@ -1224,11 +1224,17 @@ int main(void) {
 #endif
         if (xTaskCreate(vUSBTask,       "USB", SCHED_STACK_USB, NULL, 2, NULL) == pdPASS) cmask |= 8u;
         dbg_create_mask = cmask;
+#if defined(ENABLE_SCHEDULER)
+    PMU_KPLED_CON0 = 3u; delay_ms(1500u);   /* BISECT tasks-created */
+#endif
         dbg_stage = 7u;
         boot_usb_log("tasks-created");
         vPortInstallSWIHandler();
         dbg_stage = 8u;
         boot_usb_log("pre-scheduler");
+#if defined(ENABLE_SCHEDULER)
+    PMU_KPLED_CON0 = 0u; delay_ms(1500u);   /* BISECT pre-scheduler */
+#endif
         irq_enable();
         dbg_stage = 9u;
         boot_usb_log("scheduler-start");

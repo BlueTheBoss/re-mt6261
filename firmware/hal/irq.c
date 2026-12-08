@@ -349,6 +349,10 @@ void irq_init(void) {
     GPT_STA;                             /* read-clear any pending GPT1_TO */
     GPT1_CON = GPT_ARepeat | GPT_Enable; /* start auto-repeating */
     usb_printf("[IRQ] gpt-started\n");
+#if defined(RAM_SCHED_TEST) || defined(ENABLE_SCHEDULER)
+    PMU_KPLED_CON0 = 0u;   /* BISECT: irq_init done (dark, held) */
+    delay_ms(1500u);
+#endif
 }
 
 void irq_enable(void) {
