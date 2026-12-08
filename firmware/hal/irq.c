@@ -154,10 +154,12 @@ static void (*lcd_dma_handler)(void) = 0;
 static ev_t ev_queue[EV_QUEUE_SIZE];
 static volatile uint8_t ev_head = 0, ev_tail = 0;
 
+volatile uint32_t gpt_irq_cnt = 0u;   /* DIAG: GPT IRQ dispatch count */
 static void irq_dispatch(uint32_t src) {
     switch (src) {
         case IRQ_GPT_CODE:
         case 0x12u:   /* hedge: stock DCL GPT code 18 may map to HW 18 (DZ09 says 0x17) */
+            gpt_irq_cnt++;
             if (gpt_handler) gpt_handler();
             break;
         case IRQ_USB_CODE:

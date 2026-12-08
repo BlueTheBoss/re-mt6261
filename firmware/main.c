@@ -1060,6 +1060,24 @@ static void ug_draw_homescreen(void) {
     lcd_draw_string(x, y, "HS:", fg, bg, 1);
     lcd_draw_string(vx, y, dbg, fg, bg, 1); y += 10u;
 
+    /* DIAG (bisect): tick source health */
+    {
+        extern volatile uint32_t gpt_irq_cnt;
+        extern volatile uint32_t g_spin_polls;
+        ug_u32_to_str((uint32_t)xTaskGetTickCount(), dbg, sizeof(dbg));
+        lcd_draw_string(x, y, "XTK:", fg, bg, 1);
+        lcd_draw_string(vx, y, dbg, fg, bg, 1); y += 10u;
+        ug_hex32((uint32_t)(GPT4_DAT & 0xFFFFu), hx, sizeof(hx));
+        lcd_draw_string(x, y, "G4:", fg, bg, 1);
+        lcd_draw_string(vx, y, hx, fg, bg, 1); y += 10u;
+        ug_u32_to_str(gpt_irq_cnt, dbg, sizeof(dbg));
+        lcd_draw_string(x, y, "IRQ:", fg, bg, 1);
+        lcd_draw_string(vx, y, dbg, fg, bg, 1); y += 10u;
+        ug_u32_to_str(g_spin_polls, dbg, sizeof(dbg));
+        lcd_draw_string(x, y, "SPIN:", fg, bg, 1);
+        lcd_draw_string(vx, y, dbg, fg, bg, 1); y += 10u;
+    }
+
     ug_hex32((uint32_t)RTC_BBPU, hx, sizeof(hx));
     lcd_draw_string(x, y, "BBPU:", fg, bg, 1);
     lcd_draw_string(vx, y, hx, fg, bg, 1); y += 10u;
