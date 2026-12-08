@@ -53,6 +53,41 @@ __attribute__((naked, used)) void vPortSWIHandler(void) {
         ::: "memory");
 }
 
+/* Naked interrupt-mask helpers (see portmacro.h for why these are
+ * whole-function naked asm rather than inline mode-switch asm). */
+__attribute__((naked)) uint32_t portSetInterruptMask(void) {
+    __asm__ volatile (
+        ".arm\n"
+        "mrs r0, cpsr\n"
+        "mov r1, r0\n"
+        "orr r1, r1, #0x80\n"
+        "msr cpsr_c, r1\n"
+        "bx lr\n"
+        ".thumb\n"
+    );
+}
+
+__attribute__((naked)) void portClearInterruptMask(uint32_t ulMask) {
+    __asm__ volatile (
+        ".arm\n"
+        "msr cpsr_c, r0\n"
+        "bx lr\n"
+        ".thumb\n"
+    );
+    (void)ulMask;
+}
+
+__attribute__((naked)) void portEnableInterrupts(void) {
+    __asm__ volatile (
+        ".arm\n"
+        "mrs r0, cpsr\n"
+        "bic r0, r0, #0x80\n"
+        "msr cpsr_c, r0\n"
+        "bx lr\n"
+        ".thumb\n"
+    );
+}
+
 /* ========================================================================
  *  Stack initialisation for a new task
  * ======================================================================== */

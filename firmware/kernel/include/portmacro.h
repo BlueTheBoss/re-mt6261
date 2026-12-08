@@ -16,43 +16,19 @@
 #define portBYTE_ALIGNMENT    8u
 #define portBYTE_ALIGNMENT_MASK (0x0007u)
 
-/* Critical section: disable IRQ by setting I-bit in CPSR */
-#define portDISABLE_INTERRUPTS()   __asm__ volatile ( \
-    ".arm\n" \
-    "mrs r0, cpsr\n" \
-    "orr r0, r0, #0x80\n" \
-    "msr cpsr_c, r0\n" \
-    ".thumb\n" \
-    ::: "r0", "memory" )
+/* Critical section helpers are NAKED FUNCTIONS in port.c.
+ * The previous inline ".arm"-switch asm versions wedged the boot
+ * (same failure as the os_log asm incident — mode-switch inline
+ * asm inside ordinary Thumb C functions breaks under LTO here).
+ * Naked whole-function asm (like vPortSWIHandler) is proven. */
+extern uint32_t portSetInterruptMask(void);
+extern void portClearInterruptMask(uint32_t ulMask);
+extern void portEnableInterrupts(void);
 
-#define portENABLE_INTERRUPTS()    __asm__ volatile ( \
-    ".arm\n" \
-    "mrs r0, cpsr\n" \
-    "bic r0, r0, #0x80\n" \
-    "msr cpsr_c, r0\n" \
-    ".thumb\n" \
-    ::: "r0", "memory" )
-
-/* Enter critical section - returns previous mask state */
-static inline uint32_t portSET_INTERRUPT_MASK(void) {
-    uint32_t ulMask;
-    __asm__ volatile (
-        ".arm\n"
-        "mrs %0, cpsr\n"
-        "orr r0, %0, #0x80\n"
-        "msr cpsr_c, r0\n"
-        ".thumb\n"
-        : "=r"(ulMask) : : "r0", "memory" );
-    return ulMask;
-}
-
-static inline void portCLEAR_INTERRUPT_MASK(uint32_t ulMask) {
-    __asm__ volatile (
-        ".arm\n"
-        "msr cpsr_c, %0\n"
-        ".thumb\n"
-        : : "r"(ulMask) : "memory" );
-}
+#define portDISABLE_INTERRUPTS()   ((void)portSetInterruptMask())
+#define portENABLE_INTERRUPTS()    portEnableInterrupts()
+#define portSET_INTERRUPT_MASK()   portSetInterruptMask()
+#define portCLEAR_INTERRUPT_MASK(x) portClearInterruptMask(x)
 
 #define portENTER_CRITICAL()   do { \
                                     if (ulCriticalNesting == 0u) { \
