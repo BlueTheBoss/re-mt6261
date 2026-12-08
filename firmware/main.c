@@ -376,7 +376,9 @@ static void usb_print_diag(void) {
                (uint32_t)g_prev_crash_spsr, (uint32_t)g_prev_crash_sp);
 #if defined(FLASH_BUILD)
     usb_printf("IRQ gpt=%u\n", (uint32_t)gpt_irq_cnt);
-    usb_debug_dump();
+#ifndef RAM_SCHED_TEST
+    usb_debug_dump();   /* skipped in RAM image (10 KB window) */
+#endif
 #endif
 }
 
