@@ -12,7 +12,7 @@ LD_RWX_FLAG := $(shell $(LD) --help 2>/dev/null | grep -q -- '--no-warn-rwx-segm
 # PMIC register bashing), which matters for battery-only boot where voltage
 # sags during these operations.  Sources include their layer explicitly
 # ("hal/lcd.h"), so the only include root is the firmware directory itself.
-CFLAGS  := -march=armv5te -mthumb -mthumb-interwork -Os -flto -Wall -Wextra -ffreestanding -nostdlib -I. -Ikernel/include
+CFLAGS  := -march=armv5te -mthumb -mthumb-interwork -Os -flto -Wall -Wextra -ffreestanding -nostdlib -fno-builtin -I. -Ikernel/include
 RAM_CFLAGS := $(CFLAGS)
 LDFLAGS := -nostdlib -lgcc -flto $(LD_RWX_FLAG)
 RAM_LDFLAGS := $(LDFLAGS)
@@ -26,12 +26,13 @@ FLASH_SRCS := $(RAM_SRCS) \
               services/fonts.c hal/headset.c \
               hal/keypad.c hal/i2c.c hal/btif.c hal/fm.c \
               hal/sd.c hal/audio.c hal/irq.c services/log.c services/lapdm.c \
-              kernel/port/port.c kernel/port/port_arm.S kernel/tasks.c kernel/queue.c kernel/semaphore.c
+              services/gdisp.c services/ui_neobrutal.c services/ui_homescreen.c services/ui_app.c \
+              kernel/port/port.c kernel/port/port_arm.S kernel/port/mem.S kernel/tasks.c kernel/queue.c kernel/semaphore.c
 
 # RAM scheduler test: FLASH_BUILD code linked into the SRAM window with a
 # trimmed heap/log so it fits 10 KB.  Excludes sd/audio/fonts/queue stubs.
 RAM_SCHED_SRCS := boot/start.S hal/usb_serial.c hal/irq.c \
-                  kernel/port/port.c kernel/port/port_arm.S kernel/tasks.c main.c
+                  kernel/port/port.c kernel/port/port_arm.S kernel/port/mem.S kernel/tasks.c main.c
 RAM_SCHED_CFLAGS := $(CFLAGS) -DFLASH_BUILD -DRAM_SCHED_TEST -DENABLE_SCHEDULER -DconfigTOTAL_HEAP_SIZE=512u -DSCHED_STACK_HB=32u -DSCHED_STACK_USB=48u -Oz
 
 # One-shot PSRAM history dumper (docs/STOCK_RE.md §14): flash-booted payload
