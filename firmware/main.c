@@ -1181,9 +1181,7 @@ int main(void) {
     ug_draw_homescreen();
 #endif
     dbg_stage = 3u;
-    PMU_KPLED_CON0 = 0u; delay_ms(2000u);   /* BISECT: pre-homescreen log */
     boot_usb_log("homescreen");
-    PMU_KPLED_CON0 = 3u; delay_ms(2000u);   /* BISECT: homescreen log done */
 #endif
 
     /* ---- Superloop (kernel reverted: proven boot path) ----
@@ -1191,9 +1189,7 @@ int main(void) {
      * 500 ms, battery+charger poll every 2 s, keypad poll (FLASH). */
     auxadc_init();
     dbg_stage = 4u;
-    PMU_KPLED_CON0 = 0u; delay_ms(2000u);   /* BISECT: pre-superloop log */
     boot_usb_log("superloop");
-    PMU_KPLED_CON0 = 3u; delay_ms(2000u);   /* BISECT: superloop log done */
 
 #if defined(FLASH_BUILD) && defined(ENABLE_SCHEDULER)
     /* ---- FreeRTOS startup (opt-in: RAM-sched test target only) ----
