@@ -157,6 +157,7 @@ static volatile uint8_t ev_head = 0, ev_tail = 0;
 static void irq_dispatch(uint32_t src) {
     switch (src) {
         case IRQ_GPT_CODE:
+        case 0x12u:   /* hedge: stock DCL GPT code 18 may map to HW 18 (DZ09 says 0x17) */
             if (gpt_handler) gpt_handler();
             break;
         case IRQ_USB_CODE:
@@ -355,8 +356,8 @@ void irq_disable(void) {
 
 void irq_register_gpt(void (*fn)(void)) {
     gpt_handler = fn;
-    IRQ_SENS_SET0 = (1u << IRQ_GPT_CODE);  /* level-sensitive (stock SetSensitivity writes SENS_SET) */
-    IRQ_MASK_CLR0 = (1u << IRQ_GPT_CODE);
+    IRQ_SENS_SET0 = (1u << IRQ_GPT_CODE) | (1u << 0x12u);  /* level-sensitive (stock SetSensitivity writes SENS_SET) */
+    IRQ_MASK_CLR0 = (1u << IRQ_GPT_CODE) | (1u << 0x12u);
     IRQ_FSEL0 &= ~(1u << IRQ_GPT_CODE);  /* IRQ mode, not FIQ */
 }
 
