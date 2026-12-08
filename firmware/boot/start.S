@@ -38,16 +38,16 @@ reset_handler:
     bic     r0, r0, #0x1f
     orr     r1, r0, #0xdb                   /* UND */
     msr     cpsr_fsxc, r1
-    ldr     r13, =_stack_top
+    ldr     r13, =_stack_und_top
     orr     r1, r0, #0xd7                   /* ABT */
     msr     cpsr_fsxc, r1
-    ldr     r13, =_stack_top
+    ldr     r13, =_stack_abt_top
     orr     r1, r0, #0xd2                   /* IRQ */
     msr     cpsr_fsxc, r1
-    ldr     r13, =_stack_top
+    ldr     r13, =_stack_irq_top
     orr     r1, r0, #0xd1                   /* FIQ (shares UND slot) */
     msr     cpsr_fsxc, r1
-    ldr     r13, =_stack_top
+    ldr     r13, =_stack_und_top
     orr     r1, r0, #0xd3                   /* SVC with IRQ/FIQ disabled */
     msr     cpsr_fsxc, r1
 

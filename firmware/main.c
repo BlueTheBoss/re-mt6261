@@ -1041,6 +1041,10 @@ static void ug_draw_homescreen(void) {
     lcd_draw_string(x, y, "BAT:", fg, bg, 1);
     lcd_draw_string(vx, y, batt, fg, bg, 1); y += 10u;
 
+    ug_u32_to_str((uint32_t)headset_present(), dbg, sizeof(dbg));
+    lcd_draw_string(x, y, "HS:", fg, bg, 1);
+    lcd_draw_string(vx, y, dbg, fg, bg, 1); y += 10u;
+
     ug_hex32((uint32_t)RTC_BBPU, hx, sizeof(hx));
     lcd_draw_string(x, y, "BBPU:", fg, bg, 1);
     lcd_draw_string(vx, y, hx, fg, bg, 1); y += 10u;
@@ -1081,15 +1085,13 @@ int main(void) {
     dbg_create_mask = 0u;
     boot_usb_log("M0-main");   /* BISECT: remove after wedge found */
 
-    /* Turn off ISINK backlight immediately (BL1/PMIC may light it on POR).
-     * REVERTED (boot-wedge bisect): ungating F26M before this write
-     * wedged the boot — the ISINK/RTC-domain write apparently stalls
-     * before rtc_latch_power() opens the bus. Keep stock order
-     * (write first, ungate after) until diagnosed on HW. */
-    backlight_set(0u);
-
-    /* Enable PMU 26 MHz clock before RTC/PMIC access (origin step 3). */
+    /* Enable PMU 26 MHz clock before RTC/PMIC access (origin step 3).
+     * (Backlight-off ISINK writes below need the PMU clocked; a
+     * bisect initially suspected this order — innocent, restored.) */
     ANALOG_CG_CLR0 = ANALOG_CG_PMU_F26M;
+
+    /* Turn off ISINK backlight immediately (BL1/PMIC may light it on POR) */
+    backlight_set(0u);
 
     rtc_latch_power();
 
