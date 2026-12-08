@@ -353,9 +353,12 @@ int sd_init(void) {
         (void)sdc_cmd(16u, 512u, 1u, 0u, 0u);
     }
 
-    /* Keep slow reliable clock for 1-bit sector reads; clear SDC_CFG[16] if it was 4-bit mode */
+    /* Keep slow reliable clock for 1-bit sector reads. NOTE: do NOT
+     * clear SDC_CFG bit16 here — stock keeps it SET for transfers
+     * (11EE0 init sets it; only clock-change callbacks toggle it).
+     * Clearing it was a prime CMD17-hang suspect (CMD0-7 ran with
+     * bit16 set by the first set_clock and worked). */
     msdc_set_clock(64u);
-    SDC_CFG &= ~(1u << 16);
     g_sd.present = 1u;
     g_sd.iocon_lo = 0u;
 
