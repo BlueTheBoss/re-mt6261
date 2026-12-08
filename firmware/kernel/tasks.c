@@ -2,6 +2,8 @@
 #include "task.h"
 #include "list.h"
 #include "portmacro.h"
+#include "semphr.h"
+#include "queue.h"
 #include "hal/mt6261.h"
 
 /* ========================================================================
@@ -18,6 +20,14 @@ static List_t *pxDelayedTaskList = &xDelayedTaskList1;
 #ifndef RAM_SCHED_TEST
 static tskTCB *apxRegistry[8];
 static uint8_t ucRegistryCount = 0u;   /* append-only diag registry (audit §8) */
+typedef struct {
+    uint32_t magic;
+    uint32_t tick;
+    uint32_t gpt4;
+    uint32_t trips;
+    tskTCB *tcb;
+} wd_health_rec_t;
+static wd_health_rec_t wd_health __attribute__((section(".noinit"), used));
 #endif
 
 /* Ready task lists - one per priority */
@@ -333,6 +343,30 @@ TickType_t xTaskGetTickCount(void) {
 BaseType_t xTaskIncrementTick(void) {
     BaseType_t xSwitchRequired = pdFALSE;
     xTickCount++;
+#ifndef RAM_SCHED_TEST
+    /* Per-task watchdog (record-only): trip if loop-mark age exceeds
+     * budget*1.5. Checked here (200 Hz ISR + spin fallback both call
+     * this). Latches per episode; TASK_LOOP_BEGIN clears on progress. */
+    {
+        uint32_t now = GPT4_DAT;
+        for (uint8_t wi = 0u; wi < ucRegistryCount; wi++) {
+            tskTCB *t = apxRegistry[wi];
+            if (t->ulLoopBudgetGPT4 != 0u && t->ulLastLoopGPT4 != 0u &&
+                t->ulWDTripped == 0u) {
+                uint32_t age = (uint32_t)(now - t->ulLastLoopGPT4);
+                if (age > t->ulLoopBudgetGPT4 + (t->ulLoopBudgetGPT4 / 2u)) {
+                    t->ulWDTripped = 1u;
+                    t->ulWDTripCount++;
+                    wd_health.magic = 0x57444348u;   /* WDH */
+                    wd_health.tick = xTickCount;
+                    wd_health.gpt4 = now;
+                    wd_health.trips++;
+                    wd_health.tcb = t;
+                }
+            }
+        }
+    }
+#endif
 
     List_t *pxList = pxDelayedTaskList;
     ListItem_t *pxItem = pxList->xListEnd.pxNext;
@@ -419,6 +453,7 @@ uint32_t kernel_task_snapshot(kernel_task_info_t *out, uint32_t max) {
         inf->ulOverrunCount = t->ulOverrunCount;
         inf->ulDelayCount = t->ulDelayCount;
         inf->ulMaxWakeLateness = t->ulMaxWakeLateness;
+        inf->ulWDTripCount = t->ulWDTripCount;
         /* state: running / delayed (in delayed list) / ready */
         inf->state = KTS_READY;
         inf->xWakeTick = 0u;
@@ -489,3 +524,287 @@ void vTaskDelayUntil(TickType_t *pxPrevWakeTime, TickType_t xPeriodTicks) {
     }
 }
 #endif /* !RAM_SCHED_TEST */
+
+/* ========================================================================
+ *  Watchdog health getters (record-only phase; HW WDT not yet armed
+ *  by the kernel — measurement via `wdtarm` console command first).
+ * ======================================================================== */
+
+#ifndef RAM_SCHED_TEST
+uint32_t kernel_watchdog_trips(void) {
+    return wd_health.trips;
+}
+
+uint32_t kernel_watchdog_health(uint32_t *out_tick, uint32_t *out_gpt4, uint32_t *out_tcb) {
+    if (wd_health.magic != 0x57444348u) return 0u;
+    if (out_tick) *out_tick = wd_health.tick;
+    if (out_gpt4) *out_gpt4 = wd_health.gpt4;
+    if (out_tcb) *out_tcb = (uint32_t)(uintptr_t)wd_health.tcb;
+    return wd_health.trips;
+}
+#endif
+
+/* ========================================================================
+ *  Binary semaphore + queue (minimal blocking implementations).
+ *  Blocking pattern: xEventListItem joins the wait list, xStateListItem
+ *  joins the delayed list with the deadline; wake-by-give removes the
+ *  event item (pvContainer==NULL marks "woken"), timeout leaves it
+ *  listed for the woken task to unlink. All list surgery under
+ *  portENTER_CRITICAL (tick ISR does the same kind of surgery).
+ * ======================================================================== */
+
+typedef struct {
+    List_t xWaitList;
+    uint32_t uxCount;
+} sem_cb_t;
+
+typedef struct {
+    List_t xRecvWait;
+    List_t xSendWait;
+    uint8_t *pucBuffer;
+    uint32_t uxCapacity;
+    uint32_t uxItemSize;
+    uint32_t uxCount;
+    uint32_t uxHead;
+    uint32_t uxTail;
+} queue_cb_t;
+
+static void sem_list_init(List_t *pxList) {
+    vListInitialise(pxList);   /* sets End marker links + xItemValue */
+    pxList->xListEnd.pvOwner = NULL;
+    pxList->xListEnd.pvContainer = pxList;
+}
+
+static TickType_t sem_wake_tick(TickType_t xTimeout) {
+    if (xTimeout == portMAX_DELAY) {
+        return xTickCount + 0x3FFFFFFFu;
+    }
+    return xTickCount + xTimeout;
+}
+
+static void sem_block_current(List_t *pxWaitList, TickType_t xWakeTick) {
+    portENTER_CRITICAL();
+    vListInsertEnd(pxWaitList, (ListItem_t *)&pxCurrentTCB->xEventListItem);
+    (void)uxListRemove((ListItem_t *)&pxCurrentTCB->xStateListItem);
+    pxCurrentTCB->xStateListItem.xItemValue = xWakeTick;
+    vListInsertEnd(pxDelayedTaskList, (ListItem_t *)&pxCurrentTCB->xStateListItem);
+    portEXIT_CRITICAL();
+    portYIELD();
+}
+
+/* Wake the longest-waiting (FIFO) task on a list. Caller holds
+ * critical. vListInsertEnd inserts after pxIndex, so End->pxPrevious
+ * is the FIRST inserted (oldest waiter). A candidate whose state
+ * item is no longer in the delayed list already timed out via the
+ * tick (tick moved it to ready; it unlinks its own event item when
+ * it next runs) - skip it so a late Give sets the count instead of
+ * handing the token to a task about to report timeout. */
+static BaseType_t sem_wake_one(List_t *pxWaitList) {
+    ListItem_t *pxItem = pxWaitList->xListEnd.pxPrevious;
+    while (pxItem != &pxWaitList->xListEnd) {
+        tskTCB *pxWoken = (tskTCB *)pxItem->pvOwner;
+        ListItem_t *pxPrev = pxItem->pxPrevious;
+        if (pxWoken->xStateListItem.pvContainer == (void *)pxDelayedTaskList) {
+            (void)uxListRemove(pxItem);
+            (void)uxListRemove(&pxWoken->xStateListItem);
+            vListInsertEnd(&xReadyTasksList[pxWoken->uxPriority], &pxWoken->xStateListItem);
+            return pdTRUE;
+        }
+        pxItem = pxPrev;
+    }
+    return pdFALSE;
+}
+
+/* After a blocking return: unlink our event item if still listed
+ * (timeout path). Returns pdTRUE if woken by give/send/recv. */
+static BaseType_t sem_block_result(List_t *pxWaitList) {
+    BaseType_t xWoken;
+    (void)pxWaitList;
+    portENTER_CRITICAL();
+    if (pxCurrentTCB->xEventListItem.pvContainer != NULL) {
+        (void)uxListRemove((ListItem_t *)&pxCurrentTCB->xEventListItem);
+        xWoken = pdFALSE;   /* timeout */
+    } else {
+        xWoken = pdTRUE;    /* woken by peer */
+    }
+    portEXIT_CRITICAL();
+    return xWoken;
+}
+
+static void sem_copy_bytes(uint8_t *dst, const uint8_t *src, uint32_t n) {
+    for (uint32_t i = 0u; i < n; i++) {
+        dst[i] = src[i];
+    }
+}
+
+/* ---- binary semaphore ---- */
+
+SemaphoreHandle_t xSemaphoreCreateBinary(void) {
+    sem_cb_t *pxSem = (sem_cb_t *)pvPortMalloc(sizeof(sem_cb_t));
+    if (pxSem == NULL) {
+        return NULL;
+    }
+    sem_list_init(&pxSem->xWaitList);
+    pxSem->uxCount = 0u;
+    return (SemaphoreHandle_t)pxSem;
+}
+
+BaseType_t xSemaphoreTake(SemaphoreHandle_t xSemaphore, TickType_t xTicksToWait) {
+    sem_cb_t *pxSem = (sem_cb_t *)xSemaphore;
+    if (pxSem == NULL || pxCurrentTCB == NULL) return pdFALSE;
+    TickType_t xDeadline = sem_wake_tick(xTicksToWait);
+    for (;;) {
+        portENTER_CRITICAL();
+        if (pxSem->uxCount > 0u) {
+            pxSem->uxCount--;
+            portEXIT_CRITICAL();
+            return pdTRUE;
+        }
+        if (xTicksToWait == 0u ||
+            (int32_t)(xTickCount - xDeadline) >= 0) {
+            portEXIT_CRITICAL();
+            return pdFALSE;
+        }
+        portEXIT_CRITICAL();
+        sem_block_current(&pxSem->xWaitList, xDeadline);
+        if (sem_block_result(&pxSem->xWaitList) == pdFALSE) {
+            return pdFALSE;   /* timeout */
+        }
+        /* Woken by Give: token transferred directly (count stays 0). */
+        return pdTRUE;
+    }
+}
+
+BaseType_t xSemaphoreGive(SemaphoreHandle_t xSemaphore) {
+    sem_cb_t *pxSem = (sem_cb_t *)xSemaphore;
+    if (pxSem == NULL) return pdFALSE;
+    portENTER_CRITICAL();
+    if (sem_wake_one(&pxSem->xWaitList) == pdTRUE) {
+        portEXIT_CRITICAL();
+        return pdTRUE;
+    }
+    if (pxSem->uxCount >= 1u) {
+        portEXIT_CRITICAL();
+        return pdFALSE;   /* already full */
+    }
+    pxSem->uxCount = 1u;
+    portEXIT_CRITICAL();
+    return pdTRUE;
+}
+
+BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t xSemaphore, BaseType_t *pxHigherPriorityTaskWoken) {
+    /* Cooperative kernel: no yield from ISR context; woken task runs
+     * at the next yield point. Same list surgery as Give (tick ISR
+     * already does equivalent surgery in xTaskIncrementTick). */
+    BaseType_t xRes = xSemaphoreGive(xSemaphore);
+    if (pxHigherPriorityTaskWoken != NULL) {
+        *pxHigherPriorityTaskWoken = pdFALSE;
+    }
+    return xRes;
+}
+
+/* ---- queue ---- */
+
+QueueHandle_t xQueueCreate(uint32_t uxQueueLength, uint32_t ulItemSize) {
+    if (uxQueueLength == 0u || ulItemSize == 0u) return NULL;
+    queue_cb_t *pxQ = (queue_cb_t *)pvPortMalloc(sizeof(queue_cb_t));
+    if (pxQ == NULL) return NULL;
+    pxQ->pucBuffer = (uint8_t *)pvPortMalloc(uxQueueLength * ulItemSize);
+    if (pxQ->pucBuffer == NULL) {
+        vPortFree(pxQ);
+        return NULL;
+    }
+    sem_list_init(&pxQ->xRecvWait);
+    sem_list_init(&pxQ->xSendWait);
+    pxQ->uxCapacity = uxQueueLength;
+    pxQ->uxItemSize = ulItemSize;
+    pxQ->uxCount = 0u;
+    pxQ->uxHead = 0u;
+    pxQ->uxTail = 0u;
+    return (QueueHandle_t)pxQ;
+}
+
+static BaseType_t queue_send_impl(QueueHandle_t xQueue, const void *pvItemToQueue, TickType_t xTicksToWait, int from_isr) {
+    queue_cb_t *pxQ = (queue_cb_t *)xQueue;
+    if (pxQ == NULL || pvItemToQueue == NULL || pxCurrentTCB == NULL) return pdFALSE;
+    TickType_t xDeadline = sem_wake_tick(xTicksToWait);
+    for (;;) {
+        portENTER_CRITICAL();
+        if (pxQ->uxCount < pxQ->uxCapacity) {
+            sem_copy_bytes(pxQ->pucBuffer + pxQ->uxTail * pxQ->uxItemSize,
+                           (const uint8_t *)pvItemToQueue, pxQ->uxItemSize);
+            pxQ->uxTail = (pxQ->uxTail + 1u) % pxQ->uxCapacity;
+            pxQ->uxCount++;
+            (void)sem_wake_one(&pxQ->xRecvWait);
+            portEXIT_CRITICAL();
+            if (!from_isr) portYIELD();
+            return pdTRUE;
+        }
+        if (xTicksToWait == 0u || (int32_t)(xTickCount - xDeadline) >= 0) {
+            portEXIT_CRITICAL();
+            return pdFALSE;
+        }
+        portEXIT_CRITICAL();
+        sem_block_current(&pxQ->xSendWait, xDeadline);
+        if (sem_block_result(&pxQ->xSendWait) == pdFALSE) {
+            return pdFALSE;   /* timeout */
+        }
+        /* Woken by a receive: loop to retry the copy. */
+    }
+}
+
+BaseType_t xQueueSend(QueueHandle_t xQueue, const void *pvItemToQueue, TickType_t xTicksToWait) {
+    return queue_send_impl(xQueue, pvItemToQueue, xTicksToWait, 0);
+}
+
+/* ISR entry: never blocks (zero timeout), never yields - the woken
+ * task runs at the next cooperative yield point. */
+BaseType_t xQueueSendFromISR(QueueHandle_t xQueue, const void *pvItemToQueue, BaseType_t *pxHigherPriorityTaskWoken) {
+    BaseType_t xRes = queue_send_impl(xQueue, pvItemToQueue, 0u, 1);
+    if (pxHigherPriorityTaskWoken != NULL) {
+        *pxHigherPriorityTaskWoken = pdFALSE;
+    }
+    return xRes;
+}
+
+static BaseType_t queue_recv_impl(QueueHandle_t xQueue, void *pvBuffer, TickType_t xTicksToWait, int from_isr) {
+    queue_cb_t *pxQ = (queue_cb_t *)xQueue;
+    if (pxQ == NULL || pvBuffer == NULL || pxCurrentTCB == NULL) return pdFALSE;
+    TickType_t xDeadline = sem_wake_tick(xTicksToWait);
+    for (;;) {
+        portENTER_CRITICAL();
+        if (pxQ->uxCount > 0u) {
+            sem_copy_bytes((uint8_t *)pvBuffer,
+                           pxQ->pucBuffer + pxQ->uxHead * pxQ->uxItemSize,
+                           pxQ->uxItemSize);
+            pxQ->uxHead = (pxQ->uxHead + 1u) % pxQ->uxCapacity;
+            pxQ->uxCount--;
+            (void)sem_wake_one(&pxQ->xSendWait);
+            portEXIT_CRITICAL();
+            if (!from_isr) portYIELD();
+            return pdTRUE;
+        }
+        if (xTicksToWait == 0u || (int32_t)(xTickCount - xDeadline) >= 0) {
+            portEXIT_CRITICAL();
+            return pdFALSE;
+        }
+        portEXIT_CRITICAL();
+        sem_block_current(&pxQ->xRecvWait, xDeadline);
+        if (sem_block_result(&pxQ->xRecvWait) == pdFALSE) {
+            return pdFALSE;   /* timeout */
+        }
+        /* Woken by a send: loop to retry the copy-out. */
+    }
+}
+
+BaseType_t xQueueReceive(QueueHandle_t xQueue, void *pvBuffer, TickType_t xTicksToWait) {
+    return queue_recv_impl(xQueue, pvBuffer, xTicksToWait, 0);
+}
+
+BaseType_t xQueueReceiveFromISR(QueueHandle_t xQueue, void *pvBuffer, BaseType_t *pxHigherPriorityTaskWoken) {
+    BaseType_t xRes = queue_recv_impl(xQueue, pvBuffer, 0u, 1);
+    if (pxHigherPriorityTaskWoken != NULL) {
+        *pxHigherPriorityTaskWoken = pdFALSE;
+    }
+    return xRes;
+}

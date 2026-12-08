@@ -142,5 +142,37 @@ noted during the hunt, still worth knowing:
    `usb_print_diag()` before relying on this step.
 4. DONE: LCD diag counters removed, scheduler enabled by default
    (`Makefile`), morning queue re-run under scheduler (header).
+
+## Kernel services completed (2026-12-08 eve)
+
+- **Per-task watchdog (record-only)**: `xTaskIncrementTick` trips a
+  task when its `TASK_LOOP_BEGIN` mark age exceeds budget*1.5
+  (budgets set at create in `main.c`: HB 600 ms, BAT 5000 ms, UI
+  1000 ms, USB 15000 ms). Latches per episode, cleared by next loop
+  begin. Inspect: `wd` console command (total + last trip) and the
+  per-task `wd=` field in `tasks`. No reset action yet - the HW WDT
+  is armed only deliberately via console (below).
+- **Binary semaphore + queue** (`tasks.c`, blocking with timeout;
+  `semaphore.c`/`queue.c` are documentation TUs): waiters join the
+  wait list via `xEventListItem` and the delayed list with their
+  deadline; `sem_wake_one` wakes FIFO but skips already-timed-out
+  waiters (tick moved them to ready - a late Give then sets the
+  count instead of losing the token). `xQueueSendFromISR` /
+  `xQueueReceiveFromISR` are zero-timeout, never yield (cooperative
+  kernel: woken tasks run at the next yield). No delete APIs, no
+  priority inheritance. Self-test: `ktest` console command
+  (one-shot per boot; spawns a giver task that sleeps forever after).
+- **Main (SVC) stack watermark**: boot fills the free SVC stack
+  region with `0xA5A5A5A5` at `main()` entry (below current SP);
+  `stack` console command reports base/top/lowest/retained-min
+  (`.noinit` retains the min across warm boots).
+- **HW watchdog measurement**: `wdt` (status), `wdt arm <code 1-255>
+  <hold_ms>` (LENGTH=(code<<5)|8, MODE key 0x2200+enable; USB loop
+  kicks until the hold deadline, then stops and the part resets -
+  period is measured from host wall-clock), `wdt dis`. Disarmed by
+  default until the period is verified.
+- **Task-return stub**: `vTaskExitStub` now delays 5 s per pass
+  instead of bare-spinning (a bare spin starves a cooperative
+  scheduler).
 5. RAM-boot path (optional, still open): EMI init for simple_da
    context — see `docs/OVERNIGHT.md`. CPC data no longer needed.

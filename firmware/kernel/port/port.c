@@ -71,6 +71,9 @@ volatile uint32_t g_task_returned = 0u;
 __attribute__((used)) void vTaskExitStub(void) {   /* referenced only from trampoline asm: keep vs LTO */
     g_task_returned++;
     for (;;) {
+        vTaskDelay(1000u);   /* 5 s at 200 Hz. NEVER a bare spin: the
+                              * kernel is cooperative, a spinning task
+                              * would starve every other task. */
     }
 }
 

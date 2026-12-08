@@ -704,7 +704,8 @@ def cmd_smoke(ctx):
     os.makedirs(outdir, exist_ok=True)
     results = {}
     plan = ([("ver", "ver"), ("diag", "diag"), ("state", "state"),
-             ("tasks", "tasks"), ("heap", "heap")]
+             ("tasks", "tasks"), ("heap", "heap"), ("wd", "wd"),
+             ("stack", "stack"), ("wdt", "wdt")]
             if not ctx.link.legacy else
             [("i", "i"), ("v", "v"), ("k", "k"), ("log", "log")])
     for name, line in plan:

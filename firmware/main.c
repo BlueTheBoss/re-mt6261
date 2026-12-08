@@ -42,6 +42,8 @@
 #if defined(FLASH_BUILD)
 #include "FreeRTOS.h"
 #include "task.h"
+#include "semphr.h"
+#include "queue.h"
 extern void vPortInstallSWIHandler(void);
 extern volatile BaseType_t xSchedulerRunning;
 extern volatile uint32_t gpt_irq_cnt;
@@ -84,6 +86,7 @@ void delay_ms(uint32_t ms) {
 static uint8_t kpled_on = 0u;   /* live backlight level is lcd_bl_level (hal/lcd.c) */
 
 extern uint32_t _stack_und_top;
+extern uint32_t _noinit_end;
 
 struct {
     uint32_t magic;
@@ -103,25 +106,37 @@ struct {
 /* Stack high-water mark, retained across warm resets too. */
 static uint32_t stack_low_water __attribute__((section(".noinit"), used));
 
-/* Watchdog: correct init/kick sequence (stock: LENGTH=(255<<5)|8,
- * enable via MODE key 0x2200, kick = 0x1971 to RESTART), but kept
- * DISABLED by default — the resulting timeout period has not been
- * verified on HW and enabling it blind could reset-loop the device
- * during long scheduler delays. Define WDT_TIMEOUT_MS only after
- * measuring the period on hardware. */
-#ifndef WDT_TIMEOUT_MS
-static inline void wdt_kick(void) { (void)0u; }
-#else
+/* Hardware watchdog (stock MAUI sequence: LENGTH=(code<<5)|8,
+ * MODE key 0x2200 + enable bit0, kick = 0x1971 to RESTART; register
+ * view is 16-bit in MAUI (BROM uses 32-bit idiom) - we use the
+ * hal REG32 macros consistently). DISARMED by default: the timeout
+ * period per LENGTH code is unverified on HW. `wdt arm <code>
+ * <hold_ms>` (console) arms it, kicking until the hold deadline,
+ * then stops kicking so the part resets - measure the period from
+ * host wall-clock (device reboots into the normal flash image).
+ * `wdt dis` clears enable bit0 (key retained). */
+static uint8_t g_wdt_armed = 0u;
+static uint32_t g_wdt_deadline = 0u;   /* GPT4 ticks */
 static void wdt_kick(void) {
-    static uint8_t wdt_inited = 0u;
-    if (wdt_inited == 0u) {
-        WDT_LENGTH = (255u << 5) | 8u;
-        WDT_MODE |= 0x2201u;   /* key 0x22 in bits[15:8] + enable bit0 */
-        wdt_inited = 1u;
+    if (g_wdt_armed == 0u) return;
+    if ((int32_t)(GPT4_DAT - g_wdt_deadline) < 0) {
+        WDT_RESTART = 0x1971u;
     }
+    /* deadline passed: stop kicking, let the HW WDT fire */
+}
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+static void wdt_arm(uint32_t code, uint32_t hold_ms) {
+    WDT_LENGTH = (code << 5) | 8u;
+    WDT_MODE |= 0x2201u;   /* key 0x22 in bits[15:8] + enable bit0 */
+    g_wdt_armed = 1u;
+    g_wdt_deadline = GPT4_DAT + hold_ms * GPT4_TICKS_MS;
     WDT_RESTART = 0x1971u;
 }
-#endif
+static void wdt_disarm(void) {
+    WDT_MODE = 0x2200u;   /* key retained, enable bit0 cleared */
+    g_wdt_armed = 0u;
+}
+#endif /* FLASH_BUILD && !RAM_SCHED_TEST (wdt_arm/disarm: console-only) */
 
 static void backlight_set(uint8_t level) {
 #ifndef RAM_SCHED_TEST
@@ -737,6 +752,23 @@ static void print_hex_mem(uint32_t addr, uint32_t len) {
 }
 
 
+/* ktest giver: delays, gives the test semaphore, then sleeps
+     * essentially forever (never returns - a returned task lands in
+     * vTaskExitStub's delay loop anyway). One-shot per boot. */
+static void vKTestGiverTask(void *pv) {
+    SemaphoreHandle_t sem = (SemaphoreHandle_t)pv;
+    vTaskDelay(30u);   /* ~150 ms at the 200 Hz tick */
+    (void)xSemaphoreGive(sem);
+    for (;;) {
+        vTaskDelay(0x10000000u);
+    }
+}
+
+static uint32_t ktest_step(const char *name, int ok) {
+    usb_printf("KTEST %s %s\n", name, ok ? "OK" : "FAIL");
+    return ok ? 0u : 1u;
+}
+
 static int usb_handle_line_v2(char *line) {
     char *tok[6];
     uint8_t tlen[6];
@@ -872,7 +904,7 @@ static int usb_handle_line_v2(char *line) {
         for (uint32_t i = 0u; i < n; i++) {
             const char *st = infos[i].state == KTS_RUNNING ? "RUN" :
                              infos[i].state == KTS_BLOCKED ? "BLOCKED" : "READY";
-            usb_printf("TASK name=%s prio=%u st=%s wake=%u top=%08X base=%08X depth=%u hwm=%u runs=%u per_ms=%u exec_ms=%u over=%u delays=%u late=%u\n",
+            usb_printf("TASK name=%s prio=%u st=%s wake=%u top=%08X base=%08X depth=%u hwm=%u runs=%u per_ms=%u exec_ms=%u over=%u delays=%u late=%u wd=%u\n",
                        infos[i].pcName, (unsigned)infos[i].uxPriority, st,
                        (unsigned)infos[i].xWakeTick,
                        (unsigned)(uintptr_t)infos[i].pxTopOfStack,
@@ -884,13 +916,117 @@ static int usb_handle_line_v2(char *line) {
                        (unsigned)(infos[i].ulMaxExecGPT4 / GPT4_TICKS_MS),
                        (unsigned)infos[i].ulOverrunCount,
                        (unsigned)infos[i].ulDelayCount,
-                       (unsigned)infos[i].ulMaxWakeLateness);
+                       (unsigned)infos[i].ulMaxWakeLateness,
+                       (unsigned)infos[i].ulWDTripCount);
         }
         vPortFree(infos);
         v2_end(cmd, 0);
 #else
         v2_err(cmd, "UNAVAIL");
 #endif
+        return 1;
+    }
+    if (V2_IS("stack")) {
+        uint32_t *p = (uint32_t *)(uintptr_t)&_noinit_end;
+        uint32_t *endp = (uint32_t *)(uintptr_t)&_stack_und_top;
+        while (p < endp && *p == 0xA5A5A5A5u) p++;
+        uint32_t low = (uint32_t)(uintptr_t)p;
+        if (stack_low_water == 0u || low < stack_low_water) {
+            stack_low_water = low;
+        }
+        usb_printf("STACK base=%08X top=%08X low=%08X retained=%08X free=%u used=%u\n",
+                   (unsigned)(uintptr_t)&_noinit_end,
+                   (unsigned)(uintptr_t)&_stack_und_top,
+                   (unsigned)low, (unsigned)stack_low_water,
+                   (unsigned)(low - (uint32_t)(uintptr_t)&_noinit_end),
+                   (unsigned)((uint32_t)(uintptr_t)&_stack_und_top - stack_low_water));
+        v2_end(cmd, 0);
+        return 1;
+    }
+    if (V2_IS("wd")) {
+        uint32_t lt = 0u, lg = 0u, ltcb = 0u;
+        uint32_t trips = kernel_watchdog_health(&lt, &lg, &ltcb);
+        usb_printf("WD trips=%u last_tick=%u last_gpt4=%u last_tcb=%08X\n",
+                   (unsigned)trips, (unsigned)lt, (unsigned)lg, (unsigned)ltcb);
+        usb_printf("WDHINT per-task wd= in `tasks`; trip = loop-mark age > budget*1.5 (budgets HB600 BAT5000 UI1000 USB15000 ms)\n");
+        v2_end(cmd, 0);
+        return 1;
+    }
+    if (V2_IS("wdt")) {
+        if (ntok == 1) {
+            usb_printf("WDT mode=%08X len=%08X restart=%08X armed=%u code=%u\n",
+                       (unsigned)WDT_MODE, (unsigned)WDT_LENGTH,
+                       (unsigned)WDT_RESTART, (unsigned)g_wdt_armed,
+                       (unsigned)((WDT_LENGTH >> 5) & 0xFFu));
+            v2_end(cmd, 0);
+            return 1;
+        }
+        if (v2_tok_eq(tok[1], tlen[1], "arm")) {
+            V2_NEED(4);
+            uint32_t code = 0u, hold = 0u;
+            if (!v2_parse_dec(tok[2], tlen[2], &code) ||
+                !v2_parse_dec(tok[3], tlen[3], &hold) ||
+                code < 1u || code > 255u || hold < 100u || hold > 60000u) {
+                v2_err(cmd, "BADARG"); return 1;
+            }
+            wdt_arm(code, hold);
+            usb_printf("WDTARM code=%u hold_ms=%u len=%08X (kicking until deadline, then HW reset)\n",
+                       (unsigned)code, (unsigned)hold, (unsigned)WDT_LENGTH);
+            v2_end(cmd, 0);
+            return 1;
+        }
+        if (v2_tok_eq(tok[1], tlen[1], "dis")) {
+            wdt_disarm();
+            usb_printf("WDTDIS mode=%08X\n", (unsigned)WDT_MODE);
+            v2_end(cmd, 0);
+            return 1;
+        }
+        v2_err(cmd, "BADARG");
+        return 1;
+    }
+    if (V2_IS("ktest")) {
+        static uint8_t ktest_ran = 0u;
+        uint32_t fails;
+        SemaphoreHandle_t sem;
+        QueueHandle_t q;
+        if (ktest_ran != 0u) { v2_err(cmd, "BUSY"); return 1; }
+        ktest_ran = 1u;
+        fails = 0u;
+        sem = xSemaphoreCreateBinary();
+        fails += ktest_step("sem-create", sem != NULL);
+        if (sem == NULL) { v2_err(cmd, "BUSY"); return 1; }
+        fails += ktest_step("sem-take0-empty", xSemaphoreTake(sem, 0u) == pdFALSE);
+        fails += ktest_step("sem-give", xSemaphoreGive(sem) == pdTRUE);
+        fails += ktest_step("sem-give-full", xSemaphoreGive(sem) == pdFALSE);
+        fails += ktest_step("sem-take0", xSemaphoreTake(sem, 0u) == pdTRUE);
+        fails += ktest_step("sem-take0-empty2", xSemaphoreTake(sem, 0u) == pdFALSE);
+        {
+            TickType_t t0 = xTaskGetTickCount();
+            BaseType_t r = xSemaphoreTake(sem, 2u);
+            uint32_t dt = (uint32_t)(xTaskGetTickCount() - t0);
+            fails += ktest_step("sem-take-timeout", r == pdFALSE && dt >= 1u && dt < 200u);
+        }
+        q = xQueueCreate(2u, 4u);
+        fails += ktest_step("queue-create", q != NULL);
+        if (q != NULL) {
+            uint32_t va = 0x11111111u, vb = 0x22222222u, vc = 0x33333333u, out = 0u;
+            fails += ktest_step("queue-send-a", xQueueSend(q, &va, 0u) == pdTRUE);
+            fails += ktest_step("queue-send-b", xQueueSend(q, &vb, 0u) == pdTRUE);
+            fails += ktest_step("queue-send-full", xQueueSend(q, &vc, 0u) == pdFALSE);
+            fails += ktest_step("queue-recv-a", xQueueReceive(q, &out, 0u) == pdTRUE && out == va);
+            fails += ktest_step("queue-recv-b", xQueueReceive(q, &out, 0u) == pdTRUE && out == vb);
+            fails += ktest_step("queue-recv-empty", xQueueReceive(q, &out, 0u) == pdFALSE);
+        }
+        fails += ktest_step("giver-create",
+                            xTaskCreate(vKTestGiverTask, "KT", 96u, (void *)sem, 4u, NULL) == pdPASS);
+        {
+            TickType_t t0 = xTaskGetTickCount();
+            BaseType_t r = xSemaphoreTake(sem, 200u);
+            uint32_t dt = (uint32_t)(xTaskGetTickCount() - t0);
+            fails += ktest_step("sem-take-wake", r == pdTRUE && dt >= 20u && dt < 200u);
+        }
+        usb_printf("KTEST done fails=%u\n", (unsigned)fails);
+        v2_end(cmd, fails != 0u ? 1 : 0);
         return 1;
     }
     if (V2_IS("heap")) {
@@ -1710,6 +1846,28 @@ int main(void) {
     dbg_run_mask = 0u;
     dbg_create_mask = 0u;
 
+#if defined(FLASH_BUILD)
+    /* SVC main-stack watermark: pattern-fill the free region below
+     * the current SP (main's frame is already allocated above it).
+     * `stack` reports the first non-pattern word from _noinit_end.
+     * stack_low_water (.noinit) keeps the min across warm boots. */
+    if (stack_low_water == 0u) {
+        stack_low_water = (uint32_t)(uintptr_t)&_stack_und_top;
+    }
+    {
+        uint32_t sp_now = 0u;
+        uint32_t *wp = (uint32_t *)(uintptr_t)&_noinit_end;
+        uint32_t *wtop = (uint32_t *)(uintptr_t)&_stack_und_top;
+        uint32_t *wlim;
+        __asm__ volatile ("mov %0, sp" : "=r"(sp_now));
+        wlim = (uint32_t *)(uintptr_t)(sp_now & ~3u);
+        if (wlim > wtop) wlim = wtop;
+        while (wp < wlim) {
+            *wp++ = 0xA5A5A5A5u;
+        }
+    }
+#endif
+
     /* Enable PMU 26 MHz clock before RTC/PMIC access (origin step 3).
      * (Backlight-off ISINK writes below need the PMU clocked; a
      * bisect initially suspected this order — innocent, restored.) */
@@ -1775,7 +1933,8 @@ int main(void) {
     /* Stock ROM: delay_ms(16) after display_on before enabling ISINK backlight */
     delay_ms(16u);
 #if defined(FLASH_BUILD)
-    stack_low_water = (uint32_t)&_stack_und_top;
+    /* stack_low_water: retained min in .noinit, established by the
+     * entry fill above - do NOT reset here (would erase history). */
 
     /* Gradual backlight ramp: instant full backlight can cause momentary
      * battery voltage droop that trips PMIC protection. Ramp 1..4. */

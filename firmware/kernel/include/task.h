@@ -36,6 +36,8 @@ typedef struct tskTaskControlBlock {
     uint32_t ulDelayCount;
     uint32_t ulMaxWakeLateness;
     uint32_t xLastWakeTick;
+    uint32_t ulWDTripCount;
+    uint32_t ulWDTripped;              /* latched until next loop begin */
 #endif
 } tskTCB;
 typedef tskTCB TCB_t;
@@ -81,9 +83,12 @@ typedef struct {
     uint32_t ulOverrunCount;
     uint32_t ulDelayCount;
     uint32_t ulMaxWakeLateness;
+    uint32_t ulWDTripCount;
 } kernel_task_info_t;
 uint32_t kernel_task_snapshot(kernel_task_info_t *out, uint32_t max);
 void xTaskSetLoopBudgetByName(const char *pcName, uint32_t ulBudgetGPT4Ticks);
+uint32_t kernel_watchdog_trips(void);
+uint32_t kernel_watchdog_health(uint32_t *out_tick, uint32_t *out_gpt4, uint32_t *out_tcb);
 extern volatile tskTCB *volatile pxCurrentTCB;
 
 /* Per-loop instrumentation: call BEGIN at loop top, END before delay.
@@ -104,6 +109,7 @@ extern volatile tskTCB *volatile pxCurrentTCB;
         } \
         _t->ulLastLoopGPT4 = _n; \
         _t->ulLoopStartGPT4 = _n; \
+        _t->ulWDTripped = 0u; \
     } } while (0)
 #define TASK_LOOP_END() do { \
     tskTCB *_t = (tskTCB *)pxCurrentTCB; \
