@@ -82,6 +82,17 @@ RX overrun handling is a TODO (audit P6-adjacent).
    `pA0050010`, `pA0050018`, `pA0050020` … CON/GEN range,
    `pA00500C0`, `pA00500E0`, `pA0010320`, `pA0010324`,
    `pA0010328`. Record all — transplant table for the sched fix.
+   **DONE 2026-12-08** (flash boot, 32-bit reads via console;
+   host must use raw termios + `\r\n`, send a sacrificial first
+   line after open): `EMI_REMAP(0xA0510000)=3`; EMI block
+   `0xA0050000..0xA0050100` is **zero except** `+0x60=0x00001001`,
+   `+0x70=0x00000011`, `+0x88=0x00000001`, `+0x90=0x100F0010`.
+   (`+0xC0` IDLA / `+0xE0` IDLE read 0.) Transplant candidates are
+   those four words; if the sched vector copy still hangs after
+   the volatile fix, write them in `irq_init()` under
+   `RAM_SCHED_TEST` and retest. Gate regs `0xA0010320/24/28`
+   read back 0 (CLR registers are write-only; read CTL at
+   `0x300/304/308` if gate state is needed).
 2. **SD test**: insert microSD, console `sd`, record result +
    `log`. Success = mounted + file list. Failures: err −7 GDMA
    done timeout (try other `SD_GDMA_CHAN` values 1,3,14…),
