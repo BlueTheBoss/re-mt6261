@@ -16,6 +16,7 @@
 
 void btif_init(void);
 uint32_t btif_rx_drained_count(void);   /* stale RX bytes drained at init */
+uint32_t btif_last_header(void);          /* last event hdr, packed 24-bit */
 int btif_tx_ready(void);
 int btif_rx_avail(void);
 int btif_send(const uint8_t *buf, uint32_t len);

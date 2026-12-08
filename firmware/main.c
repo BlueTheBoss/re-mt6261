@@ -8,6 +8,12 @@
 #include "hal/keypad.h"
 #include "services/ui_app.h"
 #include "hal/torch.h"
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+#include "hal/btif.h"
+#include "hal/fm.h"
+#include "hal/i2c.h"
+#include "hal/audio.h"
+#endif
 #include "hal/nor.h"
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
 #include "hal/headset.h"
@@ -33,6 +39,12 @@
 extern void vPortInstallSWIHandler(void);
 extern volatile BaseType_t xSchedulerRunning;
 extern volatile uint32_t gpt_irq_cnt;
+#include "portmacro.h"   /* heap_stats_t, portHeapStats */
+extern void *pvPortMalloc(size_t xWantedSize);
+extern void vPortFree(void *pv);
+extern volatile uint32_t g_spin_polls;
+extern volatile uint32_t g_tick_from_spin;
+extern volatile uint32_t g_tick_from_isr;
 static void vHeartbeatTask(void *pvParameters);
 static void vBatteryTask(void *pvParameters);
 static void vUITask(void *pvParameters);
@@ -551,7 +563,959 @@ static void probe_camera_hw4(void) {
 
 #endif /* RAM_SCHED_TEST */
 
-static void usb_handle_line(const char *line) {
+/* ---- Debug protocol v2 (host: lava_dbg.py) ----
+ * Tokenised commands, every response terminated by one END line.
+ * Legacy single-char commands below keep working byte-for-byte.
+ * Write denylist enforced here (device authoritative). */
+
+static void v2_end(const char *name, int rc) {
+    usb_printf("END %s rc=%d\n", name, rc);
+}
+static void v2_end_fnv(const char *name, int rc, uint32_t fnv) {
+    usb_printf("END %s rc=%d fnv=%08X\n", name, rc, (unsigned)fnv);
+}
+static void v2_err(const char *name, const char *code) {
+    usb_printf("ERR %s\n", code);
+    v2_end(name, -1);
+}
+
+static int v2_tok_eq(const char *tok, uint8_t len, const char *word) {
+    uint8_t i = 0u;
+    while (word[i] != '\0') {
+        if (i >= len || tok[i] != word[i]) return 0;
+        i++;
+    }
+    return len == i;
+}
+
+static int v2_parse_hex(const char *tok, uint8_t len, uint32_t *out) {
+    uint32_t v = 0u;
+    uint8_t i = 0u;
+    if (len >= 2u && tok[0] == '0' && (tok[1] == 'x' || tok[1] == 'X')) i = 2u;
+    if (i >= len) return 0;
+    for (; i < len; i++) {
+        char c = tok[i];
+        v <<= 4;
+        if (c >= '0' && c <= '9') v |= (uint32_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') v |= (uint32_t)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') v |= (uint32_t)(c - 'A' + 10);
+        else return 0;
+    }
+    *out = v;
+    return 1;
+}
+
+static int v2_parse_dec(const char *tok, uint8_t len, uint32_t *out) {
+    uint32_t v = 0u;
+    if (len == 0u) return 0;
+    for (uint8_t i = 0u; i < len; i++) {
+        if (tok[i] < '0' || tok[i] > '9') return 0;
+        v = v * 10u + (uint32_t)(tok[i] - '0');
+    }
+    *out = v;
+    return 1;
+}
+
+static int v2_split(char *line, char **tok, uint8_t *tlen, int max) {
+    int n = 0;
+    char *p = line;
+    while (*p != '\0' && n < max) {
+        while (*p == ' ') p++;
+        if (*p == '\0') break;
+        tok[n] = p;
+        uint8_t l = 0u;
+        while (p[l] != '\0' && p[l] != ' ') l++;
+        tlen[n] = l;
+        n++;
+        p += l;
+        if (*p == ' ') { *p = '\0'; p++; }
+    }
+    return n;
+}
+
+static uint32_t v2_fnv_mem(uint32_t addr, uint32_t len) {
+    uint32_t h = 0x811C9DC5u;
+    const volatile uint8_t *p = (const volatile uint8_t *)(uintptr_t)addr;
+    for (uint32_t i = 0u; i < len; i++) {
+        h ^= (uint32_t)p[i];
+        h *= 0x01000193u;
+    }
+    return h;
+}
+
+static uint32_t v2_fnv_buf(const uint8_t *p, uint32_t len) {
+    uint32_t h = 0x811C9DC5u;
+    for (uint32_t i = 0u; i < len; i++) {
+        h ^= (uint32_t)p[i];
+        h *= 0x01000193u;
+    }
+    return h;
+}
+
+/* Write denylist (mirror of lava_dbg.py DENY_WRITE). NULL = allowed. */
+static const char *dbg_deny_write(uint32_t addr) {
+    static const struct { uint32_t lo, hi; } ranges[] = {
+        { 0xA0710000u, 0xA071FFFFu }, { 0xA0700000u, 0xA070FFFFu },
+        { 0xA0510000u, 0xA051FFFFu }, { 0xA0030000u, 0xA003FFFFu },
+        { 0xA0900000u, 0xA090FFFFu }, { 0xA0010100u, 0xA00101FFu },
+        { 0xA0170000u, 0xA017FFFFu }, { 0xA0010300u, 0xA001032Fu },
+        { 0xA0530000u, 0xA053FFFFu }, { 0xA0540000u, 0xA054FFFFu },
+        { 0x00000000u, 0x000000FFu }, { 0x10000000u, 0x103FFFFFu },
+    };
+    for (uint32_t i = 0u; i < sizeof(ranges) / sizeof(ranges[0]); i++) {
+        if (addr >= ranges[i].lo && addr <= ranges[i].hi) return "DENY";
+    }
+    return NULL;
+}
+
+static int dbg_read_sidefx(uint32_t addr) {
+    switch (addr) {
+    case 0xA0900020u: case 0xA0900024u:   /* USB FIFOs */
+    case 0xA00B0000u:                      /* BTIF_DATA */
+    case 0xA0120000u:                      /* I2C_DATA */
+    case 0xA0450F90u:                      /* LCD_SIF_DATA */
+    case 0xA00C0010u:                      /* GPT_STA read-clear */
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+/* Last-8 keypad event ring (kpdwait + post-hoc queries). */
+static struct kpd_event kpd_ring[8];
+static uint8_t kpd_ring_head = 0u;
+static void kpd_ring_push(const struct kpd_event *ev) {
+    kpd_ring[kpd_ring_head] = *ev;
+    kpd_ring_head = (uint8_t)((kpd_ring_head + 1u) & 7u);
+}
+#else
+static void kpd_ring_push(const struct kpd_event *ev) { (void)ev; }   /* RAM builds: no ring */
+#endif
+
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+/* v2 handlers are flash-build only: the 10 KB RAM windows (fw_ram,
+ * ram_sched) keep the legacy console (plus the denylist above). */
+static void print_hex_row(uint32_t addr, const uint8_t *row, uint32_t n) {
+    usb_printf("%08X:", (unsigned)addr);
+    for (uint32_t i = 0u; i < n; i++) {
+        usb_printf(" %02X", (uint32_t)row[i]);
+    }
+    usb_puts(" |");
+    for (uint32_t i = 0u; i < n; i++) {
+        char ch = (row[i] >= 0x20u && row[i] < 0x7Fu) ? (char)row[i] : '.';
+        usb_printf("%c", (int)ch);
+    }
+    usb_puts("|\n");
+}
+
+static void print_hex_buf(uint32_t base, const uint8_t *buf, uint32_t len) {
+    for (uint32_t off = 0u; off < len; off += 16u) {
+        uint32_t n = len - off;
+        if (n > 16u) n = 16u;
+        print_hex_row(base + off, buf + off, n);
+    }
+}
+
+static void print_hex_mem(uint32_t addr, uint32_t len) {
+    const volatile uint8_t *p = (const volatile uint8_t *)(uintptr_t)addr;
+    for (uint32_t off = 0u; off < len; off += 16u) {
+        uint8_t row[16];
+        uint32_t n = len - off;
+        if (n > 16u) n = 16u;
+        for (uint32_t i = 0u; i < n; i++) row[i] = p[off + i];
+        print_hex_row(addr + off, row, n);
+    }
+}
+
+
+static int usb_handle_line_v2(char *line) {
+    char *tok[6];
+    uint8_t tlen[6];
+    int ntok = v2_split(line, tok, tlen, 6);
+    if (ntok == 0) return 0;
+    const char *cmd = tok[0];
+    uint8_t clen = tlen[0];
+    uint32_t a, b, c;
+
+#define V2_IS(w) v2_tok_eq(cmd, clen, (w))
+#define V2_NEED(n) do { if (ntok < (n)) { v2_err(cmd, "BADARG"); return 1; } } while (0)
+
+    if (V2_IS("ver")) {
+        usb_printf("VER proto=2 fw=lava-a3 caps=MEM,REG,SYS,LOG"
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+                   ",SD,I2C,FM,BT,AUD,IO"
+#endif
+                   "\n");
+        v2_end(cmd, 0);
+        return 1;
+    }
+    if (V2_IS("tick")) {
+        usb_printf("TICK sw=%u gptms=%u gptirq=%u\n", (unsigned)g_sw_tick,
+                   (unsigned)gpt4_now_ms(),
+#if defined(FLASH_BUILD)
+                   (unsigned)gpt_irq_cnt
+#else
+                   0u
+#endif
+                   );
+#if defined(FLASH_BUILD)
+        usb_printf("RUN hb=%u bat=%u ui=%u usb=%u swch=%u spinpoll=%u tickspin=%u tickisr=%u\n",
+                   (unsigned)g_run_hb, (unsigned)g_run_bat, (unsigned)g_run_ui,
+                   (unsigned)g_run_usb, (unsigned)g_switches,
+                   (unsigned)g_spin_polls, (unsigned)g_tick_from_spin,
+                   (unsigned)g_tick_from_isr);
+#endif
+        v2_end(cmd, 0);
+        return 1;
+    }
+    if (V2_IS("diag")) {
+        usb_print_diag();
+        v2_end(cmd, 0);
+        return 1;
+    }
+    if (V2_IS("rd")) {
+        V2_NEED(2);
+        uint32_t sz = 4u;
+        if (ntok >= 3 && !v2_parse_dec(tok[2], tlen[2], &sz)) { v2_err(cmd, "BADARG"); return 1; }
+        if (!v2_parse_hex(tok[1], tlen[1], &a) || (sz != 1u && sz != 2u && sz != 4u)) { v2_err(cmd, "BADARG"); return 1; }
+        if (sz == 2u && (a & 1u)) { v2_err(cmd, "BADARG"); return 1; }
+        if (sz == 4u && (a & 3u)) { v2_err(cmd, "BADARG"); return 1; }
+        if (dbg_read_sidefx(a)) { v2_err(cmd, "SIDEFX"); return 1; }
+        uint32_t val = (sz == 1u) ? REG8(a) : (sz == 2u) ? REG16(a) : REG32(a);
+        usb_printf("RD addr=%08X sz=%u val=%08X\n", (unsigned)a, (unsigned)sz, (unsigned)val);
+        v2_end(cmd, 0);
+        return 1;
+    }
+    if (V2_IS("wr")) {
+        V2_NEED(4);
+        if (!v2_parse_hex(tok[1], tlen[1], &a) || !v2_parse_dec(tok[2], tlen[2], &b) ||
+            !v2_parse_hex(tok[3], tlen[3], &c)) { v2_err(cmd, "BADARG"); return 1; }
+        if ((b != 1u && b != 2u && b != 4u) || (b == 2u && (a & 1u)) || (b == 4u && (a & 3u))) { v2_err(cmd, "BADARG"); return 1; }
+        if (dbg_deny_write(a)) { v2_err(cmd, "DENY"); return 1; }
+        if (b == 1u) REG8(a) = (uint8_t)c;
+        else if (b == 2u) REG16(a) = (uint16_t)c;
+        else REG32(a) = c;
+        uint32_t rb = (b == 1u) ? REG8(a) : (b == 2u) ? REG16(a) : REG32(a);
+        usb_printf("WR addr=%08X sz=%u val=%08X\n", (unsigned)a, (unsigned)b, (unsigned)rb);
+        v2_end(cmd, 0);
+        return 1;
+    }
+    if (V2_IS("md")) {
+        V2_NEED(3);
+        if (!v2_parse_hex(tok[1], tlen[1], &a) || !v2_parse_hex(tok[2], tlen[2], &b) || b == 0u || b > 0x100u) { v2_err(cmd, "BADARG"); return 1; }
+        for (uint32_t i = 0u; i < b; i++) {
+            if (dbg_read_sidefx(a + i)) { v2_err(cmd, "SIDEFX"); return 1; }
+        }
+        usb_printf("MD addr=%08X len=%u\n", (unsigned)a, (unsigned)b);
+        print_hex_mem(a, b);
+        v2_end_fnv("md", 0, v2_fnv_mem(a, b));
+        return 1;
+    }
+    if (V2_IS("mb")) {
+        V2_NEED(3);
+        if (!v2_parse_hex(tok[1], tlen[1], &a) || !v2_parse_hex(tok[2], tlen[2], &b) || b == 0u || b > 0x100u) { v2_err(cmd, "BADARG"); return 1; }
+        for (uint32_t i = 0u; i < b; i++) {
+            if (dbg_read_sidefx(a + i)) { v2_err(cmd, "SIDEFX"); return 1; }
+        }
+        usb_printf("MB addr=%08X len=%u\n", (unsigned)a, (unsigned)b);
+        usb_write_raw((const uint8_t *)(uintptr_t)a, b);
+        v2_end_fnv("mb", 0, v2_fnv_mem(a, b));
+        return 1;
+    }
+    if (V2_IS("ck")) {
+        V2_NEED(3);
+        if (!v2_parse_hex(tok[1], tlen[1], &a) || !v2_parse_hex(tok[2], tlen[2], &b) || b == 0u || b > 0x1000u) { v2_err(cmd, "BADARG"); return 1; }
+        uint32_t sum = 0u;
+        const volatile uint8_t *p = (const volatile uint8_t *)(uintptr_t)a;
+        for (uint32_t i = 0u; i < b; i++) sum += p[i];
+        usb_printf("CK addr=%08X len=%u sum32=%08X\n", (unsigned)a, (unsigned)b, (unsigned)sum);
+        v2_end_fnv("ck", 0, v2_fnv_mem(a, b));
+        return 1;
+    }
+    if (V2_IS("nor")) {
+        V2_NEED(3);
+        if (!v2_parse_hex(tok[1], tlen[1], &a) || !v2_parse_hex(tok[2], tlen[2], &b) || b == 0u || b > 0x100u || a + b > 0x400000u) { v2_err(cmd, "BADARG"); return 1; }
+        uint8_t buf[256];
+        if (nor_read(a, buf, b) != 0) { v2_err(cmd, "BUSY"); return 1; }
+        usb_printf("NOR off=%08X len=%u\n", (unsigned)a, (unsigned)b);
+        print_hex_buf(a, buf, b);
+        v2_end_fnv("nor", 0, v2_fnv_buf(buf, b));
+        return 1;
+    }
+    if (V2_IS("state")) {
+        usb_printf("STATE torch=%u bl=%u kpled=%u chg=%u vbat=%u lcdid=%04X\n",
+                   (unsigned)torch_get(), (unsigned)lcd_backlight_get(),
+                   (unsigned)kpled_on, (unsigned)g_charger,
+                   (unsigned)g_vbat_mv, (unsigned)lcd_read_id());
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        usb_printf("STATE2 hs=%u sd=%u/%u audvol=%u\n",
+                   (unsigned)headset_present(), (unsigned)g_sd.present,
+                   (unsigned)g_sd.mounted, (unsigned)audio_get_volume());
+#endif
+        v2_end(cmd, 0);
+        return 1;
+    }
+    if (V2_IS("tasks")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        kernel_task_info_t *infos = (kernel_task_info_t *)pvPortMalloc(4u * sizeof(kernel_task_info_t));
+        if (infos == NULL) { v2_err(cmd, "BUSY"); return 1; }
+        uint32_t n = kernel_task_snapshot(infos, 4u);
+        for (uint32_t i = 0u; i < n; i++) {
+            const char *st = infos[i].state == KTS_RUNNING ? "RUN" :
+                             infos[i].state == KTS_BLOCKED ? "BLOCKED" : "READY";
+            usb_printf("TASK name=%s prio=%u st=%s wake=%u top=%08X base=%08X depth=%u hwm=%u runs=%u per_ms=%u exec_ms=%u over=%u delays=%u late=%u\n",
+                       infos[i].pcName, (unsigned)infos[i].uxPriority, st,
+                       (unsigned)infos[i].xWakeTick,
+                       (unsigned)(uintptr_t)infos[i].pxTopOfStack,
+                       (unsigned)(uintptr_t)infos[i].pxStack,
+                       (unsigned)infos[i].usStackDepth,
+                       (unsigned)infos[i].usStackHWMWords,
+                       (unsigned)infos[i].ulRunCount,
+                       (unsigned)(infos[i].ulMaxLoopPeriodGPT4 / GPT4_TICKS_MS),
+                       (unsigned)(infos[i].ulMaxExecGPT4 / GPT4_TICKS_MS),
+                       (unsigned)infos[i].ulOverrunCount,
+                       (unsigned)infos[i].ulDelayCount,
+                       (unsigned)infos[i].ulMaxWakeLateness);
+        }
+        vPortFree(infos);
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("heap")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        heap_stats_t hs;
+        portHeapStats(&hs);
+        usb_printf("HEAP total=%u free=%u used=%u largest=%u minfree=%u allocs=%u fails=%u frees=%u invalid=%u walkok=%u\n",
+                   (unsigned)hs.total, (unsigned)hs.free_bytes,
+                   (unsigned)hs.used_bytes, (unsigned)hs.largest_free,
+                   (unsigned)hs.min_free_ever, (unsigned)hs.allocs,
+                   (unsigned)hs.alloc_fails, (unsigned)hs.frees,
+                   (unsigned)hs.invalid_frees, (unsigned)portHeapWalkOk());
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("crash")) {
+        usb_printf("CRASH magic=%08X type=%u spsr=%08X lr=%08X pc=%08X sp=%08X cpsr=%08X tcb=%08X nest=%u tick=%u\n",
+                   (unsigned)g_prev_crash_magic, (unsigned)g_prev_crash_type,
+                   (unsigned)g_prev_crash_spsr, (unsigned)g_prev_crash_lr,
+                   (unsigned)g_prev_crash_pc, (unsigned)g_prev_crash_sp,
+                   (unsigned)g_prev_crash_cpsr, (unsigned)g_prev_crash_tcb,
+                   (unsigned)g_prev_crash_nesting, (unsigned)g_prev_crash_tick);
+#ifndef RAM_SCHED_TEST
+        usb_printf("CREGS");
+        for (uint32_t i = 0u; i < 13u; i++) {
+            usb_printf(" r%u=%08X", (unsigned)i, (unsigned)g_prev_crash_regs[i]);
+        }
+        usb_puts("\n");
+#endif
+        v2_end(cmd, 0);
+        return 1;
+    }
+    if (V2_IS("irqstat")) {
+#if defined(FLASH_BUILD)
+        usb_printf("IRQ gpt=%u crit_under=%u yield_crit=%u tick_isr=%u tick_spin=%u switches=%u\n",
+                   (unsigned)gpt_irq_cnt,
+                   (unsigned)g_critical_underflow, (unsigned)g_yield_in_critical,
+                   (unsigned)g_tick_from_isr, (unsigned)g_tick_from_spin,
+                   (unsigned)g_switches);
+#else
+        usb_printf("IRQ gpt=0 crit_under=0 yield_crit=0 tick_isr=0 tick_spin=0 switches=%u\n",
+                   (unsigned)g_switches);
+#endif
+        v2_end(cmd, 0);
+        return 1;
+    }
+    if (V2_IS("gpio")) {
+        for (uint32_t bank = 0u; bank < 2u; bank++) {
+            uint32_t pin = bank * 32u;
+            usb_printf("GPIO BANK%u DIR=%08X DIN=%08X DOUT=%08X PULLEN=%08X PULLSEL=%08X\n",
+                       (unsigned)bank, (unsigned)GPIO_DIR(pin), (unsigned)GPIO_DIN(pin),
+                       (unsigned)GPIO_DOUT(pin), (unsigned)GPIO_PULLEN(pin),
+                       (unsigned)GPIO_PULLSEL(pin));
+        }
+        usb_printf("GPIO MODE0=%08X MODE1=%08X MODE2=%08X MODE3=%08X MODE4=%08X MODE5=%08X MODE6=%08X\n",
+                   (unsigned)GPIO_MODE(0u), (unsigned)GPIO_MODE(8u), (unsigned)GPIO_MODE(16u),
+                   (unsigned)GPIO_MODE(24u), (unsigned)GPIO_MODE(32u), (unsigned)GPIO_MODE(40u),
+                   (unsigned)GPIO_MODE(48u));
+        v2_end(cmd, 0);
+        return 1;
+    }
+    if (V2_IS("gpin")) {
+        V2_NEED(2);
+        if (!v2_parse_dec(tok[1], tlen[1], &a) || a > 63u) { v2_err(cmd, "BADARG"); return 1; }
+        uint32_t bank_off = a & 31u;
+        uint32_t mode = (GPIO_MODE(a) >> ((a & 7u) * 4u)) & 0xFu;
+        usb_printf("PIN n=%u mode=%u dir=%u din=%u dout=%u pullen=%u pullsel=%u\n",
+                   (unsigned)a, (unsigned)mode,
+                   (unsigned)((GPIO_DIR(a) >> bank_off) & 1u),
+                   (unsigned)((GPIO_DIN(a) >> bank_off) & 1u),
+                   (unsigned)((GPIO_DOUT(a) >> bank_off) & 1u),
+                   (unsigned)((GPIO_PULLEN(a) >> bank_off) & 1u),
+                   (unsigned)((GPIO_PULLSEL(a) >> bank_off) & 1u));
+        v2_end(cmd, 0);
+        return 1;
+    }
+    if (V2_IS("regs")) {
+        V2_NEED(2);
+        struct reg_ent { uint32_t addr; uint8_t width; const char *name; };
+        static const struct reg_ent tbl_gpio[] = {
+            { GPIO_BASE + 0x0000u, 4, "DIR0" }, { GPIO_BASE + 0x0400u, 4, "DIN0" },
+            { GPIO_BASE + 0x0300u, 4, "DOUT0" }, { GPIO_BASE + 0x0100u, 4, "PULLEN0" },
+            { GPIO_BASE + 0x0500u, 4, "PULLSEL0" }, { GPIO_BASE + 0x0010u, 4, "DIR1" },
+            { GPIO_BASE + 0x0410u, 4, "DIN1" }, { GPIO_BASE + 0x0310u, 4, "DOUT1" },
+            { GPIO_BASE + 0x0C00u, 4, "MODE0" }, { GPIO_BASE + 0x0C10u, 4, "MODE1" },
+            { GPIO_BASE + 0x0C20u, 4, "MODE2" }, { GPIO_BASE + 0x0C30u, 4, "MODE3" },
+            { GPIO_BASE + 0x0C40u, 4, "MODE4" }, { GPIO_BASE + 0x0C50u, 4, "MODE5" },
+            { GPIO_BASE + 0x0C60u, 4, "MODE6" },
+        };
+        static const struct reg_ent tbl_pmu[] = {
+            { PMU_BASE + 0x0A00u, 2, "CHR_CON0" }, { PMU_BASE + 0x0A24u, 2, "PMIC_CTRL9" },
+            { PMU_BASE + 0x0A28u, 2, "PMIC_CTRL10" }, { PMU_BASE + 0x0094u, 2, "AUXADC_CON" },
+            { PMU_BASE + 0x0C00u, 2, "ISINK0_C0" }, { PMU_BASE + 0x0C04u, 2, "ISINK0_C1" },
+            { PMU_BASE + 0x0C10u, 2, "ISINK1_C0" }, { PMU_BASE + 0x0C20u, 2, "ISINK2_C0" },
+            { PMU_BASE + 0x0C80u, 2, "KPLED_CON0" }, { PMU_BASE + 0x01B0u, 2, "VIBR_CON0" },
+        };
+        static const struct reg_ent tbl_clk[] = {
+            { CONFIG_BASE + 0x0300u, 4, "CTL0" }, { CONFIG_BASE + 0x0304u, 4, "CTL1" },
+            { CONFIG_BASE + 0x0308u, 4, "CTL2" }, { IOCFG_BASE + 0x0000u, 4, "CONDA" },
+            { IOCFG_BASE + 0x0008u, 4, "CONDC" }, { IOCFG_BASE + 0x000Cu, 4, "CONDD" },
+            { IOCFG_BASE + 0x001Cu, 4, "CONDH" }, { 0xA0730010u, 2, "ANALOG_CG_CLR0" },
+        };
+        static const struct reg_ent tbl_kpd[] = {
+            { KPD_BASE + 0x0000u, 2, "STATUS" }, { KPD_BASE + 0x0004u, 2, "MEM1" },
+            { KPD_BASE + 0x0008u, 2, "MEM2" }, { KPD_BASE + 0x000Cu, 2, "MEM3" },
+            { KPD_BASE + 0x0010u, 2, "MEM4" }, { KPD_BASE + 0x0014u, 2, "MEM5" },
+        };
+        static const struct reg_ent tbl_lcd[] = {
+            { LCD_BASE + 0x0000u, 2, "STA" }, { LCD_BASE + 0x0018u, 2, "SIF_CON" },
+            { LCD_BASE + 0x001Cu, 4, "SIF_TIM" }, { LCD_BASE + 0x0028u, 4, "SIF_CS" },
+            { LCD_BASE + 0x002Cu, 4, "SIF_RDCTL" }, { LCD_BASE + 0x0080u, 4, "ROI_CTRL" },
+            { LCD_BASE + 0x0084u, 4, "ROI_OFF" }, { LCD_BASE + 0x0090u, 4, "ROI_SIZE" },
+            { LCD_BASE + 0x00B0u, 4, "L0_CTRL" }, { LCD_BASE + 0x00BCu, 4, "L0_SRC" },
+            { LCD_BASE + 0x00C0u, 4, "L0_SIZE" },
+        };
+        static const struct reg_ent tbl_i2c[] = {
+            { 0xA0120004u, 2, "SLAVE" }, { 0xA012000Cu, 2, "STA0C" },
+            { 0xA0120010u, 2, "CTRL10" }, { 0xA0120014u, 2, "LEN14" },
+            { 0xA0120018u, 2, "TIM18" }, { 0xA0120020u, 2, "TIM20" },
+            { 0xA0120024u, 2, "START" }, { 0xA0120038u, 2, "EN38" },
+            { 0xA0120048u, 2, "RXCFG48" },
+        };
+        static const struct reg_ent tbl_bt[] = {
+            { 0xA00B0004u, 2, "CTRL" }, { 0xA00B0014u, 2, "STA14" },
+            { 0xA00B0048u, 2, "R48" }, { 0xA00B004Cu, 2, "R4C" },
+        };
+        static const struct reg_ent tbl_gpt[] = {
+            { GPT_BASE + 0x0000u, 4, "GPT1_CON" }, { GPT_BASE + 0x0004u, 4, "GPT1_DAT" },
+            { GPT_BASE + 0x0014u, 4, "GPT1_PS" }, { GPT_BASE + 0x0028u, 4, "GPT4_CON" },
+            { GPT_BASE + 0x002Cu, 4, "GPT4_DAT" },
+        };
+        static const struct reg_ent tbl_emi[] = {
+            { 0xA0510000u, 2, "EMI_REMAP" }, { 0xA0050060u, 4, "EMI60" },
+            { 0xA0050070u, 4, "EMI70" }, { 0xA0050088u, 4, "EMI88" },
+            { 0xA0050090u, 4, "EMI90" },
+        };
+        static const struct reg_ent tbl_rtc[] = {
+            { RTC_BASE + 0x0014u, 2, "TC_SEC" }, { RTC_BASE + 0x0018u, 2, "TC_MIN" },
+            { RTC_BASE + 0x001Cu, 2, "TC_HOU" }, { RTC_BASE + 0x0020u, 2, "TC_DOM" },
+            { RTC_BASE + 0x0024u, 2, "TC_DOW" }, { RTC_BASE + 0x0028u, 2, "TC_MTH" },
+            { RTC_BASE + 0x002Cu, 2, "TC_YEA" },
+        };
+        const struct reg_ent *tbl = NULL;
+        uint32_t tbl_n = 0u;
+        const char *grp = tok[1];
+        uint8_t glen = tlen[1];
+#define REGS_SET(t) do { tbl = (t); tbl_n = sizeof(t) / sizeof((t)[0]); } while (0)
+        if (v2_tok_eq(grp, glen, "gpio")) REGS_SET(tbl_gpio);
+        else if (v2_tok_eq(grp, glen, "pmu")) REGS_SET(tbl_pmu);
+        else if (v2_tok_eq(grp, glen, "clk")) REGS_SET(tbl_clk);
+        else if (v2_tok_eq(grp, glen, "kpd")) REGS_SET(tbl_kpd);
+        else if (v2_tok_eq(grp, glen, "lcd")) REGS_SET(tbl_lcd);
+        else if (v2_tok_eq(grp, glen, "i2c")) REGS_SET(tbl_i2c);
+        else if (v2_tok_eq(grp, glen, "bt")) REGS_SET(tbl_bt);
+        else if (v2_tok_eq(grp, glen, "gpt")) REGS_SET(tbl_gpt);
+        else if (v2_tok_eq(grp, glen, "emi")) REGS_SET(tbl_emi);
+        else if (v2_tok_eq(grp, glen, "rtc")) REGS_SET(tbl_rtc);
+        else if (v2_tok_eq(grp, glen, "usb")) {
+            usb_printf("USB FADDR=%02X POWER=%02X CON=%08X\n",
+                       (unsigned)REG8(USB_BASE + 0x00u), (unsigned)REG8(USB_BASE + 0x01u),
+                       (unsigned)REG32(USB_BASE + 0x240u));
+            v2_end(cmd, 0);
+            return 1;
+        } else if (v2_tok_eq(grp, glen, "aux")) {
+            for (uint32_t ch = 0u; ch < 16u; ch++) {
+                usb_printf("AUX DAT%u=%08X val=%04X\n", (unsigned)ch,
+                           (unsigned)(AUXADC_BASE + 0x0010u + (ch << 2)),
+                           (unsigned)AUXADC_DAT(ch));
+            }
+            v2_end(cmd, 0);
+            return 1;
+        } else if (v2_tok_eq(grp, glen, "afe")) {
+            static const uint32_t offs[6] = { 0u, 4u, 8u, 0xCu, 0x10u, 0x24u };
+            for (uint32_t base_i = 0u; base_i < 2u; base_i++) {
+                uint32_t base = base_i ? 0x82CE0000u : 0x82CD0000u;
+                for (uint32_t i = 0u; i < 6u; i++) {
+                    usb_printf("AFE B%u+%02X=%08X val=%04X\n", (unsigned)base_i,
+                               (unsigned)offs[i], (unsigned)(base + offs[i]),
+                               (unsigned)REG16(base + offs[i]));
+                }
+            }
+            v2_end(cmd, 0);
+            return 1;
+        } else if (v2_tok_eq(grp, glen, "fm")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+            static const uint8_t fmregs[18] = {
+                0x03, 0x0F, 0x15, 0x16, 0x17, 0x60, 0x61, 0x62,
+                0x64, 0x6A, 0x6B, 0x83, 0x84, 0x90, 0x9B, 0xD8, 0xD9, 0xDA
+            };
+            for (uint32_t i = 0u; i < 18u; i++) {
+                uint16_t v = 0u;
+                int rc = fspi_read_ex(fmregs[i], &v);
+                usb_printf("FM R%02X=%04X rc=%d\n", (unsigned)fmregs[i],
+                           (unsigned)v, rc);
+            }
+            v2_end(cmd, 0);
+#else
+            v2_err(cmd, "UNAVAIL");
+#endif
+            return 1;
+        } else {
+            v2_err(cmd, "BADARG");
+            return 1;
+        }
+        for (uint32_t i = 0u; i < tbl_n; i++) {
+            uint32_t v = (tbl[i].width == 2u) ? REG16(tbl[i].addr) : REG32(tbl[i].addr);
+            if (tbl[i].width == 2u) {
+                usb_printf("%s %s %08X=%04X\n", grp, tbl[i].name,
+                           (unsigned)tbl[i].addr, (unsigned)v);
+            } else {
+                usb_printf("%s %s %08X=%08X\n", grp, tbl[i].name,
+                           (unsigned)tbl[i].addr, (unsigned)v);
+            }
+        }
+        v2_end(cmd, 0);
+        return 1;
+#undef REGS_SET
+    }
+    if (V2_IS("lg")) {
+        V2_NEED(2);
+        if (!v2_parse_dec(tok[1], tlen[1], &a)) { v2_err(cmd, "BADARG"); return 1; }
+        uint32_t cnt = os_log_count();
+        uint32_t start = (a < cnt) ? (cnt - a) : 0u;
+        uint32_t oldest = os_log_oldest_seq();
+        for (uint32_t i = start; i < cnt; i++) {
+            usb_printf("L%u %s\n", (unsigned)(oldest + i), os_log_line((uint16_t)i));
+        }
+        v2_end(cmd, 0);
+        return 1;
+    }
+    if (V2_IS("lgs")) {
+        usb_printf("LOGSTAT cnt=%u cap=%u next=%u oldest=%u dropped=%u\n",
+                   (unsigned)os_log_count(), 64u,   /* OS_LOG_CAP */
+                   (unsigned)os_log_seq_next(), (unsigned)os_log_oldest_seq(),
+                   (unsigned)(os_log_seq_next() - os_log_count()));
+        v2_end(cmd, 0);
+        return 1;
+    }
+    if (V2_IS("lgc")) {
+        os_log_clear();
+        v2_end(cmd, 0);
+        return 1;
+    }
+    if (V2_IS("sdinfo")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        usb_printf("SD present=%u mounted=%u sdhc=%u err=%u mb=%u files=%u sig=%04X rca=%08X sta=%08X part=%u fat=%u data=%u spc=%u root=%u\n",
+                   (unsigned)g_sd.present, (unsigned)g_sd.mounted,
+                   (unsigned)g_sd.sdhc, (unsigned)g_sd.err,
+                   (unsigned)g_sd.mb_total, (unsigned)g_sd.file_cnt,
+                   (unsigned)g_sd.sig, (unsigned)g_sd.rca, (unsigned)g_sd.sta,
+                   (unsigned)g_sd.part_lba, (unsigned)g_sd.fat_lba,
+                   (unsigned)g_sd.data_lba, (unsigned)g_sd.sec_per_clus,
+                   (unsigned)g_sd.root_clus);
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("sdls")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        for (uint32_t i = 0u; i < g_sd.file_cnt; i++) {
+            usb_printf("FILE idx=%u name=%s size=%u clus=%u dir=%u\n",
+                       (unsigned)i, g_sd.files[i].name,
+                       (unsigned)g_sd.files[i].size,
+                       (unsigned)g_sd.files[i].first_clus,
+                       (unsigned)g_sd.files[i].is_dir);
+        }
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("sdsec") || V2_IS("sdfile")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        uint8_t *secbuf = (uint8_t *)pvPortMalloc(512u);
+        if (secbuf == NULL) { v2_err(cmd, "BUSY"); return 1; }
+        int is_file = V2_IS("sdfile");
+        V2_NEED(2);
+        if (!v2_parse_hex(tok[1], tlen[1], &a)) { v2_err(cmd, "BADARG"); return 1; }
+        int rc = is_file ? sd_read_file_head((uint8_t)a, secbuf)
+                         : (g_sd.mounted ? sd_read_sector(a, secbuf) : -9);
+        if (rc != 0) { vPortFree(secbuf); v2_err(cmd, "BUSY"); return 1; }
+        usb_printf("%s idx=%u\n", is_file ? "SDFILE" : "SDSEC", (unsigned)a);
+        print_hex_buf(0u, secbuf, 512u);
+        v2_end_fnv(cmd, 0, v2_fnv_buf(secbuf, 512u));
+        vPortFree(secbuf);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("scanhw")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        V2_NEED(2);
+        if (!v2_parse_dec(tok[1], tlen[1], &a) || a > 1u) { v2_err(cmd, "BADARG"); return 1; }
+        uint32_t *mode3 = (uint32_t *)(GPIO_BASE + 0x0C30u);
+        uint32_t *mode5 = (uint32_t *)(GPIO_BASE + 0x0C50u);
+        if (a == 0u) {
+            *mode5 |= (1u << 12) | (1u << 16);
+        } else {
+            *mode5 &= ~((1u << 12) | (1u << 16));
+            *mode3 = (*mode3 & ~((0xFu << 12) | (0xFu << 16) | (0xFu << 20) | (0xFu << 24))) |
+                     ((1u << 12) | (1u << 16) | (1u << 20) | (1u << 24));
+        }
+        i2c_hw_init();
+        uint32_t found = 0u;
+        usb_printf("SCANHW bus=%u acks=", (unsigned)a);
+        for (uint32_t s7 = 8u; s7 <= 0x77u; s7++) {
+            uint8_t probe = 0u;
+            if (i2c_hw_write((uint8_t)(s7 << 1), &probe, 1u) == 0) {
+                usb_printf(" %02X", (unsigned)s7);
+                found++;
+            }
+        }
+        usb_printf(" total=%u note=ACK-UNVERIFIED\n", (unsigned)found);
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("i2cr")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        V2_NEED(4);
+        uint32_t len;
+        if (!v2_parse_hex(tok[1], tlen[1], &a) || !v2_parse_hex(tok[2], tlen[2], &b) ||
+            !v2_parse_hex(tok[3], tlen[3], &len) || len == 0u || len > 16u) { v2_err(cmd, "BADARG"); return 1; }
+        uint8_t buf[16];
+        int rc = i2c_hw_read_regs((uint8_t)(a << 1), (uint8_t)b, buf, len);
+        usb_printf("I2CR slv=%02X reg=%02X len=%u rc=%d data=", (unsigned)a, (unsigned)b, (unsigned)len, rc);
+        if (rc == 0) {
+            for (uint32_t i = 0u; i < len; i++) usb_printf("%02X", (unsigned)buf[i]);
+        }
+        usb_puts("\n");
+        v2_end(cmd, rc == 0 ? 0 : -1);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("i2crd")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        V2_NEED(3);
+        uint32_t len;
+        if (!v2_parse_hex(tok[1], tlen[1], &a) || !v2_parse_hex(tok[2], tlen[2], &len) ||
+            len == 0u || len > 16u) { v2_err(cmd, "BADARG"); return 1; }
+        uint8_t buf[16];
+        int rc = i2c_hw_read((uint8_t)(a << 1), buf, len);
+        usb_printf("I2CRD slv=%02X len=%u rc=%d data=", (unsigned)a, (unsigned)len, rc);
+        if (rc == 0) {
+            for (uint32_t i = 0u; i < len; i++) usb_printf("%02X", (unsigned)buf[i]);
+        }
+        usb_puts("\n");
+        v2_end(cmd, rc == 0 ? 0 : -1);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("i2cwr")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        V2_NEED(4);
+        if (!v2_parse_hex(tok[1], tlen[1], &a) || !v2_parse_hex(tok[2], tlen[2], &b) ||
+            (tlen[3] & 1u) || (tlen[3] / 2u) > 8u) { v2_err(cmd, "BADARG"); return 1; }
+        uint8_t buf[9];
+        buf[0] = (uint8_t)b;
+        uint32_t nbytes = tlen[3] / 2u;
+        for (uint32_t i = 0u; i < nbytes; i++) {
+            uint32_t byte_v;
+            if (!v2_parse_hex(tok[3] + i * 2u, 2u, &byte_v)) { v2_err(cmd, "BADARG"); return 1; }
+            buf[1u + i] = (uint8_t)byte_v;
+        }
+        int rc = i2c_hw_write((uint8_t)(a << 1), buf, nbytes + 1u);
+        usb_printf("I2CW slv=%02X reg=%02X rc=%d\n", (unsigned)a, (unsigned)b, rc);
+        v2_end(cmd, rc == 0 ? 0 : -1);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("fminit")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        int ok = fm_init();
+        usb_printf("FM init=%d hs=%u\n", ok, (unsigned)headset_present());
+        v2_end(cmd, ok ? 0 : -1);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("fmstat") || V2_IS("fmr")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        if (V2_IS("fmr")) {
+            V2_NEED(2);
+            if (!v2_parse_hex(tok[1], tlen[1], &a)) { v2_err(cmd, "BADARG"); return 1; }
+            uint16_t v = 0u;
+            int rc = fspi_read_ex((uint8_t)a, &v);
+            usb_printf("FMREG %02X=%04X rc=%d\n", (unsigned)a, (unsigned)v, rc);
+            v2_end(cmd, rc == 0 ? 0 : -1);
+            return 1;
+        }
+        static const uint8_t fmregs[18] = {
+            0x03, 0x0F, 0x15, 0x16, 0x17, 0x60, 0x61, 0x62,
+            0x64, 0x6A, 0x6B, 0x83, 0x84, 0x90, 0x9B, 0xD8, 0xD9, 0xDA
+        };
+        for (uint32_t i = 0u; i < 18u; i++) {
+            uint16_t v = 0u;
+            int rc = fspi_read_ex(fmregs[i], &v);
+            usb_printf("FMREG %02X=%04X rc=%d\n", (unsigned)fmregs[i], (unsigned)v, rc);
+        }
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("fmw")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        V2_NEED(3);
+        if (!v2_parse_hex(tok[1], tlen[1], &a) || !v2_parse_hex(tok[2], tlen[2], &b)) { v2_err(cmd, "BADARG"); return 1; }
+        int rc = fspi_write((uint8_t)a, (uint16_t)b);
+        uint16_t rb = 0u;
+        (void)fspi_read_ex((uint8_t)a, &rb);
+        usb_printf("FMW %02X=%04X rb=%04X rc=%d\n", (unsigned)a, (unsigned)b, (unsigned)rb, rc);
+        v2_end(cmd, rc == 0 ? 0 : -1);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("btstat") || V2_IS("btinit")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        if (V2_IS("btinit")) btif_init();
+        usb_printf("BT sta=%04X ctrl=%04X r48=%04X r4c=%04X drained=%u\n",
+                   (unsigned)REG16(0xA00B0014u), (unsigned)REG16(0xA00B0004u),
+                   (unsigned)REG16(0xA00B0048u), (unsigned)REG16(0xA00B004Cu),
+                   (unsigned)btif_rx_drained_count());
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("btcmd")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        V2_NEED(3);
+        uint32_t op;
+        if (!v2_parse_hex(tok[1], tlen[1], &op)) { v2_err(cmd, "BADARG"); return 1; }
+        uint8_t params[16];
+        uint32_t plen = 0u;
+        if (!(tlen[2] == 1u && tok[2][0] == '-')) {
+            if ((tlen[2] & 1u) || (tlen[2] / 2u) > 16u) { v2_err(cmd, "BADARG"); return 1; }
+            plen = tlen[2] / 2u;
+            for (uint32_t i = 0u; i < plen; i++) {
+                uint32_t byte_v;
+                if (!v2_parse_hex(tok[2] + i * 2u, 2u, &byte_v)) { v2_err(cmd, "BADARG"); return 1; }
+                params[i] = (uint8_t)byte_v;
+            }
+        }
+        int rc = hci_send_cmd((uint16_t)op, plen ? params : (const uint8_t *)0, (uint8_t)plen);
+        usb_printf("BTCMD op=%04X rc=%d\n", (unsigned)op, rc);
+        v2_end(cmd, rc == 0 ? 0 : -1);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("btev")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        uint8_t code = 0u;
+        uint8_t buf[70];
+        uint32_t elen = 0u;
+        int rc = hci_recv_event(&code, buf, sizeof(buf), &elen);
+        usb_printf("BTEV rc=%d hdr=%06X code=%02X len=%u data=", rc,
+                   (unsigned)btif_last_header(), (unsigned)code, (unsigned)elen);
+        if (rc == 0) {
+            for (uint32_t i = 0u; i < elen; i++) usb_printf("%02X", (unsigned)buf[i]);
+        }
+        usb_puts("\n");
+        v2_end(cmd, rc == 0 ? 0 : -1);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("bttx") || V2_IS("btrx")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        if (V2_IS("bttx")) {
+            V2_NEED(2);
+            if ((tlen[1] & 1u) || (tlen[1] / 2u) > 16u || tlen[1] == 0u) { v2_err(cmd, "BADARG"); return 1; }
+            uint8_t buf[16];
+            uint32_t n = tlen[1] / 2u;
+            for (uint32_t i = 0u; i < n; i++) {
+                if (!v2_parse_hex(tok[1] + i * 2u, 2u, (uint32_t *)&a)) { v2_err(cmd, "BADARG"); return 1; }
+                buf[i] = (uint8_t)a;
+            }
+            int rc = btif_send(buf, n);
+            usb_printf("BTTX len=%u rc=%d\n", (unsigned)n, rc);
+            v2_end(cmd, rc == 0 ? 0 : -1);
+        } else {
+            V2_NEED(2);
+            if (!v2_parse_dec(tok[1], tlen[1], &a) || a == 0u || a > 32u) { v2_err(cmd, "BADARG"); return 1; }
+            uint8_t buf[32];
+            int got = btif_recv(buf, a, 2000000u);
+            usb_printf("BTRX got=%d data=", got);
+            for (int i = 0; i < got; i++) usb_printf("%02X", (unsigned)buf[i]);
+            usb_puts("\n");
+            v2_end(cmd, got >= 0 ? 0 : -1);
+        }
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("aud")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        V2_NEED(3);
+        uint32_t freq, dur;
+        if (!v2_parse_dec(tok[1], tlen[1], &freq) || !v2_parse_dec(tok[2], tlen[2], &dur) ||
+            freq == 0u || freq > 2000u || dur == 0u || dur > 2000u) { v2_err(cmd, "BADARG"); return 1; }
+        uint32_t t0 = GPT4_DAT;
+        audio_beep((uint16_t)freq, (uint16_t)dur);
+        uint32_t el = (uint32_t)(GPT4_DAT - t0) / GPT4_TICKS_MS;
+        usb_printf("AUD freq=%u dur=%u elapsed_ms=%u\n",
+                   (unsigned)freq, (unsigned)dur, (unsigned)el);
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("audstat")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        audio_selftest();
+        usb_printf("AUDVOL %u\n", (unsigned)audio_get_volume());
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("audvol")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        V2_NEED(2);
+        if (!v2_parse_dec(tok[1], tlen[1], &a) || a > 3u) { v2_err(cmd, "BADARG"); return 1; }
+        audio_set_volume((uint8_t)a);
+        usb_printf("AUDVOL %u\n", (unsigned)audio_get_volume());
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("audmute")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        audio_mute();
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("torch")) {
+        V2_NEED(2);
+        if (!v2_parse_dec(tok[1], tlen[1], &a) || a > 1u) { v2_err(cmd, "BADARG"); return 1; }
+        torch_set((uint8_t)a);
+        usb_printf("TORCH %u\n", (unsigned)torch_get());
+        v2_end(cmd, 0);
+        return 1;
+    }
+    if (V2_IS("bl")) {
+        V2_NEED(2);
+        if (!v2_parse_dec(tok[1], tlen[1], &a) || a > 4u) { v2_err(cmd, "BADARG"); return 1; }
+        lcd_backlight_set((uint8_t)a);
+        usb_printf("BL %u\n", (unsigned)lcd_backlight_get());
+        v2_end(cmd, 0);
+        return 1;
+    }
+    if (V2_IS("vibr")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        V2_NEED(2);
+        if (!v2_parse_dec(tok[1], tlen[1], &a) || a > 1u) { v2_err(cmd, "BADARG"); return 1; }
+        uint16_t *vibr = (uint16_t *)(PMU_BASE + 0x01B0u);
+        if (a) *vibr = (uint16_t)(*vibr | 0x0801u);
+        else *vibr = (uint16_t)(*vibr & (uint16_t)~0x0001u);
+        usb_printf("VIBR %u CON0=%04X\n", (unsigned)a, (unsigned)*vibr);
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("kpdwait")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        V2_NEED(2);
+        if (!v2_parse_dec(tok[1], tlen[1], &a)) { v2_err(cmd, "BADARG"); return 1; }
+        if (a > 2000u) a = 2000u;
+        uint32_t t0 = GPT4_DAT;
+        uint32_t ticks = a * GPT4_TICKS_MS;
+        while ((uint32_t)(GPT4_DAT - t0) < ticks) {
+            struct kpd_event ev;
+            while (kpd_poll(&ev)) {
+                kpd_ring_push(&ev);
+                usb_printf("KEY %s %s w%u b%u\n", kpd_key_name(ev.key),
+                           ev.pressed ? "dn" : "up",
+                           (unsigned)ev.word, (unsigned)ev.bit);
+            }
+            usb_service();
+        }
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+
+    return 0;   /* not a v2 command: legacy dispatch below */
+
+#undef V2_IS
+#undef V2_NEED
+}
+#endif /* FLASH_BUILD && !RAM_SCHED_TEST */
+
+
+static void usb_handle_line(char *line) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+    if (usb_handle_line_v2(line)) return;
+#endif
     if (line[0] == 'l' && line[1] == 'o' && line[2] == 'g') {
         os_log_dump_usb();
     } else if (line[0] == 'i' || line[0] == 'I') {
@@ -637,8 +1601,12 @@ static void usb_handle_line(const char *line) {
                 else if (c >= 'A' && c <= 'F') val |= (uint32_t)(c - 'A' + 10);
                 else break;
             }
-            REG32(addr & ~3u) = val;
-            usb_printf("[0x%08X]=0x%08X\n", (uint32_t)(addr & ~3u), (uint32_t)REG32(addr & ~3u));
+            if (dbg_deny_write(addr & ~3u)) {
+                usb_printf("ERR DENY\n");
+            } else {
+                REG32(addr & ~3u) = val;
+                usb_printf("[0x%08X]=0x%08X\n", (uint32_t)(addr & ~3u), (uint32_t)REG32(addr & ~3u));
+            }
         }
 #endif /* RAM_SCHED_TEST */
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
@@ -658,8 +1626,9 @@ static void usb_handle_line(const char *line) {
 }
 
 static void handle_usb_cmd(void) {
-    static char line[32];
+    static char line[48];
     static uint8_t len = 0u;
+    static uint8_t overflow = 0u;
     while (usb_available()) {
         int c = usb_getc();
         if (c < 0) break;
@@ -667,11 +1636,22 @@ static void handle_usb_cmd(void) {
             continue;
         }
         if (c == '\n') {
+            if (overflow) {
+                overflow = 0u;
+                len = 0u;
+                usb_printf("ERR TOOLONG\nEND overflow rc=-1\n");
+                continue;
+            }
             line[len] = '\0';
             usb_handle_line(line);
             len = 0u;
+        } else if (c == 0x08 || c == 0x7F) {
+            if (len > 0u) len--;
+            overflow = 0u;
         } else if (len < (uint8_t)(sizeof(line) - 1u)) {
             line[len++] = (char)c;
+        } else {
+            overflow = 1u;   /* drop rest of line; reported at newline */
         }
     }
 }
@@ -894,11 +1874,12 @@ int main(void) {
                 struct kpd_event ev;
                 uint32_t guard = 0u;
                 while (guard++ < 8u && kpd_poll(&ev)) {
-                    usb_printf("KPD %s %s w%u b%u\n", kpd_key_name(ev.key),
+                    usb_printf("!KPD %s %s w%u b%u\n", kpd_key_name(ev.key),
                                ev.pressed ? "dn" : "up",
                                (uint32_t)ev.word, (uint32_t)ev.bit);
                     os_log("KPD", "%s %s", kpd_key_name(ev.key),
                            ev.pressed ? "dn" : "up");
+                    kpd_ring_push(&ev);
                     ui_app_on_kpd(&ev);
                 }
             }
@@ -920,7 +1901,7 @@ int main(void) {
                 dbg_run_mask |= 2u;
                 chg = PMU_CHRDET() ? 1u : 0u;
                 if (chg != last_chg) {
-                    usb_printf("CHG=%u\n", (uint32_t)chg);
+                    usb_printf("!CHG=%u\n", (uint32_t)chg);
                     last_chg = chg;
                     g_charger = chg;
                 }
@@ -928,7 +1909,7 @@ int main(void) {
                 {
                     uint8_t hs = (uint8_t)headset_present();
                     if (hs != last_hs) {
-                        if (last_hs != 0xFFu) usb_printf("HS=%u\n", (uint32_t)hs);
+                        if (last_hs != 0xFFu) usb_printf("!HS=%u\n", (uint32_t)hs);
                         last_hs = hs;
                     }
                 }
@@ -986,7 +1967,7 @@ static void vBatteryTask(void *pvParameters) {
         chg = PMU_CHRDET() ? 1u : 0u;
         if (chg != last_chg) {
             if (last_chg != 0xFFu) {
-                usb_printf("CHG=%u\n", (uint32_t)chg);
+                usb_printf("!CHG=%u\n", (uint32_t)chg);
             }
             last_chg = chg;
             g_charger = chg;
@@ -1007,7 +1988,7 @@ static void vBatteryTask(void *pvParameters) {
             static uint8_t last_hs = 0xFFu;
             uint8_t hs = (uint8_t)headset_present();
             if (hs != last_hs) {
-                if (last_hs != 0xFFu) usb_printf("HS=%u\n", (uint32_t)hs);
+                if (last_hs != 0xFFu) usb_printf("!HS=%u\n", (uint32_t)hs);
                 last_hs = hs;
             }
         }
@@ -1031,10 +2012,11 @@ static void vUITask(void *pvParameters) {
         struct kpd_event ev;
         uint32_t guard = 0u;
         while (guard++ < 8u && kpd_poll(&ev)) {
-            usb_printf("KPD %s %s w%u b%u\n", kpd_key_name(ev.key),
+            usb_printf("!KPD %s %s w%u b%u\n", kpd_key_name(ev.key),
                        ev.pressed ? "dn" : "up",
                        (uint32_t)ev.word, (uint32_t)ev.bit);
             os_log("KPD", "%s %s", kpd_key_name(ev.key), ev.pressed ? "dn" : "up");
+            kpd_ring_push(&ev);
             ui_app_on_kpd(&ev);
             if (ev.pressed && ev.key == KEY_0) {
                 kpled_on ^= 1u;

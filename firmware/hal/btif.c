@@ -21,6 +21,13 @@
 #define BTIF_POLL_LOOPS 2000000u
 
 static uint32_t btif_rx_drained_cnt = 0u;
+static uint8_t btif_last_hdr[3] = {0u, 0u, 0u};
+
+uint32_t btif_last_header(void) {
+    return ((uint32_t)btif_last_hdr[0] << 16) |
+           ((uint32_t)btif_last_hdr[1] << 8) |
+           (uint32_t)btif_last_hdr[2];
+}
 
 uint32_t btif_rx_drained_count(void) {
     return btif_rx_drained_cnt;
@@ -178,6 +185,9 @@ int hci_recv_event(uint8_t *code_out, uint8_t *buf, uint32_t cap,
     uint8_t hdr[3];   /* type=0x04, event code, param length */
     if (code_out == NULL || len_out == NULL || (cap > 0u && buf == NULL)) return -5;
     if (btif_recv(hdr, 3u, BTIF_POLL_LOOPS) != 3) return -1;
+    btif_last_hdr[0] = hdr[0];
+    btif_last_hdr[1] = hdr[1];
+    btif_last_hdr[2] = hdr[2];
     if (hdr[0] != 0x04u) return -2;   /* not an event packet: payload can't be framed, bail */
     uint32_t plen = hdr[2];
     if (plen > cap) { btif_drain(plen); return -3; }   /* drain: stale payload would desync next header */
