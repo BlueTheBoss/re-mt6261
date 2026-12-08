@@ -15,10 +15,10 @@
 #define SCHED_STACK_HB 64u
 #endif
 #ifndef SCHED_STACK_BAT
-#define SCHED_STACK_BAT 96u
+#define SCHED_STACK_BAT 192u
 #endif
 #ifndef SCHED_STACK_UI
-#define SCHED_STACK_UI 128u
+#define SCHED_STACK_UI 256u
 #endif
 #ifndef SCHED_STACK_USB
 #define SCHED_STACK_USB 96u
