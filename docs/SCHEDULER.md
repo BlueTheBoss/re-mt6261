@@ -197,4 +197,4 @@ noted during the hunt, still worth knowing:
   default MODE=0x4, LENGTH=0xFFE0). WDT reset clears LENGTH/MODE
   enable - no reset loop after expiry. Still disarmed by default.
 5. RAM-boot path (optional, still open): EMI init for simple_da
-   context — see `docs/OVERNIGHT.md`. CPC data no longer needed.
+   context — see `docs/reports/RE2_CONSOLIDATION.md`. CPC data no longer needed.

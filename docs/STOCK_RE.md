@@ -18,7 +18,7 @@
 > Method: `arm-none-eabi-objdump` + Capstone Thumb/ARM disassembly, Python
 > literal-pool/MMIO cross-reference scans, strings/entropy/magic scans.
 > Cross-checks: `refs/fernly`, `/tmp/opencode/DZ09`, existing
-> `docs/HARDWARE_NOTES.md` / `docs/FLASH_MAP.md` — every claim below was
+> `docs/HARDWARE_NOTES.md` / `docs/HARDWARE_NOTES.md` §10 — every claim below was
 > re-verified against the bytes; confidence is marked **V** (verified in
 > disasm), **S** (strong string/literal evidence), **I** (inferred), **U** (unknown).
 > `refs/GFP-105A-jailbreak` (same MT6261 SoC, different board) was consulted
@@ -52,7 +52,7 @@ u32 `load_addr` @+0x1C, u32 `file_len` @+0x20, u32 `max_size=0xFFFFFFFF`
 @+0x24, u32 `offset` @+0x28, u32 `sig_len` @+0x2C, u32 `jump_offset`
 @+0x30, u32 `attr` @+0x34. Entry = `load+jump_offset`.
 **Correction to our own tooling:** `firmware/boot/mk_gfh.py` and
-`FLASH_MAP.md` historically read sig at `+0x17` and jump at `+0x28` —
+`HARDWARE_NOTES.md` §10 historically read sig at `+0x17` and jump at `+0x28` —
 wrong fields (top byte of `file_ver`, and `offset` resp.); they coincide
 numerically in stock BL1/EXT/MAUI so flashing worked by luck. (`mk_gfh.py`
 checks fixed to `+0x1B/+0x28/+0x30` in this RE pass — output image

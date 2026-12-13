@@ -15,7 +15,7 @@ flush, audio init caching). Premium motion (boot splash, glides,
 press physics), smooth sequenced screen on/off + single-owner KPLED,
 and 7 new apps + 2 games (Calculator, Countdown, Calendar, Reader,
 Monitor, Input Lab, Torch Tools, Snake, Simon — see
-`docs/NEW_APPS.md`) landed the same day. Builds + 75-shot PC
+`docs/DESIGN.md` §Apps) landed the same day. Builds + 75-shot PC
 simulator verified.
 
 ## Files (all in `firmware/services/` unless noted)
@@ -150,3 +150,19 @@ sequences for boot, deck/list glides, scene transitions, and the
 pressed state: `make -C simulator run` → `simulator/out/*.png`
 (57 shots), `contact_sheet.png`, `index.html`. Use it to preview
 every screen before flashing.
+
+## Apps (implemented — ex-`DESIGN.md §Apps` spec, folded 2026-12-13)
+
+Spec was implemented in `firmware/services/ui_shell.c` (scene ids +
+`APPS[]` table is the current source of truth; per-app comments carry
+`ex-DESIGN.md §Apps §N` tags). Apps: **Calculator, Countdown, Calendar,
+Reader, System Monitor, Input Lab, Torch Tools, Snake, Simon** (+ Music
+scene added later). Implementation order was: scene ids/icons/stubs →
+Calculator/Calendar/Input Lab → Countdown/Monitor/Torch Tools →
+Reader/Snake/Simon → integrate (SVC margin, PSRAM statics) → simulator
+shots → HW smoke. Open-at-spec decisions resolved in code: Calculator
+clear-all, Countdown softkeys, Input Lab tap point, Simon glyphs.
+Historical rendering pipeline notes (pre-gdisp band renderer, SIF pacing
+`sif_wait_ticks` 24 ST7735S/10 GC9106, `spd` runtime override) are in git
+history (`RENDERING_NOTES.md`, deleted 2026-12-13); current pipeline is
+gdisp dirty-region rendering (see Performance notes above).

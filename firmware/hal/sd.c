@@ -100,7 +100,7 @@ static int sdc_cmd(uint8_t cmd, uint32_t arg, uint8_t resp_type, uint16_t blk_le
  * (+0x3C byte, init-time value UNKNOWN from flash); BTIF stock uses
  * 15/16 and our LCD ROI engine does not use GDMA, so 2 is free here.
  * If the GDMA-done bit never clears on HW, try other channels —
- * first thing to check in the morning test (docs/OVERNIGHT.md). */
+ * first thing to check in the morning test (docs/reports/RE2_CONSOLIDATION.md). */
 #define SD_GDMA_CHAN    2u
 #define GDMA_BASE       0xA0070000u
 

@@ -5,7 +5,7 @@ SPI-NOR) + `brom.bin` (64 KB BootROM), the decompression of every embedded image
 inventories of BROM/bootloaders/primary-MAUI, GSM/BT transcription mapping, asset/string
 regeneration, and the hardware-probe plan for remaining runtime unknowns.
 
-This file consolidates `docs/STOCK_RE.md` (waves 1–19, Dec 2026-12-06…09), `docs/FLASH_MAP.md`,
+This file consolidates `docs/STOCK_RE.md` (waves 1–19, Dec 2026-12-06…09), `docs/HARDWARE_NOTES.md` §10,
 `docs/HARDWARE_NOTES.md`, and the 2026-12-13 eight-track regeneration campaign
 (`TRACKING.md` index in `/tmp/opencode/re_work/`). Where this file and older docs disagree,
 the **corrections in §14 win**.
@@ -40,7 +40,7 @@ string/literal evidence, **H** = hardware-probed, **U** = unknown.
 
 ## 1. Flash & memory map (V)
 
-SPI-NOR XIP at `0x10000000`. Full table in `docs/FLASH_MAP.md`; essentials:
+SPI-NOR XIP at `0x10000000`. Full table in `docs/HARDWARE_NOTES.md` §10; essentials:
 
 | Flash offset | XIP VA | Contents |
 |---|---|---|
@@ -553,7 +553,7 @@ P9 calibrations, SPI dump (unused), §14.1 preset-dict HW dump (superseded by st
 
 **Closures:** headset thresholds superseded by GPIO52/DIN1-bit20 (optional 1-min confirm);
 SD DMA: PIO verifies end-to-end and stays production; the DMA experiment
-(`sd_read_sector_dma_ex` + `sddma` chan/ctrl sweep, in-tree since the HW_REVIEW worktree
+(`sd_read_sector_dma_ex` + `sddma` chan/ctrl sweep, in-tree since the RE2 worktree
 was merged) still needs its `match=1` HW verdict before promotion; vibrator N/A. Session run-order + recording template in §7
 of the matrix (payload size, charger/headset/SD state, external raw-output path per capture).
 
@@ -667,6 +667,6 @@ python3 /tmp/opencode/re_work/brom_boot/analyze.py
 python3 /tmp/opencode/re_work/assets_strings/gen_assets_strings.py /home/armevox/lava/dump.bin
 ```
 
-Cross-references: `docs/STOCK_RE.md` (deep RE narrative §1–14), `docs/FLASH_MAP.md`,
+Cross-references: `docs/STOCK_RE.md` (deep RE narrative §1–14), `docs/HARDWARE_NOTES.md` §10,
 `docs/HARDWARE_NOTES.md`, `docs/DESIGN.md`, `docs/SCHEDULER.md`, `docs/BUILD_AND_FLASH.md`,
-`docs/HW_PROBES.md`, `docs/HW_REVIEW_2026-12-09.md`, `docs/NEW_APPS.md`, `README.md` (status checklist).
+`docs/HW_PROBES.md`, `docs/reports/RE2_CONSOLIDATION.md`, `docs/DESIGN.md` §Apps, `README.md` (status checklist).

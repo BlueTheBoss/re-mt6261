@@ -330,7 +330,7 @@ MAUI_11C_W13_52_MP_V2_F45.bin`, `FLYCOM61D_11C…`) — same platform family
 as Lava's `LAVA61M_2432_11C_HW`. Such dumps (where obtainable) are a
 diffing corpus for GSM bodies: identical functions at shifted addresses
 confirm transcription boundaries. ZB1803 schematics remain gated (§5 of
-`DEEP_INTERNET_RESEARCH.md`).
+`INTERNET_RESEARCH.md`).
 
 ### 5.5 Standards + test infrastructure (FOUND)
 

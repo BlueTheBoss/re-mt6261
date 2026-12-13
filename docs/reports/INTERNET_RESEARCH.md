@@ -1,6 +1,6 @@
-# Lava A3 (MediaTek MT6261) — Comprehensive Research Report
+# Lava A3 (MediaTek MT6261) — Comprehensive & Internet Research
 
-**Date:** 2026-12-13 · **Scope:** retail identity and variants, MT6261 silicon,
+**Date:** 2026-12-13 · **Scope:** retail identity and variants, MT6261 silicon, board hardware, stock firmware anatomy, subsystems, flashing/BROM, ecosystem, bare-metal recreation — merged 2026-12-13 from the former `INTERNET_RESEARCH.md` (Part I) + `INTERNET_RESEARCH.md` + `INTERNET_RESEARCH.md` (Part II). RE2 errata in `RE2_CONSOLIDATION.md` win over both parts. · **Scope (orig.):** retail identity and variants, MT6261 silicon, board hardware, stock firmware anatomy, subsystems, flashing/BROM, ecosystem, bare-metal recreation — merged 2026-12-13 from the former `INTERNET_RESEARCH.md` (Part I) + `INTERNET_RESEARCH.md` + `INTERNET_RESEARCH.md` (Part II). RE2 errata in `RE2_CONSOLIDATION.md` win over both parts. · **Scope (orig.):** retail identity and variants, MT6261 silicon,
 Lava A3 board hardware (byte- and hardware-verified from this repo's dumps),
 stock MAUI firmware anatomy, subsystems (GSM/BT/audio/SD/camera/FM/display),
 flashing/BROM, the open-source ecosystem, and this repo's bare-metal recreation.
@@ -169,7 +169,7 @@ no NEON. This repo and prior art (Fernly, wizio-mtk) all target exactly that.
 | USB BROM ID | `0E8D:0003` (hold `0` or `*` while plugging in powered-off phone) |
 
 Full detail: `README.md`, `RESEARCH.md`, `docs/HARDWARE_NOTES.md`,
-`docs/FLASH_MAP.md`, `docs/STOCK_RE.md` (§§1–6).
+`docs/HARDWARE_NOTES.md` §10, `docs/STOCK_RE.md` (§§1–6).
 
 ---
 
@@ -188,7 +188,7 @@ Full detail: `README.md`, `RESEARCH.md`, `docs/HARDWARE_NOTES.md`,
   (DPRAM `0x82200000`, AFE `0x82CD0000`); modem peripherals `0x83000000+`;
   BootROM `0xFFF00000` mirrored every 64 KB. (V)
 
-Flash map (essentials; full table in `docs/FLASH_MAP.md`):
+Flash map (essentials; full table in `docs/HARDWARE_NOTES.md` §10):
 
 | Flash offset | Contents |
 |---|---|
@@ -507,7 +507,7 @@ microcode beyond MMIO evidence.
 **Local (primary evidence, this repo):** `dump.bin` + `brom.bin`
 (SHA-256 re-verified 2026-12-13, §4), `RESEARCH.md` (consolidated
 campaign), `AUDIO_RESEARCH.md`, `SD_RESEARCH.md`, `docs/STOCK_RE.md`
-(1,585 lines, waves 1–19), `docs/FLASH_MAP.md`, `docs/HARDWARE_NOTES.md`,
+(1,585 lines, waves 1–19), `docs/HARDWARE_NOTES.md` §10, `docs/HARDWARE_NOTES.md`,
 `docs/BUILD_AND_FLASH.md`, `docs/HW_PROBES.md`, `docs/DESIGN.md`,
 `docs/SCHEDULER.md`. Regeneration commands: `RESEARCH.md` §17
 (alice2 regen, Unicorn sec-main, primary sweep, BROM inventory,
@@ -556,3 +556,150 @@ assets/strings — all deterministic with asserted hashes).
 | DCMGBODY / Island A / Island B | 5/5 · 15/15 · 60/60 chunks |
 | ASCII strings corpus | 33,148 rows (NVRAM redacted) |
 | GSM backlog | T-01…T-54, 6 phases, bodies located not transcribed |
+
+
+---
+
+# Part II — Deep Internet Findings (merged DEEP_INTERNET_RESEARCH + INTERNET_SWEEP, updated by RE2)
+
+> RE2 updates applied: BROM diff is a fill artifact (§II.5), EF7016 config is
+> now FOUND (`re2/bromsfi/ef7016_dfconfig.c`), residual blob solved as fonts
+> (`RE2_CONSOLIDATION.md` §1). Full register datasheets are FREE (§II.4) —
+> the "gated" status below is superseded where noted.
+
+## II.1 MTBoss (2026) — DA-less BROM SPI-NOR flasher — FOUND
+
+`code.luxferre.top/luxferre/mtboss` (Go, public domain): read/write/erase/
+identify SPI NOR on MT6261 (tested Maxcom MM817, DZ09) via SFI `0xA0140000`
+driven through BootROM commands — no DA needed. Handshake `0xA0`→`0x5F`,
+`0A 50 05`→`F5 AF FA`; register access `0xA2/D2/D1/D4` (chip ID `0x6261` @
+`0x80000008`, watchdog off `0xA0030000=0x2200`, USBDL `0xA0700A28=0x8000`,
+boot-engine mode 2 `0xA0510000=2`). SFI MAC sequence: payload
+`[cmd][BE addr][data]` → GPRAM `0xA0140800` (160 B) → mask AHB ch2
+(`SFI_MISC_CTL3+0x44` bit9) → `MAC_CTL` (bit28|bit3) **before**
+`MAC_OUTL/INL` (reversed order transmits 0 bytes — gotcha) → `TRIG` →
+poll `WIP_READY`; 64 B chunks; SR unlock `0x50`+`0x01`; erase `0x20`,
+program `0x02`, JEDEC `0x9F`; reset `0xA0030000`… `0xA003001C=0x1209`.
+⚠️ Example layout is Maxcom MM817's, not Lava's. RE2: stock EF7016 config
+extracted (`DIRECT=0xEB0B57F0` etc., DeviceID `0x001670EF`).
+
+## II.2 DZ09 / MT6261_OS source — complete MT6261 driver codebase — FOUND
+
+`MediatekInfo/DZ09` (GPL-2, 593 commits) + `RuslanZS/MT6261_OS` (GPL-3):
+`mt6261.h` (bases incl. BTIF `0xA00B0000` vs `0xA3330000` candidates),
+`sfi.{h,c}`+`sf.{c,h}` (**on-device `__ramfunc` erase/program**, 4K/32K/64K,
+≤128 B program; DFConfigList has only GD25LQ64 — EF7016 entry now supplied
+by RE2), `afe.{h,c}` AUDIODL sequences (see correction §II.9.2), `dpram.h`
+(175 KB full DSP DPRAM map), `pmu/rtc/emi/pll/msdc/lcdif/kp/gpio/gpt/usb`,
+GFH `bootheader/appheader` + `sha-1.c`. DZ09: 4 MiB RAM, 8 MiB GD25LQ64,
+PCB K91-V1.1, stock `GPLUS61A_11C_NX9…20151212` (11C = Lava's branch).
+
+## II.3 mtk_sign — "signing" is a SHA-1 trailer — FOUND (nuance §II.9.3)
+
+`MediatekInfo/mtk_sign` (GPL-2): appends `END\0` + SHA-1[20], size @+0x20.
+DZ09's custom BL chain relies only on this trailer.
+
+## II.4 Full datasheets FREE (Archive.org `mediatek_202304`) — supersedes "gated"
+
+MT6261D Data Sheet v0.4 (496 pp.), MT6261M v1.0, MT6261A v0.2 + 85-pp brief.
+Register extracts (OCR text at `/tmp/opencode/sweep/MT6261*_datasheet_*.txt`):
+
+- **I²C/SCCB** `0xA0120000` (§3.10): DATA_PORT+0, SLAVE_ADDR+4 (rst 0x00BF),
+  INTR_MASK+8, INTR_STAT+C (W1C), CONTROL+0x10, TRANSFER_LEN+0x14,
+  TRANSAC_LEN+0x18, DELAY_LEN+0x1C, **TIMING+0x20** (half-pulse =
+  (stepdiv−1)(samplediv+1)/13 MHz), START+0x24, FIFO_STAT+0x30,
+  FIFO_ADDR_CLR+0x38, IO_CONFIG+0x40, HS_CONFIG+0x48, TRANSFER_LEN2+0x6C,
+  TIMEOUT+0x74. Second ctrl (1.8 V) `0xA02A0000`. Explains cam10 div values.
+- **MSDC0** `0xA0130000` (§3.16): CFG+0, STA+4, INT+8, PS+C (detect: pull-up
+  INS, status after 32 cycles), DAT+0x10, IOCON+0x14, IOCON1+0x18, SDC_CFG+0x20,
+  SDC_CMD+0x24, SDC_ARG+0x28, SDC_STA+0x2C, RESP0–3+0x30..3C, CMDSTA+0x40,
+  DATSTA+0x44. MSDC1 `0xA0270000` (§3.17).
+- **FM** (§2.9): FSPI host (SPI slave) for FM HCI, RDS/RBDS, analog tables
+  41/42 only — **no public FSPI reg map** (still missing; ALICE_2 path).
+- Variants: D = GSM/GPRS/**EDGE-RX** TFBGA-145; ordering lists **DA/A =
+  non-security version**. LPC trivia: MT6261A GPIO4–9 = serial flash, so
+  D(A)/M(A) take no second SPI flash → Lava's discrete Winbond implies an
+  **A-family board** regardless of CM2 "MT6261DA" labels (tool approximations).
+
+## II.5 BootROM universality (RE2-corrected)
+
+RuslanROS dump vs local `brom.bin`: **only 30 bytes differ**
+(`0x8800–0xFC00`, 1 KiB-spaced fill words `0xFFF05889` vs `0xFFF05875` in a
+never-executed region). BROM code is universal; his `.s` is raw linear
+objdump (Thumb mis-decoded) — binary trustworthy, annotations not. Dispatcher
+@file `0x61F6` verified (mtkclient `0x700061F6` = alias convention).
+
+## II.6 Extra firmware corpora + GPRS verdicts (RE2 xdump)
+
+Archive.org, all 4 MB, SF_BOOT+MMM GFH like Lava: **Nokia 150 (2020)
+TA-1235** `GEMINIVAL61D…20_08_11` (sha `61ece6bc…`), **U8 clone**
+`UMEOX61D_BT_11C…_COB-7735S…` (`b9cb9dad…`), **kids watch**
+`GPLUS61A_11C_NX9…JXD9307…` (`464b924e…`). RE2 verdicts: Lava + Nokia =
+GSM-only (PPP/SNDCP/LLC/DATA/SM/TCPIP/SOC/WAP all NULL); **kids `_gprs`
+creates LLC/SNDCP/SM/TCPIP/SOC** (+REASM/RATDM/ABM), still no PPP/DATA/WAP;
+U8 unknown (no primary task table). Layouts differ (Nokia signed
+multi-component @`0x28000`; U8 EXT @`0x2400`). Raw string counts are
+meaningless under ALICE compression — unalice + task-table parse required.
+
+## II.7 Tools ecosystem (current)
+
+MTreader (blob-free BROM reader, BOOT_ENG=3 → ROM @0x10000000; sources:
+mtk-open-tools `da-dump.py`/`mtk-bootloader-tool.py`, platform-quectel
+`MT6261.py` DA addrs SRAM `0x70007000`/PSRAM `0x10020000`, fernly) ·
+MTBoss (§II.1) · EndemansetNEW Nokia dumper+sanitizer (TA-1030/RM-1190/
+TA-1235; wipe offset is Nokia-layout, differs from Lava 0x2B5000) ·
+mtkclient `mt6261_payload`, `--iot` mode (`mtk.py rf flash.bin --iot`),
+kamakiri `var_1=0x28`/WDT `0xA0030000` · mediatek_flash (vendored) ·
+fernly lineage: xobs, isogashii@fernly6261, urjaman@fernly6261 (load
+@0x70000000), sodnpoo@mt6261 (vibration-motor BROM dump; BROM protected
+from USB reads), gbryant (flashrom W25Q32JV fork), **atipls (MT6261DA
+mods, prebuilt bins)**, **ClausNC3/MTK-fernly** (dump scripts) · FlashTool
+v5.1420/dz09.cfg/gt08s.cfg reference · CM2/Miracle commercial.
+
+## II.8 SDKs / codebases
+
+- **Quectel M66 OpenCPU GS3 SDK V2.5** (mirror `qwerty13/…VSCode`, official
+  V2.6): `ql_*.h` + **`ril/src/*.c` full RIL** (network/sim/sms/telephony/
+  audio/bluetooth/urc/atResponse — AT-based, `Ql_RIL_SendATCmd`) — best
+  public semantics for Lava ATCI/L4. Core binary only.
+- Logicrom OpenCPU (MT6261 modules M66/M26/M56/SIM800, 94 KB/256 KB app):
+  `modem.h` API (`md_sms_*`, `md_call_*`, `md_get_cellinfo` ARFCN/BSIC/
+  RSSI/C1/C2, NVM 50 B×8, flight mode, SIM-detect GPIO) — see GSM_RESEARCH §5.2.
+- Wiz-IO Arduino-Quectel-M66 / platform-quectel / wizio-mtk: ports, no GSM core.
+- ⚠️ **LuatOS Air724UG is UIS8910, not MT6261** — GC6153 table therein is
+  sensor-level valid only (I²C 0x40, ID F1=0x53 low byte; RE2: stock ID is
+  16-bit `(F0<<8)|F1==0x6153`). GC6133 datasheet gated (16rd); stock tables
+  extracted in RE2 (`re2/fmcam/`).
+- SIM800/M66 AT manuals (public PDFs): external-behaviour reference only;
+  module firmware proprietary. OsmocomBB MT6261 page = fernly pointer only;
+  layer23/L1CTL is the design reference (GSM_RESEARCH §5.1).
+
+## II.9 Corrections consolidated
+
+1. USB **1.1** FS/LS (not 2.0). Video codecs **software** (MPEG4 480×320@25,
+   H.264 QCIF@30, MJPEG CIF@30/QVGA@15); JPEG HW baseline. Camera = MediaTek
+   serial interface ≤VGA. BT 3.0 ROM+patch, ≤4 ACL + 1 SCO CVSD, PA 7.5 dBm.
+   FM 65–108 MHz/50 kHz/RDS. Modem Class 12 + VAMOS/SAIC silicon (unused here).
+2. DZ09 `afe.c` programs AUDIODL directly; stock Lava routes via sec-main —
+   DZ09 sequences are candidates to test, not stock proof (RE2: true
+   speaker-up caller `0xF0306FDC`, gate byte `ctx+0x2A`).
+3. Signing trailer = SHA-1+`END\0`+size (mtk_sign); fused parts may still
+   check GFH sig elsewhere — unsigned slot already bypasses.
+4. MTKClient **does** support MT6261 (`--iot`). "Cortex-A7"/0.53 GHz seller
+   specs are false. 3 MB Torch BINs = used-region files on 4 MB devices.
+5. Name collisions: "Lava A3 LTE/Mini/Android A3 (MT6750)" are different
+   phones; aggregators mix specs. Genuine A3 manual: Manua.ls 4-pp PDF,
+   SAR <1.6 W/kg. Models: Torch LF3003, Power LF3000.
+
+## II.10 Gated / still missing (post-RE2 status)
+
+**GATED:** ZB1803 schematics (HalabTech member), A3/A3-Power service manual
+(device-forum membership), W2R boardview, eefocus MT6261 SCH/PCB PADS
+(login), GC6133 datasheet (16rd login), some A3 firmware ZIPs (paid).
+**STILL MISSING online:** MT6261 L1/DSP firmware + patch format (RE2: ROM
+base + Island-A tables evidenced; DDL trio unused), FSPI FM reg map, BTIF
+host-stack docs, A3-verified dial codes, RF-calib LID semantics, per-variant
+HW deltas. Full gap register v2: `RE2_CONSOLIDATION.md` §4.
+**HW-only:** panel/sensor fitted, `audafe`/`btpatch`/`fmprobe`/`sddma`/`cam10`
+verdicts.
+

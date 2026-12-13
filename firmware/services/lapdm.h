@@ -18,7 +18,7 @@
  * Transport is abstracted: the caller supplies send_cb (L1 prim
  * sink) — in stock this is the PH-DATA ILM to L1/DSP. Without a
  * working L1 this layer cannot reach the air interface; see
- * docs/OVERNIGHT.md GSM section. RX/TX timers (T200/N200) are
+ * docs/reports/RE2_CONSOLIDATION.md GSM sections. RX/TX timers (T200/N200) are
  * driven by lapdm_tick() with elapsed milliseconds. */
 
 #define LAPDM_MAX_INFO   20u   /* 23 total - 3 header */
