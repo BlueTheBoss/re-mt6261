@@ -10,7 +10,7 @@ all reports are co-located). Project docs remain in `../` (`docs/`).
 |---|---|---|
 | 1 | [`../../README.md`](../../README.md) | Project overview, build/flash workflow, status |
 | 2 | [`RESEARCH.md`](RESEARCH.md) | Consolidated stock-firmware RE campaign (flash/boot, inventories, decompression, errata) |
-| 3 | [`RE2_CONSOLIDATION.md`](RE2_CONSOLIDATION.md) | 10-agent deep extraction: solves, errata E1–E22, gap register v2, firmware fix list. Artifacts in `/tmp/opencode/re2/<track>/` (vendor before /tmp clears) |
+| 3 | [`RE2_CONSOLIDATION.md`](RE2_CONSOLIDATION.md) | 10-agent deep extraction: solves, errata E1–E22, gap register v2, firmware fix list. Track artifacts vendored in `re2-artifacts/<track>/` |
 | 4 | [`../STOCK_RE.md`](../STOCK_RE.md) | Deepest wave-by-wave RE narrative (§§1–14) — still referenced by code comments |
 | 5 | [`INTERNET_RESEARCH.md`](INTERNET_RESEARCH.md) | Comprehensive + internet research (merged): retail/variants, silicon, datasheets, tools, dumps, gated/missing |
 | 6 | [`GSM_RESEARCH.md`](GSM_RESEARCH.md) | GSM subsystem: task map, LAPDm/SIM, DPRAM L1 windows, implementation ladder |

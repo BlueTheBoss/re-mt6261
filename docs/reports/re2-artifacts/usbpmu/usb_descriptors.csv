@@ -1,0 +1,42 @@
+field,VA,file_off_in_primary,raw_hex,decoded,evidence,notes
+struct_base (EINT-code byte),0x10066FA8,0x66F98,19210000,byte0=0x19 (25) byte1=0x21 (33) u16=0x2119 u32extra=0,V,"byte0 read as EINT/CIRQ code by 4 primary + 1 ALICE2 helpers (0x1000FB54,0x100110B0,0x100129B4,0x10012A88, ALICE2 0x102FB4DC); byte1=0x21=ADIE EINT base in helpers (code-0x21<=0xE dispatch)"
+getter_a_ptr,0x10066FAC,0x66F9C,fdf50210,ptr=0x1002F5FD (Thumb),V,"getter at 0x1002F5FC: ldr r0,[pc,#0]; bx lr -> returns &0xF005860C (RAM word, pool at 0x1002F600)"
+field_0101,0x10066FB0,0x66FA0,01010000,"u32=0x00000101 bytes=[01,01,00,00]",V,"candidate bcdUSB bytes? 01 01 != 10 01 (USB1.10 LE); also = bDeviceClass=1,bDeviceSubClass=1 if byte-packed - U"
+idVendor/idProduct,0x10066FB4,0x66FA4,01008d0e,u16[0]=0x0001 u16[1]=0x0E8D,V,"LE bytes 01 00 8D 0E = idProduct=0x0001, idVendor=0x0E8D in USB descriptor byte order; getter CE1 returns &this word"
+str1_ptr (manufacturer),0x10066FB8,0x66FA8,fc6f0610,ptr=0x10066FFC,V,string 'Lava A3' header 1A03 at 0x10066FFC (stale bLength)
+str1_len_words,0x10066FBC,0x66FAC,08000000,8 words = 16 bytes,V,builder length (record) overrides stale header byte 0x1A; actual = 2 + 7*2 = 16
+str2_ptr (product),0x10066FC0,0x66FB0,0c700610,ptr=0x1006700C,V,second 'Lava A3' at 0x1006700C header 1A03 stale
+str2_len_words,0x10066FC4,0x66FB4,08000000,8 words = 16 bytes,V,
+field_FC8 (via getter CE9),0x10066FC8,0x66FB8,02000000,u32=2,V,getter 0x10013CE8 returns &0x10066FC8 (pool at 0x10013CEC); interpretation U/S: bNumInterfaces-group count? bDeviceClass=CDC(2)? see REPORT
+field_FCC,0x10066FCC,0x66FBC,00800000,"u32=0x00008000 bytes=[00,80,00,00]",V,"candidate bmAttributes=0x00/bMaxPower=0x80 (256mA) if LE byte pair, or bmAttributes=0x80/bMaxPower=0x00 if reversed - U/S"
+field_FD0,0x10066FD0,0x66FC0,13000000,u32=0x13 (19),V,candidate EP/index/string-index field - U
+str3_ptr (MSC interface),0x10066FD4,0x66FC4,1c700610,ptr=0x1006701C,V,'Mass Storage ' (trailing space) header 1C03 correct
+str3_len_words,0x10066FD8,0x66FC8,0e000000,14 words = 28 bytes,V,2 + 13*2 = 28
+field_FDC (via getter CD9),0x10066FDC,0x66FCC,03000000,u32=3,V,getter 0x10013CD8 returns &0x10066FDC (pool at 0x10013CDC); S: bNumInterfaces=3 for composite CDC(2 iface)+MSC(1)
+str4_ptr (CDC comm_if),0x10066FE0,0x66FD0,38700610,ptr=0x10067038,V,'COM(comm_if)' header 1A03 correct
+str4_len_words,0x10066FE4,0x66FD4,0d000000,13 words = 26 bytes,V,2 + 12*2 = 26
+str5_ptr (CDC data_if),0x10066FE8,0x66FD8,52700610,ptr=0x10067052,V,'COM(data_if)' header 1A03 correct
+str5_len_words,0x10066FEC,0x66FDC,0d000000,13 words = 26 bytes,V,
+getter_table[0] CE1,0x10066FF0,0x66FE0,e13c0110,ptr=0x10013CE1 (Thumb) -> &0x10066FB4 VID/PID,V,
+getter_table[1] CE9,0x10066FF4,0x66FE4,e93c0110,ptr=0x10013CE9 -> &0x10066FC8 (=2),V,
+getter_table[2] CD9,0x10066FF8,0x66FE8,d93c0110,ptr=0x10013CD9 -> &0x10066FDC (=3),V,
+string1 bytes,0x10066FFC,0x66FEC,1a03 4c00 6100 7600 6100 2000 4100 3300,bLength=0x1A(stale) type=3 'Lava A3',V,record len 16B governs; dump UTF16LE at VA 0x10066FFE
+string2 bytes,0x1006700C,0x66FFC,1a03 4c00 6100 7600 6100 2000 4100 3300,'Lava A3' (2nd copy),V,VA text 0x1006700E
+string3 bytes,0x1006701C,0x6700C,1c03 4d00 6100 7300 7300 2000 5300 7400 6f00 7200 6100 6700 6500 2000,bLength=0x1C type=3 'Mass Storage ',V,text VA 0x1006701E; trailing space is byte-exact
+string4 bytes,0x10067038,0x67028,1a03 4300 4f00 4d00 2800 6300 6f00 6d00 6d00 5f00 6900 6600 2900,'COM(comm_if)',V,text VA 0x1006703A
+string5 bytes,0x10067052,0x67042,1a03 4300 4f00 4d00 2800 6400 6100 7400 6100 5f00 6900 6600 2900,'COM(data_if)',V,text VA 0x10067054
+getter CD8 body,0x10013CD8,0x13C28,0048 7047 dc6f0610,"ldr r0,[pc,#0]; bx lr -> &0x10066FDC",V,pool word at 0x10013CDC
+getter CE0 body,0x10013CE0,0x13C30,0048 7047 b46f0610,"ldr r0,[pc,#0]; bx lr -> &0x10066FB4",V,pool at 0x10013CE4
+getter CE8 body,0x10013CE8,0x13C38,0048 7047 c86f0610,"ldr r0,[pc,#0]; bx lr -> &0x10066FC8",V,pool at 0x10013CEC
+getter FAC body,0x1002F5FC,0x2F54C,0048 7047 0c8605f0,"ldr r0,[pc,#0]; bx lr -> &0xF005860C",V,pool word at 0x1002F600 = RAM address
+MUSB ISR entry,0x1002A740,0x2A190,,"push {r3-r7,lr}; reads MUSB+6 INTRUSB, +2 INTRIN, +4 INTROUT",V,286B per inventory (0x1002A740-0x1002A85C); dispatches reset/resume/suspend + EP1-4 IN (handler at drvstruct+ep*4+0x10 or default 0x1003D934) + EP1-2 OUT (drvstruct+ep*4+0x20); acks CIRQ 0x14 via 0x1003FE9C
+EP0 maxpacket,-,-,,not in FA8 struct (no 64/8/16 byte field beside VID/PID); BROM EP0 setup writes 0x48/0x90 CSR2 patterns at 0xFFF01544/157C,U,stock EP0 FIFO size from MUSB driver init in ROM2 (not primary)
+interface EPs CDC,-,-,,no EP address/size bytes in FA8 struct; ISR supports EP1-4 IN + EP1-2 OUT,U,"DZ09/custom CDC convention EP1 bulk 64 + EP3IN intr 16 is S-analogy only, not stock V"
+interface EPs MSC,-,-,,no EP bytes in FA8 struct,U,
+bDeviceClass/SubClass/Protocol,-,-,,no dedicated nonzero triple in FA8 struct; 0x0101 word at FB0 is only candidate,U,composite devices typically class 0x00/EF with IAD or class per-interface; do not assert
+bcdUSB,-,-,,"candidate bytes 01,01 at 0x10066FB0",U,USB1.10 would be LE 10 01; stock word is 01 01
+bcdDevice,-,-,,no candidate field isolated,U,"0x2119 at FA8 is EINT-code area, not bcdDevice (S)"
+iManufacturer/iProduct/iSerial,-,-,,"string order in struct: Lava,Lava,Mass,COMcomm,COMdata suggests indices 1..5",S,index assignment by struct order; builder in ROM2 not decoded
+bNumConfigurations,-,-,,candidate FC8=2 via getter CE9,U,also candidate for CDC class code 2
+bNumInterfaces,-,-,,candidate FDC=3 via getter CD9,S,matches CDC comm+data+MSC = 3 interfaces; BROM analogue PID field also getter-accessed
+bmAttributes/bMaxPower (wattage),,,0080,"bytes [00,80] at 0x10066FCC",U,"if bmAttr=0x00,maxPower=0x80 => 256mA bus-powered; if reversed maxPower=0 => 0mA/self-powered interpretation; unresolved byte order in builder (ROM2)"

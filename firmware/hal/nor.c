@@ -5,16 +5,25 @@
 /* SPI NOR seam: XIP reads are safe anywhere; writes are disabled
  * pending the SFI erase/program probe (must run from SRAM). */
 
+#ifdef NOR_HOST_TEST
+/* Host regression test (tools/test_ftl_reader.c) supplies the image. */
+extern int nor_host_read(uint32_t off, void *buf, uint32_t len);
+#endif
+
 int nor_read(uint32_t off, void *buf, uint32_t len) {
     if (buf == NULL || off >= NOR_FLASH_END || len > NOR_FLASH_END - off) {
         return -1;
     }
+#ifdef NOR_HOST_TEST
+    return nor_host_read(off, buf, len);
+#else
     const volatile uint8_t *src = (const volatile uint8_t *)(0x10000000u + off);
     uint8_t *d = (uint8_t *)buf;
     for (uint32_t i = 0; i < len; i++) {
         d[i] = src[i];
     }
     return 0;
+#endif
 }
 
 uint32_t nor_jedec(void) {
@@ -26,15 +35,204 @@ static int nor_in_pool(uint32_t off, uint32_t len) {
            off - NOR_POOL_OFF <= NOR_POOL_SIZE - len;
 }
 
+/* ================== SFI NOR write driver (RE2-verified) ==================
+ * Register sequence from the stock DAL at 0x100BBA34 / 0x100BBA80 and the
+ * SFI primitives 0x100BBD7A/D3C/404 (re2-artifacts/ftl/REPORT.md §2.3),
+ * with the EF7016 COMBO_MEM_SFI config from
+ * re2-artifacts/bromsfi/ef7016_dfconfig.c (MAC/DIRECT/MISC values).
+ *
+ * Compiled only when NOR_WRITE_ENABLE=1 (make NOR_WRITE=1). It is NOT
+ * hardware-proven. Every function here runs from PSRAM (.psram_text,
+ * copied by irq_init()) so it keeps executing while the NOR is busy and
+ * costs no SRAM. Keep it disabled until a HW probe (erase -> program ->
+ * readback in the settings pool) passes. */
+#ifndef NOR_WRITE_ENABLE
+#define NOR_WRITE_ENABLE 0
+#endif
+
+#if NOR_WRITE_ENABLE
+
+#define SFI_BASE        0xA0140000u
+#define SFI_MAC_CTL     REG32(SFI_BASE + 0x00u)
+#define SFI_DIRECT_CTL  REG32(SFI_BASE + 0x04u)
+#define SFI_MISC_CTL    REG32(SFI_BASE + 0x08u)
+#define SFI_MISC_CTL2   REG32(SFI_BASE + 0x0Cu)
+#define SFI_MAC_OUTL    REG32(SFI_BASE + 0x10u)
+#define SFI_MAC_INL     REG32(SFI_BASE + 0x14u)
+#define SFI_DLY_CTL2    REG32(SFI_BASE + 0x24u)
+#define SFI_DLY_CTL3    REG32(SFI_BASE + 0x28u)
+#define SFI_MISC_CTL3   REG32(SFI_BASE + 0x44u)
+#define SFI_GRAM        ((volatile uint32_t *)(uintptr_t)(SFI_BASE + 0x800u))
+#define SFIO_CFG(n)     REG32(0xA0010600u + 4u * (n))
+
+/* EF7016 COMBO_MEM_SFI idx3 @ stock VA 0x10009BAC. */
+#define SFI_CFG_MAC     0x00010000u
+#define SFI_CFG_DIRECT  0xEB0B57F0u
+#define SFI_CFG_MISC    0x52F80000u
+#define SFI_CFG_MISC2   0x00000001u
+#define SFI_CFG_DLY2    0x00000000u
+#define SFI_CFG_DLY3    0x24000024u
+#define SFI_CFG_DRV     0x00020002u
+
+#define SFI_OP_WREN    0x06u
+#define SFI_OP_PROG    0x02u
+#define SFI_OP_RDSR    0x05u
+#define SFI_OP_ERASE4K 0x20u
+#define SFI_WAIT_MS    3000u   /* covers a 4K erase */
+
+/* Runs from PSRAM, not XIP flash: the NOR is busy during these ops. */
+#define SFI_CODE __attribute__((section(".psram_text")))
+
+SFI_CODE static int sfi_wait(volatile uint32_t *reg, uint32_t mask, uint32_t want) {
+    uint32_t t0 = GPT4_DAT;
+    while ((*reg & mask) != want) {
+        if ((uint32_t)(GPT4_DAT - t0) >= SFI_WAIT_MS * GPT4_TICKS_MS) return -1;
+    }
+    return 0;
+}
+
+/* Trigger one MAC transaction on already-packed GPRAM. */
+SFI_CODE static int sfi_go(uint32_t outl, uint32_t inl) {
+    SFI_MAC_OUTL = outl;
+    SFI_MAC_INL = inl;
+    SFI_MISC_CTL3 |= (1u << 9);                          /* mask AHB ch2 */
+    if (sfi_wait(&SFI_MISC_CTL3, 1u << 13, 1u << 13) != 0 ||   /* CH2 idle */
+        sfi_wait(&SFI_MISC_CTL, 1u << 8, 1u << 8) != 0) {      /* REQ_IDLE */
+        return -1;
+    }
+    SFI_MAC_CTL |= 0x0Cu;                                /* TRIG | MAC_EN (SPI) */
+    if (sfi_wait(&SFI_MAC_CTL, 0x02u, 0x02u) != 0 ||     /* WIP_READY */
+        sfi_wait(&SFI_MAC_CTL, 0x01u, 0x00u) != 0) {     /* WIP done */
+        return -1;
+    }
+    SFI_MAC_CTL &= ~0x1Cu;
+    SFI_MISC_CTL3 &= ~(1u << 9);
+    return 0;
+}
+
+SFI_CODE static int sfi_xfer(const uint8_t *buf, uint32_t len, uint32_t rlen) {
+    for (uint32_t i = 0u; i < len; i += 4u) {
+        uint32_t w = 0u;
+        for (uint32_t j = 0u; j < 4u && i + j < len; j++) {
+            w |= (uint32_t)buf[i + j] << (8u * j);
+        }
+        SFI_GRAM[i >> 2] = w;
+    }
+    return sfi_go(len, rlen);
+}
+
+SFI_CODE static int sfi_rdsr(uint8_t *sr) {
+    uint8_t cmd = SFI_OP_RDSR;
+    if (sfi_xfer(&cmd, 1u, 1u) != 0) return -1;
+    *sr = (uint8_t)((SFI_GRAM[0] >> 8) & 0xFFu);
+    return 0;
+}
+
+SFI_CODE static int sfi_wait_ready(void) {
+    uint32_t t0 = GPT4_DAT;
+    uint8_t sr;
+    for (;;) {
+        if (sfi_rdsr(&sr) != 0) return -1;
+        if ((sr & 0x01u) == 0u) return 0;              /* WIP clear */
+        if ((uint32_t)(GPT4_DAT - t0) >= SFI_WAIT_MS * GPT4_TICKS_MS) return -1;
+    }
+}
+
+SFI_CODE static int sfi_wren(void) {
+    uint8_t cmd = SFI_OP_WREN;
+    return sfi_xfer(&cmd, 1u, 0u);
+}
+
+SFI_CODE static int sfi_cmd_addr(uint8_t cmd, uint32_t addr) {
+    uint8_t buf[4];
+    buf[0] = cmd;
+    buf[1] = (uint8_t)(addr >> 16);
+    buf[2] = (uint8_t)(addr >> 8);
+    buf[3] = (uint8_t)addr;
+    return sfi_xfer(buf, 4u, 0u);
+}
+
+/* Page program (<=256 B, single page): GPRAM = cmd,addr[2..0],data... */
+SFI_CODE static int sfi_program_page(uint32_t addr, const uint8_t *data,
+                                       uint32_t len) {
+    uint32_t n = 4u + len;
+    for (uint32_t w = 0u; w < n; w += 4u) {
+        uint32_t v = 0u;
+        for (uint32_t j = 0u; j < 4u && w + j < n; j++) {
+            uint32_t p = w + j;
+            uint8_t b = (p == 0u) ? SFI_OP_PROG
+                      : (p <= 3u) ? (uint8_t)(addr >> (8u * (3u - p)))
+                                  : data[p - 4u];
+            v |= (uint32_t)b << (8u * j);
+        }
+        SFI_GRAM[w >> 2] = v;
+    }
+    return sfi_go(n, 0u);
+}
+
+SFI_CODE static void sfi_hw_init(void) {
+    SFI_MAC_CTL = SFI_CFG_MAC;
+    SFI_DIRECT_CTL = SFI_CFG_DIRECT;
+    SFI_MISC_CTL = SFI_CFG_MISC;
+    SFI_MISC_CTL2 = SFI_CFG_MISC2;
+    SFI_DLY_CTL2 = SFI_CFG_DLY2;
+    SFI_DLY_CTL3 = SFI_CFG_DLY3;
+    for (uint32_t i = 0u; i < 3u; i++) {
+        SFIO_CFG(i) = (SFIO_CFG(i) & 0xFFF8FFF8u) | SFI_CFG_DRV;
+    }
+}
+
+SFI_CODE static int sfi_ensure_init(void) {
+    static uint8_t sfi_ready = 0u;   /* enabled build only */
+    /* Stock pre/type3 sequences (ef7016_dfconfig.c §B.3) as stack
+     * locals: they must stay readable while the NOR is busy. The 8-byte
+     * type3 payload beyond SR1/SR2 is U, so it is sent verbatim in SPI
+     * mode. */
+    uint8_t pre[4]  = { 0x50, 0x01, 0x02, 0x02 };
+    uint8_t post[8] = { 0x01, 0x11, 0x01, 0x11, 0x00, 0x00, 0x00, 0x40 };
+    if (sfi_ready) return 0;
+    if (sfi_xfer(pre, 1u, 0u) != 0) return -1;          /* 0x50 */
+    if (sfi_xfer(pre + 1, 3u, 0u) != 0) return -1;      /* 0x01 02 02 */
+    if (sfi_xfer(post, sizeof(post), 0u) != 0) return -1;
+    sfi_hw_init();
+    sfi_ready = 1u;
+    return 0;
+}
+#endif /* NOR_WRITE_ENABLE */
+
 int nor_sector_erase(uint32_t off) {
-    /* Range-check + 4 KB sector alignment check (erase stays disabled). */
+    /* Range-check + 4 KB sector alignment check. */
     if ((off & 0xFFFu) != 0u || !nor_in_pool(off, 0x1000u)) return -2;
-    return -1;   /* disabled: see header */
+#if NOR_WRITE_ENABLE
+    if (sfi_ensure_init() != 0) return -1;
+    if (sfi_wren() != 0) return -1;
+    if (sfi_cmd_addr(SFI_OP_ERASE4K, off) != 0) return -1;
+    return sfi_wait_ready();
+#else
+    return -1;   /* disabled: see NOR_WRITE_ENABLE above */
+#endif
 }
 
 int nor_program(uint32_t off, const void *buf, uint32_t len) {
     if (buf == NULL || len == 0u || !nor_in_pool(off, len)) return -2;
-    return -1;   /* disabled: see header */
+#if NOR_WRITE_ENABLE
+    const uint8_t *p = (const uint8_t *)buf;
+    uint32_t done = 0u;
+    if (sfi_ensure_init() != 0) return -1;
+    while (done < len) {
+        uint32_t a = off + done;
+        uint32_t room = 256u - (a & 255u);
+        uint32_t n = len - done;
+        if (n > room) n = room;
+        if (sfi_wren() != 0) return -1;
+        if (sfi_program_page(a, p + done, n) != 0) return -1;
+        if (sfi_wait_ready() != 0) return -1;
+        done += n;
+    }
+    return 0;
+#else
+    return -1;   /* disabled: see NOR_WRITE_ENABLE above */
+#endif
 }
 
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
@@ -49,6 +247,13 @@ int nor_program(uint32_t off, const void *buf, uint32_t len) {
 static uint32_t ftl_sec_off[FTL_MAX_LSEC] __attribute__((section(".psram_bss")));
 static uint16_t ftl_sec_seq[FTL_MAX_LSEC] __attribute__((section(".psram_bss")));
 static uint8_t  ftl_sec_buf[512] __attribute__((section(".psram_bss")));
+
+/* Newest-wins for the u16 global sequence counter (it wraps): a later
+ * sequence is "newer" iff the signed 16-bit difference is >= 0. Equal
+ * sequences keep the later-scanned block. */
+static int ftl_seq_newer(uint16_t seq, uint16_t old, int have_old) {
+    return (!have_old || (int16_t)(seq - old) >= 0) ? 1 : 0;
+}
 
 static uint16_t ftl_rd16(const uint8_t *p) {
     return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
@@ -79,7 +284,8 @@ static int ftl_build_map(void) {
             if ((ent >> 24) == 0xC0u) {
                 uint16_t lsec = (uint16_t)(ent & 0xFFFFu);
                 if (lsec < FTL_MAX_LSEC) {
-                    if (ftl_sec_off[lsec] == 0u || seq >= ftl_sec_seq[lsec]) {
+                    if (ftl_seq_newer(seq, ftl_sec_seq[lsec],
+                                      ftl_sec_off[lsec] != 0u)) {
                         if (ftl_sec_off[lsec] == 0u) valid_cnt++;
                         ftl_sec_seq[lsec] = seq;
                         ftl_sec_off[lsec] = base + 512u + idx * 512u;
@@ -92,7 +298,14 @@ static int ftl_build_map(void) {
 }
 
 static int ftl_read_lsec(uint16_t lsec, uint8_t *buf512) {
-    if (lsec >= FTL_MAX_LSEC || ftl_sec_off[lsec] == 0u) return -1;
+    if (lsec >= FTL_MAX_LSEC) return -1;
+    if (ftl_sec_off[lsec] == 0u) {
+        /* No mapping = never programmed = erased. Stock's own root
+         * directory has unmapped sectors (6-11 in STOCK_RE §7), so this
+         * is real data (0xFF), not an error. */
+        for (uint32_t i = 0u; i < 512u; i++) buf512[i] = 0xFFu;
+        return 0;
+    }
     return nor_read(ftl_sec_off[lsec], buf512, 512u);
 }
 
@@ -106,7 +319,13 @@ static void ftl_fmt83(const char *comp, uint32_t len, uint8_t out11[11]) {
     while (i < len && comp[i] != '.' && j < 8u) {
         out11[j++] = (uint8_t)ftl_up(comp[i++]);
     }
-    while (i < len && comp[i] != '.') i++;
+    if (i < len && comp[i] != '.') {
+        /* Base name longer than 8: the on-disk alias is XXXXXX~1
+         * (e.g. "Ninja_Log.txt" -> NINJA_~1.TXT), so resolve that. */
+        out11[6] = '~';
+        out11[7] = '1';
+        while (i < len && comp[i] != '.') i++;
+    }
     if (i < len && comp[i] == '.') {
         i++;
         j = 8u;
@@ -188,9 +407,19 @@ int nor_ftl_read_file(const char *path, uint8_t *out, uint32_t max_len,
                       uint32_t *size_out, uint32_t *fnv_out, uint32_t *nz_out) {
     if (path == NULL || path[0] == '\0') return -1;
     if (ftl_build_map() != 0) return -1;
-    /* Stock FAT12 BPB lives at logical sector 1 (hidden=1); fall back to 0 if MBR points elsewhere. */
+    /* Logical 0 is an MBR (partition entry at +446, type FAT12). Follow
+     * its LBA when present; default to 1 (stock hidden=1). */
     uint16_t part_lsec = 1u;
-    if (ftl_read_lsec(1u, ftl_sec_buf) != 0) return -1;
+    if (ftl_read_lsec(0u, ftl_sec_buf) == 0 && ftl_rd16(ftl_sec_buf + 510u) == 0xAA55u) {
+        for (uint32_t pe = 446u; pe < 510u; pe += 16u) {
+            if (ftl_sec_buf[pe + 4u] != 0u) {
+                uint32_t lba = ftl_rd32(ftl_sec_buf + pe + 8u);
+                if (lba != 0u && lba < FTL_MAX_LSEC) part_lsec = (uint16_t)lba;
+                break;
+            }
+        }
+    }
+    if (ftl_read_lsec(part_lsec, ftl_sec_buf) != 0) return -1;
     uint16_t bps = ftl_rd16(ftl_sec_buf + 11u);
     uint8_t spc = ftl_sec_buf[13];
     if (bps != 512u || spc == 0u) return -1;
@@ -249,4 +478,17 @@ int nor_ftl_read_file(const char *path, uint8_t *out, uint32_t max_len,
     if (nz_out != NULL) *nz_out = nz;
     return rem == 0u ? 0 : -1;
 }
+
+#ifdef NOR_HOST_TEST
+/* Read one reconstructed logical sector (host test only). */
+int nor_host_lsec(uint16_t lsec, uint8_t *buf512) {
+    if (buf512 == NULL || ftl_build_map() != 0) return -1;
+    return (ftl_read_lsec(lsec, buf512) == 0) ? 0 : -2;
+}
+
+/* Expose the wrap-safe sequence comparison to the host test. */
+int nor_host_seq_newer(uint16_t seq, uint16_t old) {
+    return ftl_seq_newer(seq, old, 1);
+}
+#endif
 #endif

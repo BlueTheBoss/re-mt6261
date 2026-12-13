@@ -6,9 +6,11 @@
 #define SD_MAX_ROOT_FILES 12u
 
 typedef struct {
-    char name[13];
+    char name[64];   /* 8.3 name or assembled long file name */
     uint32_t size;
     uint32_t first_clus;
+    uint32_t ent_lba;   /* directory entry location (for write/delete) */
+    uint16_t ent_off;
     uint8_t is_dir;
 } sd_file_t;
 
@@ -28,6 +30,8 @@ typedef struct {
     uint32_t data_lba;
     uint32_t sec_per_clus;
     uint32_t root_clus;
+    uint32_t fat_secs;   /* FAT size in sectors (write path allocation) */
+    uint32_t tot_secs;   /* volume sectors (cluster-count bound) */
     uint8_t file_cnt;
     sd_file_t files[SD_MAX_ROOT_FILES];
 } sd_info_t;
@@ -46,6 +50,14 @@ int sd_init(void);
 int sd_read_sector(uint32_t lba, uint8_t *buf512);
 int sd_read_sector_dma_ex(uint32_t lba, uint8_t *buf512, uint8_t chan, uint32_t ctrl);
 int sd_read_file_head(uint8_t file_idx, uint8_t *buf512);
+/* Read len bytes at byte offset off from root file file_idx via the FAT
+ * chain (0 <= off; clamped to the file size). Returns bytes read, 0 at
+ * EOF, or negative on error. Used by the HEX inspector and Reader. */
+int sd_read_file_range(uint8_t file_idx, uint32_t off, uint8_t *buf, uint32_t len);
+/* Same range read for an arbitrary FAT chain start (first_clus + size),
+ * independent of any directory listing. Used by the HEX inspector. */
+int sd_read_clus_range(uint32_t first_clus, uint32_t size, uint32_t off,
+                       uint8_t *buf, uint32_t len);
 
 uint32_t sd_fat_next_clus(uint32_t clus);
 int sd_list_dir(uint32_t dir_clus, sd_file_t *out, uint8_t max_out);
@@ -54,5 +66,21 @@ int sd_open_clus(sd_open_file_t *f, uint32_t first_clus, uint32_t size);
 int sd_open_path(sd_open_file_t *f, const char *path);
 int sd_read_next_sector(sd_open_file_t *f, uint8_t *buf512);
 int sd_seek_sector(sd_open_file_t *f, uint32_t byte_off);
+
+/* Write path (CMD24 + FAT/directory updates). All return 0 on success. */
+/* Create or replace dir_clus/name with len bytes (len 0 = empty file). */
+int sd_create_file(uint32_t dir_clus, const char *name, const uint8_t *data,
+                   uint32_t len, sd_file_t *out);
+/* Delete a file entry (directories not supported); frees its chain. */
+int sd_delete_file(const sd_file_t *ent);
+/* Rename a file within dir_clus (short-name entry updated; the old LFN
+ * run is invalidated). Fails if new_name already exists. */
+int sd_rename(uint32_t dir_clus, const char *old_name, const char *new_name);
+/* Quick FAT32 format of the mounted partition: new VBR (MBR kept),
+ * zeroed FAT and root cluster. Destructive -- callers must confirm. */
+int sd_format(void);
+/* Raw single-block write (exposed for tests/probes; normally used
+ * through the file layer above). */
+int sd_write_sector(uint32_t lba, const uint8_t *buf512);
 
 #endif /* SD_H */

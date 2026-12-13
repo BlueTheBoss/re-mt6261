@@ -1,0 +1,22 @@
+va_start,va_end,size,classification,confidence,entropy,zero_frac,note
+0x1004d968,0x1004e530,3016,CODE_NEW,V,6.362,0.048,Single large Thumb function (see addendum)
+0x100bea69,0x100bf5fc,2963,DATA_TABLE,V,3.873,0.504,"Mixed descriptor tables: head u32 records + ROM2 ptrs 0x1035xxxx/0x1034xxxx, secmain ptrs 0xF038xxxx at +1024/+2048 (12B {id,ptr,0} records), 0x01 flag runs; ent3.87 zero50%; no valid prologue/entry/cont (single ARM bhs hit is spurious decode of Thumb bytes in func 0x1005F830)"
+0x1006176c,0x100620d4,2408,CODE_CONT,V,5.891,0.081,ARM continuation blocks of LZMA core (all 2408B)
+0x100bd99c,0x100be1e8,2124,DATA_TABLE,V,4.907,0.252,"Mixed tail tables: charmap-like u8 head (64B), repeated MMIO word 0xA0010310, bitmask u32s 1..128, {0xF0058Cxx ptr,id} records, {..,0x79xx} records, secmain ptr table 0xF03CEFxx; ent4.91; no code seeds valid"
+0x10040cd0,0x10041308,1592,CODE_CONT,V,6.42,0.107,Continuation of 0x10040BEC
+0x1004f840,0x1005025c,2588,CODE_CONT+CODE_NEW,V,6.518,0.07,Merged cluster: cont of 0x1004F828 (0x1004F840-0x10050010) + new func 0x10050038; ~70B pools/padding leftover
+0x100665df,0x10066ab0,1233,DATA_TABLE,V,4.67,0.396,"MMIO/register descriptor tables: records with 0xA07001xx regs, u16 id/val tables at +512, RAM ptr table 0x14xxxxxx at +1024, signed offset table at 0x10066A5C, reg-offset u32s at end; ent4.67 zero40%; 17 word-target ARM entries all invalid/no-return; B hits to 0x10066708 are spurious ARM decodes in Thumb spans"
+0x1001556c,0x10015988,1052,CODE_NEW,S,6.274,0.092,"Entry verified, traversal incomplete at embedded table (see addendum)"
+0x1001f9a2,0x1001fdae,1036,CODE_CONT,V,6.287,0.059,Continuation of 0x1001F910
+0x100847ef,0x10084ba5,950,DATA_PTRTABLE,V,2.786,0.644,Small-int head records + ROM2 pointer table (see bt_boundaries)
+0x10020b50,0x10020eda,906,CODE_NEW,V,6.39,0.078,Large Thumb function (see addendum)
+0x10018fae,0x10019330,898,CODE_CONT,V,6.391,0.087,Continuation of 0x10018F58 (all 898B)
+0x10015bbc,0x10015f38,892,CODE_NEW,S,6.37,0.068,"Entry suspected-verified, pool-break traversal (see addendum)"
+0x100bfc00,0x100bff20,800,DATA_PTRTABLE,V,4.505,0.359,"Dispatch/pointer tables: ROM2 func ptrs 0x102Axxxx head, u16 index pairs (charmap-like subrange ~0x100BFC28-0x100BFC4C), secmain ptr records 0xF038D4xx, primary/ROM2 ptrs 0x1001E571/0x103B2A61...; ent4.51 zero36%"
+0x1005fc8c,0x1005ffa8,796,CODE_VENEER+CODE_NEW,V,6.641,0.079,ARM veneer + Thumb func 0x1005FC94
+0x100460b8,0x100463d0,792,CODE_CONT,V,6.348,0.068,Continuation of 0x10046030
+0x10060cf4,0x10061008,788,CODE_CONT,V,5.391,0.118,ARM helper-cluster continuation blocks
+0x10027321,0x10027630,783,CODE_CONT_PARTIAL,S,6.403,0.02,Dispatch func 0x100272F4 continuation verified ~104B; remainder code-like unresolved (see addendum/report)
+0x10016b6a,0x10016e76,780,UNRESOLVED_CODELIKE,U,6.421,0.09,No entry/owner found; code-like blocks (see addendum)
+0x1003f8d0,0x1003fbd6,774,CODE_CONT,V,6.314,0.058,Continuation of 0x1003F7E0 (all 774B)
+0x10084396,0x1008467A,740,DATA_TABLE,S,5.626,0.285,Residual rank31 outside v2 top-20 hunt (duplicate-merge dropped it); hexdump: symmetric 8B records + power-of-two u16s + calibration-like u16 table + u16 ptr-ish table; no prologues in v1 scan

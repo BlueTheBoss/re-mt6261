@@ -15,7 +15,7 @@ flush, audio init caching). Premium motion (boot splash, glides,
 press physics), smooth sequenced screen on/off + single-owner KPLED,
 and 7 new apps + 2 games (Calculator, Countdown, Calendar, Reader,
 Monitor, Input Lab, Torch Tools, Snake, Simon — see
-§Apps below) landed the same day. Builds + 75-shot PC
+§Apps below) landed the same day. Builds + 90-shot PC
 simulator verified.
 
 ## Files (all in `firmware/services/` unless noted)
@@ -102,10 +102,10 @@ recompositions skip the LCD bus entirely via the diff flush).
 
 ## Known deviations / not-yet-possible
 
-- **Settings persistence is RAM-only**: `sys_cfg_t` A/B slot +
-  CRC logic is complete, but HAL NOR writes are still disabled
-  (`nor_program` returns −1 until the SFI path is HW-proven), so
-  `sys_cfg_save()` fails honestly and the UI toasts
+- **Settings persistence is RAM-only**: `sys_cfg_t` A/B slot + CRC
+  logic is complete (host-tested via `make -C firmware test-cfg`), but
+  the SFI write driver sits behind `NOR_WRITE_ENABLE` (default 0,
+  HW-unproven), so `sys_cfg_save()` fails honestly and the UI toasts
   `NOT SAVED (NOR RO)`. Settings reset on reboot for now.
 - **SVC stack margin is exactly 1024 B** (assert minimum):
   re-measure the UI task high-water mark on hardware (`tasks`
@@ -114,9 +114,12 @@ recompositions skip the LCD bus entirely via the diff flush).
 - **Exit animations snap**: modals/sheet/quick/power close and
   banner/toast expiry repaint via remount (correct, not animated).
   Overlay dimming uses Bayer 2×2 only (no 4×4 gradient dither).
-- **SD is read-only + root-only** (current HAL): Files has no
-  subdirs/rename; Hex pages the first 512 B; Format/Eject are
-  toasts. Screenshot streams BMP over USB CDC (no SD write path).
+- **SD writes are limited**: Files browses subdirectories, Hex pages
+  whole files, Reader slides 4 KiB windows; the sheet's Delete,
+  Rename and Save Log write via CMD24 + FAT/dirent updates, and
+  Settings Format SD rebuilds the FAT32 volume (all behind confirms;
+  HW verdict pending). No copy/mkdir yet. Screenshot still streams
+  BMP over USB CDC.
 - **USB mode** is CDC-only in this firmware (Mass Storage row
   toasts and stays CDC); stock composite CDC+MSC is not reproduced.
 - **Vibration**: FB vibe slots toggle the PMU VIBR LDO rail, but no
@@ -148,7 +151,7 @@ real UI sources against stub HALs, drives scripted key/battery/RTC
 sequences, and screenshots the panel stub — including frame
 sequences for boot, deck/list glides, scene transitions, and the
 pressed state: `make -C simulator run` → `simulator/out/*.png`
-(57 shots), `contact_sheet.png`, `index.html`. Use it to preview
+(90 shots), `contact_sheet.png`, `index.html`. Use it to preview
 every screen before flashing.
 
 ## Apps (implemented — ex-`NEW_APPS.md` spec, folded 2026-12-13)

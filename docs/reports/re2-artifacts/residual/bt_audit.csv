@@ -1,0 +1,19 @@
+va,end,span,mode,caller_count,seed_source,inside_bt_payload,verdict,confidence,first_insn,entry_push_lr,sweep_calls_to_known,pools_plausible,garbage_sweep,garbage_proper
+0x1007d0ef,0x1007d119,42,thumb,0,linear_gap,True,FALSE_POSITIVE,V,"subs r6, #0xfc",False,0,0/0,0,1
+0x1007d43d,0x1007d45f,34,thumb,0,linear_gap,True,FALSE_POSITIVE,V,"lsls r2, r0, #0x11",False,0,0/0,0,0
+0x1007d4e1,0x1007d52f,78,thumb,0,linear_gap,True,FALSE_POSITIVE,V,"strh r1, [r1, #0x20]",False,0,0/12,2,6
+0x1007d5d8,0x1007d600,40,arm,0,linear_gap,True,FALSE_POSITIVE,V,"streq sp, [r4, ip, asr #21]",False,0,0/0,1,1
+0x1007e00c,0x1007e02c,32,arm,0,linear_gap,True,FALSE_POSITIVE,V,"strvc r0, [r0, -r8, asr #32]",False,0,0/0,0,0
+0x1007ef07,0x1007ef13,12,thumb,0,linear_gap,True,FALSE_POSITIVE,V,"str r7, [sp, #0x3d0]",False,0,0/1,0,0
+0x1007ef13,0x1007ef67,84,thumb,0,linear_gap,True,FALSE_POSITIVE,V,"subs r4, #0xf1",False,0,0/1,2,2
+0x1007ef6b,0x1007ef83,24,thumb,0,linear_gap,True,FALSE_POSITIVE,V,"subs r2, #0xc",False,0,0/1,1,1
+0x1007ef8f,0x1007efa7,24,thumb,0,linear_gap,True,FALSE_POSITIVE,V,"strh r6, [r0, #0x20]",False,0,0/0,0,0
+0x1007efb7,0x1007efc3,12,thumb,0,linear_gap,True,FALSE_POSITIVE,V,"str r7, [sp, #0x3d0]",False,0,0/1,0,0
+0x1007f33c,0x1007f354,24,arm,0,linear_gap,True,FALSE_POSITIVE,V,"subseq r6, ip, r8, asr lr",False,0,0/0,0,0
+0x1007fb73,0x1007fb83,16,thumb,0,linear_gap,True,FALSE_POSITIVE,V,"str r4, [r6, r1]",False,0,0/0,0,0
+0x1007fbcb,0x1007fbe9,30,thumb,0,linear_gap,True,FALSE_POSITIVE,V,"strd sb, r5, [r3, #0xdc]!",False,0,0/3,0,0
+0x100803c7,0x100803df,24,thumb,0,linear_gap,True,FALSE_POSITIVE,V,"strh r5, [r7, #6]",False,0,0/2,0,0
+0x1008044f,0x1008049f,80,thumb,0,linear_gap,True,FALSE_POSITIVE,V,"ldr r1, [pc, #0x10]",False,0,0/3,0,1
+0x10080ae1,0x10080b19,56,thumb,0,linear_gap,True,FALSE_POSITIVE,V,"add r6, sl",False,0,0/1,0,0
+0x10080caf,0x10080cd5,38,thumb,0,linear_gap,True,FALSE_POSITIVE,V,"mov r6, r4",False,0,0/0,0,0
+0x10083fbc,0x10083fcc,16,arm,0,linear_gap,False,FALSE_POSITIVE,V,"strblo r3, [sb], #-0x401",False,0,0/0,0,0

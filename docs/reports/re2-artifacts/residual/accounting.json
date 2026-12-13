@@ -1,0 +1,87 @@
+{
+ "recon": {
+  "code": 198922,
+  "pool": 16998,
+  "resid": 207158
+ },
+ "cat": {
+  "unknown_rest_main_region": 33832,
+  "code_probable_rest_proper_delta": 104977,
+  "code_verified_hunt": 18586,
+  "unknown_suspected_code_newfunc_clusters": 1262,
+  "unknown_suspected_code_16B6A": 780,
+  "data_pools_padding_in_code_clusters": 146,
+  "unknown_suspected_code_27321": 679,
+  "data_hunt_clusters": 8810,
+  "patch_BT": 26503,
+  "unknown_rest_board_island_adjacent": 920,
+  "unknown_rest_tail_region": 6958,
+  "font_candidate_tail_gaps": 3705
+ },
+ "verified_in_resid": 18586,
+ "entry_in_resid": 7028,
+ "cont_only_in_resid": 11558,
+ "probable_only": 104977,
+ "bt_remove_code": 666,
+ "pub_code": 201782,
+ "after_verified": 219702,
+ "sha_functions_csv": "a53ad1e6eb6d3250f9f46cef95dfde109369dac102788ae420750e669699489b",
+ "sha_primary_bin": "d05b9e56be816bc4d28845b64fbdeccf696052668ba9bc97991bba9b6317dc92",
+ "prob_by_seed": {
+  "bl": 53150,
+  "phase2_word_ptr": 10042,
+  "prologue_scan": 18444,
+  "manual_known": 4042,
+  "phase2_pool_ptr": 2130,
+  "linear_gap": 10509,
+  "external_rom2": 6192,
+  "bl_scan": 468
+ },
+ "cont_detail": {
+  "0x1006176c": {
+   "owner": "0x1006145c",
+   "n_seeds": 423,
+   "union_code_in_cluster": 2408
+  },
+  "0x10060cf4": {
+   "owner": null,
+   "n_seeds": 95,
+   "union_code_in_cluster": 780
+  },
+  "0x10040cd0": {
+   "owner": "0x10040bec",
+   "n_seeds": 1,
+   "union_code_in_cluster": 1580
+  },
+  "0x1004f840": {
+   "owner": "0x1004f828",
+   "n_seeds": 1,
+   "union_code_in_cluster": 1974
+  },
+  "0x1001f9a2": {
+   "owner": "0x1001f910",
+   "n_seeds": 1,
+   "union_code_in_cluster": 1034
+  },
+  "0x10018fae": {
+   "owner": "0x10018f58",
+   "n_seeds": 39,
+   "union_code_in_cluster": 898
+  },
+  "0x100460b8": {
+   "owner": "0x10046030",
+   "n_seeds": 2,
+   "union_code_in_cluster": 778
+  },
+  "0x1003f8d0": {
+   "owner": "0x1003f7e0",
+   "n_seeds": 36,
+   "union_code_in_cluster": 774
+  },
+  "0x10027321": {
+   "owner": "0x100272f4",
+   "n_seeds": 1,
+   "union_code_in_cluster": 104
+  }
+ }
+}

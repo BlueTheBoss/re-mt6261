@@ -14,6 +14,13 @@ extern int sim_usb_connected;
 extern uint8_t sim_usb_capture[16384];
 extern uint32_t sim_usb_capture_len;
 extern int sim_beep_count;
+extern uint32_t sim_range_calls;   /* sd_read_clus_range() calls */
+extern uint32_t sim_dir200_lists;  /* sd_list_dir(200) = /AUDIO listings */
+extern uint32_t sim_store_creates, sim_store_updates, sim_store_deletes;
+extern uint32_t sim_renames, sim_formats;
+extern char sim_rename_from[16], sim_rename_to[16];
+int sim_store_find(const char *name);      /* index in the fake card store, -1 */
+uint32_t sim_store_size(int idx);
 
 void sim_init_mmio(void);                 /* mmap the 0xA0000000 MMIO window */
 void sim_advance(uint32_t ms);            /* step time in 10 ms UI-task ticks */

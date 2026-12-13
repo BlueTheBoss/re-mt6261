@@ -4,7 +4,7 @@
 # 30_settings_in_*, 32_list_glide_*: one PPM+JSON per frame, 40 ms apart
 # except boot at 200 ms) so motion can be inspected frame by frame.
 CC      := gcc
-CFLAGS  := -std=c99 -O1 -g -Wall -Wextra -DFLASH_BUILD -DAUDIO_PCM_HOST_SIM \
+CFLAGS  := -std=c99 -O1 -g -Wall -Wextra -DFLASH_BUILD -DAUDIO_PCM_HOST_SIM -DUI_HOST_SIM \
            -I../firmware -I../firmware/kernel/include
 SRCS    := main.c stubs.c \
            ../firmware/hal/audio_pcm.c \

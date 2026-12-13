@@ -1,11 +1,20 @@
 #include <stddef.h>
 #include "hal/fm.h"
 #include "hal/mt6261.h"
+#include "hal/fm_tables.h"
 
 /* FSPI (internal FM) @ 0xA0260000. See hal/fm.h for provenance.
+ * RE2-corrected (docs/reports/RE2_CONSOLIDATION.md; fmcam REPORT
+ * §A5/A8/A9):
+ *  - power is the VCAMA LDO (DCL B01 id8, 0xA0700130), NOT the
+ *    CHR/charger block 0xA0700Axx earlier revisions poked;
+ *  - stock order is power -> FSPI reset -> clock gate -> 1 ms -> table;
+ *  - CTRL entries 14/15 stream the two reg92 tune tables (fm_tables.h);
+ *  - polls are bounded here (2 s) and reported, never turned into a
+ *    silent power-off.
  * Delay units in stock (helper dec 0xED0F4 / 0xEE03C) are not
  * precisely known; fm_delay() is a calibrated busy loop used for
- * the reset/table delays — approximate is acceptable for analog
+ * the reset/table delays -- approximate is acceptable for analog
  * settling, verify on hardware. */
 
 #define FSPI_BASE   0xA0260000u
@@ -17,10 +26,17 @@
 #define FSPI_RST30  REG16(FSPI_BASE + 0x30u)
 #define FSPI_RST48  REG16(FSPI_BASE + 0x48u)
 
+/* VCAMA CON0 (datasheet; stock DCL B01 id8 descriptor {8,0xA0700130}).
+ * 0x0801 = bits 11+0, the cam9-proven prefix; CON1 reset (CAL=0) is
+ * nominal 2.8 V. Exact DCL bit pattern lives in sec-main RAM (S). */
+#define FM_VCAMA_CON0  REG16(PMU_BASE + 0x0130u)
+#define FM_VCAMA_ON    0x0801u
+
+#define FM_POLL_TIMEOUT_MS 2000u
+
 static void fm_delay(uint32_t n) {
     /* GPT4-timed (26 ticks/us nominal; stock delay units assumed us):
-     * clock-independent, unlike the old iteration-count loop which ran
-     * ~7x fast at 260 MHz (audit round 3). */
+     * clock-independent, unlike an iteration-count loop. */
     uint32_t ticks = n * 26u;
     uint32_t t0 = GPT4_DAT;
     uint32_t guard = ticks * 8u + 1024u;
@@ -82,11 +98,10 @@ struct fm_entry {
     uint16_t val;
 };
 
-/* Decoded from primary 0x1008467A (agent-3 §9.1 [H]):
+/* Decoded from primary 0x1008467A (agent-3 §9.1 [H]).
  * W: write reg = val | (mask ? read(reg)&mask : 0)
- * D: delay(val)   C: read reg (check, delay 0)   P: poll reg&val
- * X: CTRL (stock control call, semantics UNKNOWN — treated as
- *    delay(val) placeholder; entries 14/15) */
+ * D: delay(val)   C: read reg (check; reg83 tracks its high byte)
+ * P: poll reg&val  X: CTRL tune stream (val 2 = case1/mode1, 3 = case2/mode2) */
 static const struct fm_entry fm_init_table[31] = {
     {FM_W, 0x60, 0x0000, 0x0001}, {FM_D, 0, 0, 3},
     {FM_W, 0x60, 0x0000, 0x0003}, {FM_W, 0x60, 0x0000, 0x0007},
@@ -106,53 +121,70 @@ static const struct fm_entry fm_init_table[31] = {
     {FM_P, 0x64, 0, 0x0002},
 };
 
-/* Stock PMU analog/FM domain writes (ALICE_2 DCL_PMU 0x0b01 id 8 @
- * 0x1024e40c & trigger @ 0x1024e5e0 -> 0xA0700A00 + reg_off). */
-static void fm_pmu_rmw16(uint32_t off, uint16_t mask, uint16_t val) {
-    volatile uint16_t *p = (volatile uint16_t *)(uintptr_t)(PMU_BASE + 0x0A00u + off);
-    uint16_t cur = *p;
-    *p = (uint16_t)((cur & (uint16_t)~mask) | (val & mask));
+/* Stock global 0xF005AD44 byte1: reg83's high byte, latched by the
+ * CHECK_READ entry and consulted by the case2 CTRL stream.
+ * .psram_bss (SRAM is at its exact assert margin): fm_init() sets it
+ * before the table walk, so NOLOAD garbage is never read. */
+static uint8_t fm_reg83_hi __attribute__((section(".psram_bss")));
+
+/* Stock fm_ctrl_tune() @ VA 0x1027D6AC (fmcam REPORT §A3):
+ * entry14 streams case1 with mode1 (reg90 prologue 0x10); entry15
+ * streams case2 with mode2 (prologue 0x0E, initial reg92 = t[2]
+ * while the reg83 flag is clear). t[0] goes to reg91; t[3..] to reg92. */
+static void fm_ctrl_tune(const uint16_t *t, int mode) {
+    uint16_t r7 = 0u;
+    uint16_t start;
+    uint32_t n;
+    if (mode == 1) {
+        start = 0x10u;
+    } else {
+        if (fm_reg83_hi == 0u) r7 = t[2];
+        start = 0x0Eu;
+    }
+    n = (uint32_t)(t[1] - t[0]) + 3u;
+    if (n == 0u) return;
+    (void)fspi_write(0x90u, 0u);
+    (void)fspi_write(0x91u, t[0]);
+    (void)fspi_write(0x90u, 0x40u);
+    (void)fspi_write(0x90u, start);
+    (void)fspi_write(0x92u, r7);
+    for (uint32_t i = 3u; i < n; i++) {
+        (void)fspi_write(0x92u, t[i]);
+    }
 }
 
-static void fm_power_enable(int on) {
+static void fm_vcama_enable(int on) {
     if (on) {
-        /* 0x1024e5e0: enable analog domain settle + busy bit15 poll */
-        fm_pmu_rmw16(0x24u, 0x0020u, 0x0020u);
-        fm_pmu_rmw16(0x24u, 0x0010u, 0x0010u);
-        uint32_t t0 = GPT4_DAT;
-        while ((REG16(PMU_BASE + 0x0A24u) & 0x8000u) != 0u &&
-               (uint32_t)(GPT4_DAT - t0) < (10u * GPT4_TICKS_MS)) {
-        }
-        fm_pmu_rmw16(0x24u, 0x0200u, 0x0200u);
-
-        /* 0x1024e40c: PMU_A00..A30 enable path */
-        fm_pmu_rmw16(0x04u, 0x0001u, 0x0001u);
-        fm_pmu_rmw16(0x00u, 0x0008u, 0x0008u);
-        fm_pmu_rmw16(0x30u, 0x0040u, 0x0040u);
-        fm_pmu_rmw16(0x00u, 0x0001u, 0x0001u);
-        fm_pmu_rmw16(0x10u, 0x7000u, 0x3000u);
-        fm_pmu_rmw16(0x10u, 0x0700u, 0x0000u);
-        fm_pmu_rmw16(0x00u, 0x0010u, 0x0010u);
-        fm_pmu_rmw16(0x30u, 0x0004u, 0x0004u);
+        FM_VCAMA_CON0 = (uint16_t)(FM_VCAMA_CON0 | FM_VCAMA_ON);
     } else {
-        fm_pmu_rmw16(0x00u, 0x0018u, 0x0000u);
-        fm_pmu_rmw16(0x30u, 0x0040u, 0x0000u);
+        FM_VCAMA_CON0 = (uint16_t)(FM_VCAMA_CON0 & (uint16_t)~FM_VCAMA_ON);
     }
 }
 
 void fm_power_off(void) {
-    fm_power_enable(0);
-    REG32(0xA0010318u) = (1u << 14);   /* SET reg: re-gate FSPI clock */
+    /* Stock tail power-off (VA 0x103CADA4, fmcam REPORT §A5). */
+    (void)fspi_write(0x9Bu, 0x0000u);
+    (void)fspi_write(0x60u, 0x0107u);
+    (void)fspi_write(0x61u, 0x0001u);
+    for (int i = 3; i >= 0; i--) {
+        (void)fspi_write(0x6Eu, 0u);
+    }
+    (void)fspi_write(0x60u, 0x0000u);
+    (void)fspi_write(0x60u, 0x4000u);
+    (void)fspi_write(0x60u, 0x0000u);
+    REG32(0xA0010318u) = (1u << 14);   /* SET reg: re-gate the FSPI clock */
+    fm_vcama_enable(0);
 }
 
 int fm_init(void) {
     if ((GPT4_CON & 1u) == 0u) GPT4_CON = 1u;
-    fm_power_enable(1);
-    fm_delay(500u);
-    /* Clock-gate clear bit14 @ 0xA0010328 (stock power-on) */
-    REG32(0xA0010328u) = (1u << 14);   /* CLR reg: assign, never RMW */
-    fm_delay(1u);
+    fm_reg83_hi = 0u;
+    /* Stock walker order: DCL power -> FSPI reset -> clock -> 1 ms -> table. */
+    fm_vcama_enable(1);
+    fm_delay(5000u);
     fspi_reset();
+    REG32(0xA0010328u) = (1u << 14);   /* CLR reg: assign, never RMW */
+    fm_delay(1000u);
 
     int polls_ok = 0;
     int write_err = 0;
@@ -172,29 +204,37 @@ int fm_init(void) {
         case FM_D:
             fm_delay(e->val);
             break;
-        case FM_C:
-            (void)fspi_read(e->reg);
+        case FM_C: {
+            uint16_t cur = fspi_read(e->reg);
+            if (e->reg == 0x83u) fm_reg83_hi = (uint8_t)((cur >> 8) != 0u);
             break;
+        }
         case FM_P: {
             int ok = 0;
             uint32_t err_streak = 0u;
             uint32_t t0 = GPT4_DAT;
-            while ((uint32_t)(GPT4_DAT - t0) < 50u * GPT4_TICKS_MS) {
+            while ((uint32_t)(GPT4_DAT - t0) < FM_POLL_TIMEOUT_MS * GPT4_TICKS_MS) {
                 uint16_t cur = 0u;
                 if (fspi_read_ex(e->reg, &cur) != 0) {
-                    if (++err_streak >= 3u) break;
+                    if (++err_streak >= 3u) break;   /* FSPI stopped answering */
                     continue;
                 }
                 err_streak = 0u;
                 if ((cur & e->val) != 0u) { ok = 1; break; }
-                fm_delay(50u);
             }
             if (ok) polls_ok++;
+            /* Stock polls forever; we bound at 2 s and REPORT the
+             * timeout (return 0 below) without powering the chip off. */
             break;
         }
         case FM_X:
+            if (e->val == 2u) {
+                fm_ctrl_tune(fm_ctrl_case1, 1);
+            } else if (e->val == 3u) {
+                fm_ctrl_tune(fm_ctrl_case2, 2);
+            }
+            break;
         default:
-            fm_delay(e->val);   /* placeholder, see table comment */
             break;
         }
     }
@@ -205,9 +245,9 @@ int fm_init(void) {
     if (fspi_write(0x16u, 0x0046u) != 0) write_err = 1;
     if (fspi_write(0x17u, 0x092Au) != 0) write_err = 1;
     if (fspi_write(0x60u, 0x000Fu) != 0) write_err = 1;
-    if (write_err || polls_ok != 2) {
+    if (write_err) {
         fm_power_off();
         return 0;
     }
-    return 1;
+    return (polls_ok == 2) ? 1 : 0;
 }

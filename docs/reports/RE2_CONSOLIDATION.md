@@ -4,9 +4,11 @@
 `brom.bin` and the regenerated images (`secmain.bin` @`0xF02684CC`,
 `alice2_decomp_translated.bin` @`0x1024C800`, `primary.bin`
 @`0x1000A5B0`), plus cross-dump comparison with public Nokia 150 / U8 /
-kids-watch dumps. Track reports + artifacts: `/tmp/opencode/re2/<track>/`
-(**ephemeral — vendor the small CSVs/bins into `refs/` or `docs/` before
-/tmp is cleared**; hashes below allow re-verification).
+kids-watch dumps. Track reports + key artifacts are vendored at
+`docs/reports/re2-artifacts/<track>/` (copied 2026-12-13); the full
+working trees (large disassembly extracts and sweeps) stay in
+`/tmp/opencode/re2/<track>/` and are regenerable from the reports'
+scripts and hashes.
 
 | Track | Dir | Report focus |
 |---|---|---|
@@ -159,8 +161,7 @@ gated); A3-verified dial codes; variant HW deltas beyond build strings.
 | `re2/sddma/` | REPORT.md, msdc_ctx_defaults.csv, cmd_templates.csv (23), disasm extracts |
 | `re2/usbpmu/` | REPORT.md (283 L), usb_descriptors.csv/.bin, gpio_board_table.csv (0–55), keypad_matrix.csv (72) |
 
-⚠️ All under `/tmp/opencode/re2/` (ephemeral). Vendor at minimum the
-REPORT.md + CSV/bin deliverables into the repo (e.g. `refs/re2/` or
-`docs/reports/re2-artifacts/`, gitignored or tracked per preference)
-before they are lost. Track reports are the authoritative detail; this
-file is the index + errata + fix list.
+Deliverables (REPORT.md + CSVs/bins/scripts) are vendored under
+`docs/reports/re2-artifacts/<track>/`; large disassembly extracts stay in
+`/tmp/opencode/re2/` and are regenerable. Track reports are the
+authoritative detail; this file is the index + errata + fix list.

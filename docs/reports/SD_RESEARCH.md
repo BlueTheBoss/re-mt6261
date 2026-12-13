@@ -17,14 +17,13 @@ Two separate filesystems exist on this device, and conflating them causes most c
 |---|---|---|
 | Controller | MSDC0 @`0xA0130000`, GDMA @`0xA0070000` | SFI SPI-NOR via XIP @`0x10000000` |
 | Format | FAT32 (our reader); stock FS layer via VFILE/FTC/FMT tasks | Custom FTL → logical sectors → FAT12 volume |
-| Current FW | **PIO read: HW-verified** (mount, root list, sector read). DMA implemented but parked. | **Read-only reader complete** (`nor_ftl_read_file`). No writes (NOR program disabled). |
-| Files UI | Root-only list; HEX/Reader still 512 B-head reads (HAL chain-walking reads exist for WAV) | Not browsable in UI (console only) |
+| Current FW | **PIO read: HW-verified**; write path (CMD24 + FAT/dirent) implemented, HW verdict pending. DMA parked. | **Read-only reader complete** (`nor_ftl_read_file`). No writes (NOR program disabled). |
+| Files UI | Read-only subdir browsing; HEX whole file (u16 page), Reader sliding 4 KiB windows | Not browsable in UI (console only) |
 
-The hardware path is solved and chain-walking streaming reads exist in the HAL (WAV
-player); the Files/HEX/Reader UI still uses the 512 B head reader. What remains is almost
-entirely *above* the sector layer: UI consumers by offset, subdirectories/LFN, writes, DMA
-promotion (one HW verdict), and the FTL write protocol (fully mapped in §5,
-unimplemented).
+The hardware path is solved and the read side is complete: chain-walking streaming
+reads back the Files browser (subdirectories), the HEX inspector (whole file) and the
+Reader (sliding 4 KiB windows). What remains is writes, DMA promotion (one HW verdict), and
+the FTL write protocol (fully mapped in §5, unimplemented).
 
 ---
 
@@ -178,7 +177,8 @@ stock UI behavior is not required for file-management completeness.
 - PIO sector read production path (HW-verified), DMA experiment behind `sddma` (§4).
 - `parse_fat32`: MBR (4 slots, first nonzero wins, no type check) or VBR; BPB validation
   (bps=512, spc≠0, FAT32-only: `fatsz16==0 && fatsz32≠0`, root_clu≥2); root dir **first
-  sector only**, ≤12 files (`SD_MAX_ROOT_FILES`), 8.3 names, LFN/volume/deleted skipped.
+  sector only**, ≤12 files (`SD_MAX_ROOT_FILES`), 8.3 or assembled LFN names
+  (volume/deleted entries skipped).
 - `sd_read_file_head(idx, buf512)`: first sector of first cluster only. **No FAT chain
   walking** — files >512 B are truncated in every consumer.
 - Reads are GPT4-timeboxed; init failures power down cleanly (no IOCON brute-force leftovers).
@@ -186,15 +186,20 @@ stock UI behavior is not required for file-management completeness.
 
 ### Files UI (`services/ui_shell.c`)
 
-- **Files scene:** `/SD/` root list (7 visible rows, scroll, DIR/BIN tags, size), max 12
-  entries; directories → toast `DIR (ROOT ONLY)`; files → HEX inspector (first 512 B).
-- **HEX inspector:** dump of head/sector-0 with paging over the single buffered sector.
-- **Reader scene:** root `.TXT` filter, loads 512 B head, word-wrap + scroll + footer size
-  (true size shown; content beyond 512 B unreachable).
-- No internal-storage browsing, no file operations (open-with/play/delete/rename/copy/mkdir),
-  no SD write path of any kind.
-- Simulator stubs mirror the fake-SD contract (mounted, 4 root files) — head-only semantics
-  are baked into the stub API too, so chain-walking work must update stub + tests together.
+- **Files scene:** read-only browser with a per-depth path (`/SD/...`), 7 visible rows,
+  DIR/BIN tags and size; directories push another Files scene with their own listing;
+  files → HEX inspector.
+- **HEX inspector:** 4 KiB window read from the file's FAT chain on demand, paged by a
+  u16 cursor (whole file up to 2 MiB; raw sector-0 mode keeps 16 pages).
+- **Reader scene:** root `.TXT` filter, slides 4 KiB windows through the whole file,
+  word-wrap + scroll + footer window/size.
+- Write path: the sheet's **Delete** (confirmed) removes a file and frees its chain,
+  **Rename** (confirmed, via the TEXT prompt) updates the directory entry, **Save Log**
+  (confirmed) creates/replaces `LOG.TXT`, and Settings **Format SD** (confirmed) rebuilds
+  the FAT32 volume. No copy/mkdir, and no internal-storage browsing.
+- Simulator stubs mirror the fake-SD contract (mounted, 5 root entries incl. an AUDIO
+  directory), implement the range-read API and a writable store, so browser/HEX/Reader
+  and the write path are exercised by the 87-shot run.
 
 ### Internal FTL reader (`hal/nor.c`)
 
@@ -215,16 +220,20 @@ Priority order (each step independently shippable):
    whole-file), then switch those consumers. Simulator stub: multi-sector fake files +
    chain test. *No stock transcription needed — standard FAT32 semantics, our parser
    already validates the BPB fields this needs.*
-2. **Root directory beyond sector 0 + subdirectories + LFN (optional polish).**
-   Walk root cluster chain (FAT32 root is a cluster chain, not fixed area); allow directory
-   descent in Files scene (path stack instead of `DIR (ROOT ONLY)` toast); LFN entries
-   (attr `0x0F`) assemble UCS-2→ASCII-truncated names. Cap entries by RAM (PSRAM list).
+2. **Deeper polish.** DONE: directory descent (per-depth listing/path in `ui_shell.c`),
+   LFN assembly (`hal/fat_lfn.h`, checksum-validated, host test `make -C firmware
+   test-lfn`) and full directory cluster-chain walking (`sd_dir_walk`). Remaining:
+   non-ASCII LFN translation (currently degrades to `?`), and a root cluster-chain walk
+   in the internal FTL reader (sd.c's SD path is complete).
 3. **DMA promotion.** HW: `sddma` sweep → `match=1`; transcribe ctx defaults at caller
    `0x1000EC24` to hard-code chan/CON; then `sd_read_sector` switches to DMA with PIO
    fallback on rc≠0. (PIO remains correct fallback forever.)
-4. **SD writes.** CMD24 single-block + FAT mirror updates + dir-entry alloc/free;
-   flush-bytes semantics = sector-at-a-time (no cache coherency games). Gate behind
-   explicit UI confirm; keep cards FAT32-only until FAT12/16 support is added deliberately.
+4. **SD writes (implemented; HW verdict pending).** CMD24 single-block PIO
+   (`sd_write_sector`), FAT allocation/free kept coherent with the read cache
+   (`sd_alloc_cluster`/`sd_free_chain`), directory entry create/update/delete
+   (`sd_create_file`/`sd_delete_file`/`sd_rename`) and a quick FAT32 format
+   (`sd_format`: VBR + zeroed FAT + root cluster, MBR kept). All UI actions are behind
+   confirm modals. Still open: mkdir/copy, FAT12/16, and a hardware write test.
 5. **NOR erase/program (unblocks settings + FTL writes).** RE2 supplies the pieces:
    erase wrapper `0x1003A396` → DAL `0x100BBA34` (range driver `0x100BBA80`, SFI
    primitives `0x100BBD7A/D3C/404`) and the EF7016 DFCONFIG (`DIRECT=0xEB0B57F0`,
@@ -270,6 +279,8 @@ nor <off> <len>   -> raw NOR read window (FTL header spot-checks vs §5.1)
 | `0x1003A564` / `0x1003A584` | FTL ops-table dispatches (RE2 E1; raw NOR path is DAL `0x100BBxxx`) |
 | `0x1003A396` → `0x100BBA34` | NOR erase wrapper → DAL range driver (RE2) |
 | ctx `0xF0057CA4` | MSDC ctx pointer cell (RAM); ctx[0]=clock seed, §3 fields |
+| `sd_write_sector` (new) | CMD24 single-block PIO write (TX FIFO via `MSDC_STA.BF`, `DATSTA.BLKDONE`) |
+| `sd_create_file` / `sd_delete_file` (new) | FAT allocation + directory-entry updates |
 
 Unexplored: erase wrapper address; stock FS task message IDs (VFILE/FTC/FMT protocol);
 ALICE_2 file-manager UI bodies; SD hot-swap/carding-detect IRQ path.

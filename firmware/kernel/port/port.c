@@ -141,11 +141,9 @@ static uint8_t ucHeap[ configTOTAL_HEAP_SIZE ] __attribute__((aligned(8)));
  * whose vPortFree leaked every block).
  * Block header (8 bytes inside ucHeap): word0 = total block size
  * (multiple of 8), bit0 = used; word1 = next free block offset
- * (HEAP_NIL at list end). Free list is UNSORTED (head-insert, no
- * coalescing): freed blocks are reused by first-fit search but
- * adjacent free blocks never merge. Acceptable for this kernel's
- * mostly long-lived allocations; fragmentation under churn is
- * the accepted trade-off.) */
+ * (HEAP_NIL at list end). Free list is kept ADDRESS-SORTED and
+ * vPortFree coalesces with both neighbours immediately, so
+ * fragmentation stays bounded under churn. */
 #define HEAP_HDR_SIZE   8u
 #define HEAP_NIL        0xFFFFFFFFu
 #define HEAP_USED_BIT   1u

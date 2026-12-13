@@ -8,7 +8,7 @@ MEMORY
     FLASH (rx) : ORIGIN = 0x1000A5B0, LENGTH = 0x002A5A50   /* ends 0x2B0000: settings pool reserved above */
     /* MT6261 BROM SYSRAM ceiling is 0x7000B000 */
     SRAM  (rwx) : ORIGIN = 0x70008000, LENGTH = 0x00003000
-    /* PSRAM window (EMI_REMAP=3, see docs/FLASH_MAP.md sec.3): UI
+    /* PSRAM window (EMI_REMAP=3, see docs/HARDWARE_NOTES.md §10): UI
      * backbuffer/snapshot live here. Avoids 0x0 (vectors) and the top
      * 20 KB staging area at 0x3FB000. Visible only after irq_init()
      * (or a lazy EMI_REMAP=3) remaps bank 0 to PSRAM. */
@@ -40,6 +40,17 @@ SECTIONS
         . = ALIGN(4);
         _bss_end = .;
     } > SRAM
+
+    /* PSRAM-resident CODE: must keep executing while the SPI NOR is
+     * busy (SFI write driver), so it cannot live in XIP flash and costs
+     * no SRAM. Copied flash -> PSRAM by irq_init() after EMI_REMAP=3. */
+    .psram_text : {
+        _psram_text_start = .;
+        *(.psram_text .psram_text.*)
+        . = ALIGN(4);
+        _psram_text_end = .;
+    } > PSRAM AT > FLASH
+    _psram_text_load = LOADADDR(.psram_text);
 
     /* NOLOAD PSRAM buffers (UI backbuffer/snapshot/scratch): not zeroed
      * by start.S (it only clears the SRAM .bss span); ui_core_init()

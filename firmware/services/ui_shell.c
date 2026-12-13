@@ -36,6 +36,7 @@ void *memset(void *dst, int v, size_t n);
 #include "hal/audio.h"
 #include "hal/audio_pcm.h"
 #include "services/audio_wav.h"
+#include "services/log.h"
 #include "hal/torch.h"
 #include "hal/headset.h"
 #include "hal/usb_serial.h"
@@ -176,6 +177,7 @@ typedef struct {
     uint8_t  id;
     uint16_t scroll;
     uint8_t  cursor;
+    uint16_t page;     /* HEX page (u16: was the u8 cursor, capped at 8 KiB) */
     uint32_t arg;
 } stack_slot_t;
 
@@ -271,7 +273,8 @@ static uint8_t  g_osd_on = 0u;
 static uint8_t  g_osd_val = 0u, g_osd_max = 10u;
 
 /* confirm modal */
-enum { PEND_NONE = 0, PEND_FACTORY, PEND_FORMAT, PEND_BOOTLOADER };
+enum { PEND_NONE = 0, PEND_FACTORY, PEND_FORMAT, PEND_BOOTLOADER, PEND_DELETE,
+       PEND_SAVELOG };
 static uint8_t g_confirm_on = 0u;
 static uint8_t g_confirm_destr = 0u;
 static uint8_t g_confirm_focus_ok = 0u; /* 0 = Cancel (default) */
@@ -377,8 +380,20 @@ static uint8_t g_text_target = 0u; /* 0 time, 1 date */
 static uint8_t  g_gl_active = 0u;
 static ui_glide_t g_list_glide __attribute__((section(".psram_bss"), aligned(4)));
 
-/* hex inspector buffer (PSRAM; loaded on scene enter) */
-static uint8_t g_hex_buf[512] __attribute__((section(".psram_bss"), aligned(4)));
+/* HEX inspector window (PSRAM): 4 KiB loaded lazily per window.
+ * All of it is PSRAM (SRAM is at its exact assert margin); the values
+ * are initialised by hex_load()/ui_app_init() before use. */
+static uint8_t  g_hex_buf[4096] __attribute__((section(".psram_bss"), aligned(4)));
+static uint32_t g_hex_base __attribute__((section(".psram_bss"), aligned(4)));
+static uint32_t g_hex_clus __attribute__((section(".psram_bss"), aligned(4)));
+static uint32_t g_hex_size __attribute__((section(".psram_bss"), aligned(4)));
+static char     g_hex_name[13] __attribute__((section(".psram_bss"), aligned(4)));
+
+/* Files scene: per-depth directory listing, count and path. Each
+ * depth keeps its own copy, so popping back shows the parent intact. */
+static sd_file_t g_files_list[STACK_MAX][SD_MAX_ROOT_FILES] __attribute__((section(".psram_bss"), aligned(4)));
+static uint8_t   g_files_cnt[STACK_MAX] __attribute__((section(".psram_bss")));
+static char      g_files_path[STACK_MAX][24] __attribute__((section(".psram_bss"), aligned(4)));
 
 /* screenshot scratch (PSRAM) */
 static uint8_t g_cap_hdr[66] __attribute__((section(".psram_bss"), aligned(4)));
@@ -1136,6 +1151,7 @@ static void scene_push(uint8_t id, uint32_t arg, uint32_t now)
     g_stack[g_depth].id = id;
     g_stack[g_depth].scroll = 0u;
     g_stack[g_depth].cursor = 0u;
+    g_stack[g_depth].page = 0u;
     g_stack[g_depth].arg = arg;
     g_depth++;
     on_scene_enter(id, arg, now);
@@ -1184,6 +1200,7 @@ static void go_home(uint32_t now)
     g_stack[0].id = SCENE_HOME;
     g_stack[0].scroll = 0u;
     g_stack[0].cursor = 0u;
+    g_stack[0].page = 0u;
     g_stack[0].arg = 0u;
     request_remount();
 }
@@ -2195,10 +2212,30 @@ static void draw_settings(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
 /* FILES                                                              */
 /* ------------------------------------------------------------------ */
 
+static sd_file_t *files_list(void) { return g_files_list[g_depth - 1u]; }
+static uint8_t files_count(void) { return g_files_cnt[g_depth - 1u]; }
+
+/* (Re)fill this depth's listing from dir_clus (0 = root). The path for a
+ * subdirectory is written by files_activate() before the scene push. */
+static void files_enter(uint32_t dir_clus)
+{
+    stack_slot_t *s = top_slot();
+    uint8_t d = (uint8_t)(g_depth - 1u);
+    int n;
+    if (dir_clus == 0u) {
+        scopy(g_files_path[d], 24u, "/SD");
+    }
+    n = sd_list_dir(dir_clus, g_files_list[d], SD_MAX_ROOT_FILES);
+    g_files_cnt[d] = (n > 0) ? (uint8_t)n : 0u;
+    s->cursor = 0u;
+    s->scroll = 0u;
+}
+
 static void files_ensure_visible(stack_slot_t *s)
 {
-    if (s->cursor >= g_sd.file_cnt && g_sd.file_cnt > 0u) {
-        s->cursor = (uint8_t)(g_sd.file_cnt - 1u);
+    uint8_t cnt = files_count();
+    if (s->cursor >= cnt && cnt > 0u) {
+        s->cursor = (uint8_t)(cnt - 1u);
     }
     if (s->cursor < s->scroll) s->scroll = s->cursor;
     if ((uint16_t)s->cursor >= (uint16_t)(s->scroll + 7u)) {
@@ -2221,14 +2258,14 @@ static void draw_files(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     /* Path header bar: 14 px tall (not 18) so the 7x16 px rows
      * below keep their exact y positions inside the viewport. */
     ui_draw_card_nb(4, 16, 120, 14, th->accent, false);
-    txt(12, 18, FONT_MICRO, "/SD/", th->accent_fg, 40);
+    txt(12, 18, FONT_MICRO, g_files_path[g_depth - 1u], th->accent_fg, 110);
     if (!g_sd.mounted) {
         txt_cx(64, 64, FONT_BODY, "NO SD CARD", th->fg, 100);
         txt_cx(64, 82, FONT_MICRO, "INSERT CARD", th->muted, 90);
         return;
     }
     files_ensure_visible(s);
-    if (g_sd.file_cnt == 0u) {
+    if (files_count() == 0u) {
         txt_cx(64, 64, FONT_BODY, "EMPTY", th->fg, 80);
         return;
     }
@@ -2256,7 +2293,10 @@ static void draw_files(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     if (!ui_glide_done(&g_file_glide, now)) g_redraw = 1u;
     /* Accent fill keeps card_nb (elev is for surface cards). */
     ui_draw_card_nb(4, pill_y, 120, 16, th->accent, false);
-    for (i = 0u; i < g_sd.file_cnt; i++) {
+    {
+    sd_file_t *list = files_list();
+    uint8_t cnt = files_count();
+    for (i = 0u; i < cnt; i++) {
         int16_t ry;
         char sz[16];
         uint16_t col;
@@ -2264,71 +2304,156 @@ static void draw_files(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
         ry = (int16_t)(30 + ((int16_t)i - (int16_t)s->scroll) * 16);
         col = (i == s->cursor) ? th->accent_fg : th->fg;
         txt(6, (int16_t)(ry + 4), FONT_MICRO,
-            g_sd.files[i].is_dir ? "DIR" : "BIN", col, 18);
-        txt(28, (int16_t)(ry + 3), FONT_BODY, g_sd.files[i].name, col, 64);
-        if (g_sd.files[i].size >= 1024u) {
-            fmt_u32(sz, (uint8_t)sizeof(sz), g_sd.files[i].size / 1024u);
+            list[i].is_dir ? "DIR" : "BIN", col, 18);
+        txt(28, (int16_t)(ry + 3), FONT_BODY, list[i].name, col, 64);
+        if (list[i].size >= 1024u) {
+            fmt_u32(sz, (uint8_t)sizeof(sz), list[i].size / 1024u);
             scat(sz, (uint8_t)sizeof(sz), "K");
         } else {
-            fmt_u32(sz, (uint8_t)sizeof(sz), g_sd.files[i].size);
+            fmt_u32(sz, (uint8_t)sizeof(sz), list[i].size);
             scat(sz, (uint8_t)sizeof(sz), "B");
         }
         txt_right(120, (int16_t)(ry + 5), FONT_MICRO, sz, col, 32);
     }
-    draw_scrollbar(s->scroll, (uint16_t)g_sd.file_cnt, 7u);
+    draw_scrollbar(s->scroll, (uint16_t)cnt, 7u);
+    }
 }
 
 static void files_activate(uint32_t now)
 {
     stack_slot_t *s = top_slot();
-    if (!g_sd.mounted || s->cursor >= g_sd.file_cnt) return;
-    if (g_sd.files[s->cursor].is_dir) {
-        toast_show("DIR (ROOT ONLY)", 1200u);
-        ui_feedback(FB_BUMP);
+    sd_file_t *list = files_list();
+    uint8_t cnt = files_count();
+    sd_file_t *e;
+    if (!g_sd.mounted || s->cursor >= cnt) return;
+    e = &list[s->cursor];
+    if (e->is_dir) {
+        if (g_depth >= (uint8_t)STACK_MAX) {
+            toast_show("STACK FULL", 1000u);
+            ui_feedback(FB_BUMP);
+            return;
+        }
+        /* Child path at the depth the new scene will occupy. */
+        scopy(g_files_path[g_depth], 24u, g_files_path[g_depth - 1u]);
+        scat(g_files_path[g_depth], 24u, "/");
+        scat(g_files_path[g_depth], 24u, e->name);
+        scene_push(SCENE_FILES, e->first_clus, now);
         return;
     }
-    scene_push(SCENE_HEX, s->cursor, now);
+    scopy(g_hex_name, (uint8_t)sizeof(g_hex_name), e->name);
+    g_hex_clus = e->first_clus;
+    g_hex_size = e->size;
+    scene_push(SCENE_HEX, 0xFFFFFFFEu, now);
+}
+
+/* Save the OS log to <current dir>/LOG.TXT (create or replace).
+ * Exercises the SD write path from the Files action sheet. */
+static uint8_t g_logtxt[2048] __attribute__((section(".psram_bss"), aligned(4)));
+/* Pending rename: set by the Files sheet, consumed by the SCENE_TEXT
+ * prompt (target 2). PSRAM (NOLOAD), always written before read. */
+static uint32_t g_rename_dir __attribute__((section(".psram_bss"), aligned(4)));
+static char g_rename_old[64] __attribute__((section(".psram_bss"), aligned(4)));
+
+static void save_log_to_sd(void)
+{
+    uint32_t p = 0u;
+    uint16_t n = os_log_count();
+    uint32_t dir = top_slot()->arg;
+    int rc;
+    for (uint16_t i = 0u; i < n && p + 64u < (uint32_t)sizeof(g_logtxt); i++) {
+        const char *ln = os_log_line(i);
+        while (*ln != '\0' && p < (uint32_t)sizeof(g_logtxt) - 2u) {
+            g_logtxt[p++] = (uint8_t)*ln++;
+        }
+        g_logtxt[p++] = (uint8_t)'\n';
+    }
+    g_logtxt[p] = '\0';
+    rc = sd_create_file(dir, "LOG.TXT", g_logtxt, p, NULL);
+    files_enter(dir); /* refresh the listing in case LOG.TXT already existed */
+    toast_show(rc == 0 ? "LOG SAVED" : "SD WRITE ERR", 1400u);
+    ui_feedback(rc == 0 ? FB_CLICK : FB_BUMP);
+    g_redraw = 1u;
 }
 
 /* ------------------------------------------------------------------ */
 /* HEX inspector                                                      */
 /* ------------------------------------------------------------------ */
 
+static void hex_window_load(uint32_t clus, uint32_t size, uint32_t base)
+{
+    g_hex_clus = clus;
+    g_hex_size = size;
+    g_hex_base = base;
+    memset(g_hex_buf, 0, sizeof(g_hex_buf));
+    if (size != 0u) {
+        (void)sd_read_clus_range(clus, size, base, g_hex_buf, sizeof(g_hex_buf));
+    }
+}
+
+/* Highest page (32 B each) for the current file; raw sector 0 keeps
+ * the old 16-page bound. The page number lives in the u8 cursor. */
+static uint16_t hex_max_page(uint32_t arg)
+{
+    uint32_t mp;
+    if (arg == 0xFFFFFFFFu) return 15u;
+    if (g_hex_size == 0u) return 0u;
+    mp = (g_hex_size - 1u) / 32u;
+    if (mp > 0xFFFFu) mp = 0xFFFFu; /* u16 page: 2 MiB of the file */
+    return (uint16_t)mp;
+}
+
+static void hex_ensure_page(uint16_t page)
+{
+    uint32_t need = ((uint32_t)page * 32u) & ~4095u;
+    if (g_hex_base == need) return;
+    hex_window_load(g_hex_clus, g_hex_size, need);
+}
+
 static void hex_load(uint32_t arg)
 {
-    uint32_t i;
-    int rc;
-    for (i = 0u; i < 512u; i++) g_hex_buf[i] = 0u;
+    g_hex_base = 0xFFFFFFFFu;
     if (!g_sd.mounted) return;
     if (arg == 0xFFFFFFFFu) {
-        rc = sd_read_sector(0u, g_hex_buf);
+        g_hex_clus = 0u;
+        g_hex_size = 0u;
+        g_hex_name[0] = '\0';
+        if (sd_read_sector(0u, g_hex_buf) == 0) {
+            g_hex_base = 0u; /* raw sector 0 */
+        } else {
+            memset(g_hex_buf, 0, 512u);
+            toast_show("SD READ ERR", 1200u);
+        }
     } else {
-        rc = sd_read_file_head((uint8_t)arg, g_hex_buf);
-    }
-    if (rc != 0) {
-        for (i = 0u; i < 512u; i++) g_hex_buf[i] = 0u;
-        toast_show("SD READ ERR", 1200u);
+        /* Cluster/size/name were stored by files_activate(). */
+        hex_window_load(g_hex_clus, g_hex_size, 0u);
     }
 }
 
 static void draw_hex(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
 {
     stack_slot_t *s = top_slot();
-    uint8_t page = s->cursor;
+    uint16_t page = s->page;
     uint8_t line;
     char hdr[20];
     (void)now; (void)cfg;
-    if (page > 15u) page = 15u;
+    {
+        uint16_t maxp = hex_max_page(s->arg);
+        if (page > maxp) page = maxp;
+    }
+    if (s->arg != 0xFFFFFFFFu) hex_ensure_page(page);
     hdr[0] = '0'; hdr[1] = 'x'; hdr[2] = '\0';
     {
         uint32_t base = (uint32_t)page * 32u;
         uint8_t i, n = 2u;
-        for (i = 0u; i < 4u; i++) hdr[n++] = HEXD[(base >> (12u - i * 4u)) & 0xFu];
+        uint8_t nd = (base > 0xFFFFFu) ? 6u : (base > 0xFFFFu) ? 5u : 4u;
+        for (i = 0u; i < nd; i++) {
+            hdr[n++] = HEXD[(base >> ((nd - 1u - i) * 4u)) & 0xFu];
+        }
         hdr[n] = '\0';
     }
-    if (s->arg != 0xFFFFFFFFu && s->arg < g_sd.file_cnt) {
+    if (s->arg != 0xFFFFFFFFu && g_hex_name[0] != '\0') {
         scat(hdr, (uint8_t)sizeof(hdr), " ");
-        scat(hdr, (uint8_t)sizeof(hdr), g_sd.files[s->arg].name);
+        scat(hdr, (uint8_t)sizeof(hdr), g_hex_name);
     }
     /* Accent header bar (14 px, as Files) + body on a surface card.
      * Card is tall enough that the original 12 px line pitch and
@@ -2340,16 +2465,22 @@ static void draw_hex(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
         char lb[24];
         uint8_t bp = 0u, k;
         uint32_t off = (uint32_t)page * 32u + (uint32_t)line * 4u;
-        for (k = 0u; k < 4u; k++) lb[bp++] = HEXD[(off >> (12u - k * 4u)) & 0xFu];
+        uint32_t loc = (g_hex_base == 0xFFFFFFFFu) ? 0xFFFFFFFFu : (off - g_hex_base);
+        uint8_t bb[4];
+        uint8_t nd = (off > 0xFFFFFu) ? 6u : (off > 0xFFFFu) ? 5u : 4u;
+        for (k = 0u; k < 4u; k++) {
+            bb[k] = (loc != 0xFFFFFFFFu && (loc + k) < sizeof(g_hex_buf))
+                        ? g_hex_buf[loc + k] : 0u;
+        }
+        for (k = 0u; k < nd; k++) lb[bp++] = HEXD[(off >> ((nd - 1u - k) * 4u)) & 0xFu];
         lb[bp++] = ' ';
         for (k = 0u; k < 4u; k++) {
-            uint8_t b = g_hex_buf[off + k];
-            lb[bp++] = HEXD[(b >> 4) & 0xFu];
-            lb[bp++] = HEXD[b & 0xFu];
+            lb[bp++] = HEXD[(bb[k] >> 4) & 0xFu];
+            lb[bp++] = HEXD[bb[k] & 0xFu];
         }
         lb[bp++] = ' ';
         for (k = 0u; k < 4u; k++) {
-            uint8_t b = g_hex_buf[off + k];
+            uint8_t b = bb[k];
             lb[bp++] = (b == 0x20u) ? '_' : ((b >= 0x21u && b < 0x7Fu) ? (char)b : '.');
         }
         lb[bp] = '\0';
@@ -3470,15 +3601,12 @@ static void draw_countdown(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
 /* directly. Wrap is a pure function of (g_read_buf, g_read_len, off)  */
 /* recomputed per draw -- no wrap cache is stored.                     */
 /*                                                                     */
-/* Length honesty: sd_read_file_head always fills a whole 512 B        */
-/* sector and returns no byte count, so g_read_len starts at 512,      */
-/* trims trailing NUL padding, then clamps to the FAT directory size   */
-/* when that size is smaller (on HW the bytes past EOF in the sector   */
-/* are cluster slack, not file content; the simulator stub's pattern   */
-/* fill past the real text is cut the same way for files <512 B).      */
-/* Files >512 B show only the head and say HEAD ONLY in the footer;    */
-/* the buffer always ends with a "- END OF HEAD -" pseudo-line,        */
-/* counted in the total so EOF is reachable at max scroll.             */
+/* Length honesty: the 4 KiB window is read via sd_read_file_range     */
+/* (byte-counted), so g_read_len is the returned count, trimmed of     */
+/* trailing NUL padding. Files larger than the window show only the    */
+/* first 4 KiB and say HEAD ONLY in the footer; the buffer always      */
+/* ends with a "- END OF HEAD -" pseudo-line, counted in the total so  */
+/* EOF is reachable at max scroll.                                     */
 /*                                                                     */
 /* PSRAM house rule (Input Lab pattern): .psram_bss is NOLOAD, so no   */
 /* g_read_* byte is read before reader_ensure_init() has zeroed it;    */
@@ -3497,12 +3625,17 @@ static void draw_countdown(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
 #define READ_MAGIC 0x52454144u /* "READ" */
 #define READ_VISIBLE_LINES 11u
 #define READ_WRAP_COLS 19u /* MICRO advance 6 px: 19 * 6 = 114 px */
+#define READ_BUF_SZ 4096u  /* window read via sd_read_file_range */
 enum { RD_NONE = 0, RD_LIST = 1, RD_TEXT = 2 };
 
-static uint8_t  g_read_buf[512] __attribute__((section(".psram_bss"), aligned(4)));
+static uint8_t  g_read_buf[READ_BUF_SZ] __attribute__((section(".psram_bss"), aligned(4)));
 static char     g_read_name[13] __attribute__((section(".psram_bss"), aligned(4)));
 static uint16_t g_read_len __attribute__((section(".psram_bss"), aligned(4)));
+static uint16_t g_read_start __attribute__((section(".psram_bss"), aligned(4))); /* first line start in window */
 static uint16_t g_read_scroll_line __attribute__((section(".psram_bss"), aligned(4)));
+static uint32_t g_read_win_base __attribute__((section(".psram_bss"), aligned(4))); /* file offset of buf[0] */
+static uint32_t g_read_clus __attribute__((section(".psram_bss"), aligned(4)));
+static uint8_t  g_read_eof __attribute__((section(".psram_bss"), aligned(4)));
 static uint32_t g_read_file_size __attribute__((section(".psram_bss"), aligned(4)));
 static uint32_t g_read_last_ms __attribute__((section(".psram_bss"), aligned(4)));
 static uint8_t  g_read_playing __attribute__((section(".psram_bss"), aligned(4)));
@@ -3521,7 +3654,11 @@ static void reader_ensure_init(void)
     memset(g_read_name, 0, sizeof(g_read_name));
     memset(&g_read_glide, 0, sizeof(g_read_glide));
     g_read_len = 0u;
+    g_read_start = 0u;
     g_read_scroll_line = 0u;
+    g_read_win_base = 0u;
+    g_read_clus = 0u;
+    g_read_eof = 1u;
     g_read_file_size = 0u;
     g_read_last_ms = 0u;
     g_read_playing = 0u;
@@ -3672,7 +3809,7 @@ static uint16_t reader_wrapped_lines(void)
 {
     char tmp[20];
     uint8_t forced = 0u;
-    uint16_t off = 0u, total = 0u;
+    uint16_t off = g_read_start, total = 0u;
     while (off < g_read_len) {
         uint16_t nxt = reader_wrap_line(off, tmp, &forced);
         if (nxt <= off) break; /* defensive: wrap always advances */
@@ -3685,7 +3822,8 @@ static uint16_t reader_wrapped_lines(void)
 /* Total visual lines including the END OF HEAD pseudo-line. */
 static uint16_t reader_total_lines(void)
 {
-    return (uint16_t)(reader_wrapped_lines() + 1u);
+    /* The END pseudo-line only exists once the window reaches EOF. */
+    return (uint16_t)(reader_wrapped_lines() + (g_read_eof ? 1u : 0u));
 }
 
 static uint16_t reader_max_scroll(void)
@@ -3698,7 +3836,7 @@ static uint16_t reader_offset_for_line(uint16_t line)
 {
     char tmp[20];
     uint8_t forced = 0u;
-    uint16_t off = 0u, ln;
+    uint16_t off = g_read_start, ln;
     for (ln = 0u; ln < line && off < g_read_len; ln++) {
         uint16_t nxt = reader_wrap_line(off, tmp, &forced);
         if (nxt <= off) break;
@@ -3711,27 +3849,95 @@ static uint16_t reader_offset_for_line(uint16_t line)
  * sd_read_file_head use; buffer zeroed first so a failed read can
  * never show the previous file). Name/size are snapshotted so the
  * TEXT screen stays honest even if the card list changes under it. */
+/* Load a 4 KiB window at base (clamped). If the window starts
+ * mid-line, the partial first line is skipped so wrapping stays
+ * consistent across slides. */
+static void reader_win_load(uint32_t base)
+{
+    uint32_t got = 0u;
+    if (base > g_read_file_size) base = g_read_file_size;
+    g_read_win_base = base;
+    memset(g_read_buf, 0, sizeof(g_read_buf));
+    if (g_sd.mounted && g_read_clus >= 2u) {
+        uint32_t want = g_read_file_size - base;
+        if (want > READ_BUF_SZ) want = READ_BUF_SZ;
+        int rc = sd_read_clus_range(g_read_clus, g_read_file_size, base,
+                                    g_read_buf, want);
+        if (rc > 0) got = (uint32_t)rc;
+    }
+    g_read_len = (uint16_t)got;
+    g_read_start = 0u;
+    if (base > 0u && got > 0u) {
+        uint8_t prev = 0u;
+        if (sd_read_clus_range(g_read_clus, g_read_file_size, base - 1u,
+                               &prev, 1u) == 1 && prev != (uint8_t)'\n') {
+            while (g_read_start < g_read_len &&
+                   g_read_buf[g_read_start] != (uint8_t)'\n') {
+                g_read_start++;
+            }
+            if (g_read_start < g_read_len) g_read_start++;
+        }
+    }
+    g_read_eof = (base + got >= g_read_file_size) ? 1u : 0u;
+}
+
+/* Start of the next window: the last line is re-read unless it ended
+ * cleanly at a newline. */
+static uint32_t reader_next_base(void)
+{
+    uint32_t off = g_read_start, next, last_start = g_read_start;
+    char tmp[20];
+    uint8_t forced = 0u;
+    while (off < g_read_len) {
+        next = reader_wrap_line(off, tmp, &forced);
+        if (next <= off) break;
+        last_start = off;
+        off = next;
+    }
+    if (off > g_read_start && g_read_buf[off - 1u] == (uint8_t)'\n') {
+        return g_read_win_base + off;
+    }
+    return g_read_win_base + last_start;
+}
+
+/* Move the scroll position by delta lines, sliding the window when it
+ * leaves the loaded range. Bounded so a corrupt chain cannot loop. */
+static void reader_scroll_by(int32_t delta)
+{
+    int32_t pos = (int32_t)g_read_scroll_line + delta;
+    uint32_t guard = 0u;
+    while (pos < 0 && g_read_win_base > 0u && guard++ < 64u) {
+        int32_t nmax = (int32_t)reader_max_scroll();
+        uint32_t prev = (g_read_win_base > READ_BUF_SZ)
+                            ? g_read_win_base - READ_BUF_SZ : 0u;
+        reader_win_load(prev);
+        pos += nmax + 1;
+    }
+    while (pos > (int32_t)reader_max_scroll() && !g_read_eof && guard++ < 64u) {
+        int32_t over = pos - ((int32_t)reader_max_scroll() + 1);
+        uint32_t nb = reader_next_base();
+        if (nb <= g_read_win_base) break;
+        reader_win_load(nb);
+        pos = over;
+    }
+    if (pos < 0) pos = 0;
+    if (pos > (int32_t)reader_max_scroll()) pos = (int32_t)reader_max_scroll();
+    g_read_scroll_line = (uint16_t)pos;
+}
+
 static void reader_load(uint8_t idx, uint32_t now)
 {
-    uint16_t len;
     reader_ensure_init();
-    memset(g_read_buf, 0, sizeof(g_read_buf));
     memset(g_read_name, 0, sizeof(g_read_name));
     g_read_file_size = 0u;
     g_read_file_idx = idx;
+    g_read_clus = 0u;
     if (idx < g_sd.file_cnt && idx < SD_MAX_ROOT_FILES) {
         scopy(g_read_name, (uint8_t)sizeof(g_read_name), g_sd.files[idx].name);
         g_read_file_size = g_sd.files[idx].size;
+        g_read_clus = g_sd.files[idx].first_clus;
     }
-    if (g_sd.mounted && idx < g_sd.file_cnt && idx < SD_MAX_ROOT_FILES) {
-        (void)sd_read_file_head(idx, g_read_buf);
-    }
-    len = 512u;
-    while (len > 0u && g_read_buf[len - 1u] == 0u) len--; /* trim NUL pad */
-    if (g_read_file_size < (uint32_t)len) {
-        len = (uint16_t)g_read_file_size; /* directory size past EOF = slack */
-    }
-    g_read_len = len;
+    reader_win_load(0u);
     g_read_scroll_line = 0u;
     g_read_playing = 0u;
     g_read_last_ms = now;
@@ -3871,7 +4077,8 @@ static void draw_reader_text(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
             txt(8, y, FONT_MICRO, line, th->fg, 114);
             off = nxt;
         } else {
-            txt(8, y, FONT_MICRO, "- END OF HEAD -", th->muted, 114);
+            txt(8, y, FONT_MICRO, g_read_eof ? "- END OF FILE -" : "- MORE -",
+                th->muted, 114);
             break;
         }
     }
@@ -3882,31 +4089,22 @@ static void draw_reader_text(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
      * a hyphen separates the fields. When HEAD ONLY shares the line
      * the full "PAGE" label is dropped on the right ("n/N - SIZE")
      * so the two strings cannot overlap at 6 px/char. */
-    pages = (max_scroll == 0u)
-          ? 1u
-          : (uint16_t)((max_scroll + READ_VISIBLE_LINES - 1u) / READ_VISIBLE_LINES + 1u);
+    /* Window index, not a line-page: the reader slides 4 KiB windows
+     * through the whole file, so every byte is reachable. */
+    pages = (uint16_t)((g_read_file_size + READ_BUF_SZ - 1u) / READ_BUF_SZ);
     if (pages == 0u) pages = 1u;
-    page = (g_read_scroll_line >= max_scroll)
-         ? pages
-         : (uint16_t)(g_read_scroll_line / READ_VISIBLE_LINES + 1u);
+    page = (uint16_t)(g_read_win_base / READ_BUF_SZ + 1u);
     if (page > pages) page = pages;
     reader_fmt_footer_size(sz, (uint8_t)sizeof(sz), g_read_file_size);
-    pos = 0u;
-    if (g_read_file_size > 512u) {
-        txt(4, 137, FONT_MICRO, "HEAD ONLY", th->muted, 54);
-        foot[0] = '\0';
-    } else {
-        scopy(foot, (uint8_t)sizeof(foot), "PAGE ");
-        pos = slen(foot);
-    }
+    scopy(foot, (uint8_t)sizeof(foot), "WIN ");
+    pos = slen(foot);
     pos = (uint8_t)(pos + fmt_u32(foot + pos, (uint8_t)(sizeof(foot) - pos), page));
     foot[pos++] = '/';
     pos = (uint8_t)(pos + fmt_u32(foot + pos, (uint8_t)(sizeof(foot) - pos), pages));
     foot[pos] = '\0';
     scat(foot, (uint8_t)sizeof(foot), " - ");
     scat(foot, (uint8_t)sizeof(foot), sz);
-    txt_right(124, 137, FONT_MICRO, foot, th->muted,
-              (g_read_file_size > 512u) ? 66 : 116);
+    txt_right(124, 137, FONT_MICRO, foot, th->muted, 116);
     draw_scrollbar(g_read_scroll_line, total, READ_VISIBLE_LINES);
 }
 
@@ -4555,7 +4753,7 @@ static void draw_music(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
 
     char volbuf[12];
     scopy(volbuf, (uint8_t)sizeof(volbuf), "VOL:");
-    fmt_u32(volbuf + 4u, (uint8_t)(sizeof(volbuf) - 4u), audio_get_volume());
+    fmt_u32(volbuf + 4u, (uint8_t)(sizeof(volbuf) - 4u), ui_cfg()->volume);
     txt_right(120, 109, FONT_MICRO, volbuf, th->accent2, 42);
 
     /* Progress bar */
@@ -4577,11 +4775,15 @@ static void key_music(ui_key_t key, ui_key_ev_t ev, uint32_t now)
     if (ev != EV_PRESS && ev != EV_REPEAT) return;
 
     if (key == KEY_LEFT || key == KEY_RIGHT) {
-        uint8_t v = audio_get_volume();
+        /* Same 0..10 scale as Settings/apply_cfg (was the AFE's 0..3
+         * scale, so Music changes disagreed with the saved config). */
+        sys_cfg_t *cfg = ui_cfg();
+        uint8_t v = cfg->volume;
         if (key == KEY_LEFT && v > 0u) v--;
-        else if (key == KEY_RIGHT && v < 3u) v++;
-        audio_set_volume(v);
-        osd_show("VOL", v, 3u);
+        else if (key == KEY_RIGHT && v < 10u) v++;
+        cfg->volume = v;
+        apply_and_save();
+        osd_show("VOL", v, 10u);
         g_redraw = 1u;
         return;
     }
@@ -4733,8 +4935,6 @@ static void key_reader(ui_key_t key, ui_key_ev_t ev, uint32_t now)
     reader_ensure_init();
 
     if (g_read_load_state == RD_TEXT) {
-        uint16_t max_scroll;
-        int32_t ns;
         /* RSK back-to-LIST: currently UNREACHABLE -- handle_key pops
          * the scene on KEY_RSK PRESS before dispatch (only SCENE_CALC
          * is exempt). Harmless if never reached; if the integrator
@@ -4750,20 +4950,15 @@ static void key_reader(ui_key_t key, ui_key_ev_t ev, uint32_t now)
             return;
         }
         if (ev != EV_PRESS && ev != EV_REPEAT) return;
-        max_scroll = reader_max_scroll();
-        if (g_read_scroll_line > max_scroll) {
-            g_read_scroll_line = max_scroll;
-        }
-        /* Scroll 1 line (REPEAT allowed; bump on PRESS at the ends,
-         * silent on REPEAT -- Calendar precedent). Manual scrolling
-         * does not change `playing`; the tick keeps auto-scrolling
-         * from the new position. */
+        /* Scroll 1 line / page 11 lines (REPEAT allowed; bump on PRESS
+         * at the ends, silent on REPEAT -- Calendar precedent). Manual
+         * scrolling does not change `playing`; the tick keeps
+         * auto-scrolling from the new position. reader_scroll_by()
+         * slides the 4 KiB window when the position leaves it. */
         if (key == KEY_UP || key == KEY_DOWN) {
-            ns = (int32_t)g_read_scroll_line + ((key == KEY_DOWN) ? 1 : -1);
-            if (ns < 0) ns = 0;
-            if (ns > (int32_t)max_scroll) ns = (int32_t)max_scroll;
-            if ((uint16_t)ns != g_read_scroll_line) {
-                g_read_scroll_line = (uint16_t)ns;
+            uint16_t before = g_read_scroll_line;
+            reader_scroll_by((key == KEY_DOWN) ? 1 : -1);
+            if (g_read_scroll_line != before) {
                 ui_feedback(FB_NAV);
             } else if (ev == EV_PRESS) {
                 ui_feedback(FB_BUMP);
@@ -4773,13 +4968,10 @@ static void key_reader(ui_key_t key, ui_key_ev_t ev, uint32_t now)
         }
         /* Page -/+11 lines (STAR up, HASH down; REPEAT allowed). */
         if (key == KEY_STAR || key == KEY_HASH) {
-            ns = (int32_t)g_read_scroll_line +
-                 ((key == KEY_HASH) ? (int32_t)READ_VISIBLE_LINES
-                                    : -(int32_t)READ_VISIBLE_LINES);
-            if (ns < 0) ns = 0;
-            if (ns > (int32_t)max_scroll) ns = (int32_t)max_scroll;
-            if ((uint16_t)ns != g_read_scroll_line) {
-                g_read_scroll_line = (uint16_t)ns;
+            uint16_t before = g_read_scroll_line;
+            reader_scroll_by((key == KEY_HASH) ? (int32_t)READ_VISIBLE_LINES
+                                               : -(int32_t)READ_VISIBLE_LINES);
+            if (g_read_scroll_line != before) {
                 ui_feedback(FB_NAV);
             } else if (ev == EV_PRESS) {
                 ui_feedback(FB_BUMP);
@@ -6028,6 +6220,12 @@ static void text_begin_for(uint8_t target, uint32_t now)
     uint32_t hh, mm, dd, mo, yy;
     uint8_t valid;
     g_text_target = target;
+    if (target == 2u) {
+        /* Rename prompt: empty buffer, plain multi-tap text mode. */
+        ui_text_begin(&g_text, "", 12u);
+        g_text.mode = 0u;
+        return;
+    }
     rtc_parts(now, &hh, &mm, &dd, &mo, &yy, &valid);
     (void)valid;
     if (target == 0u) {
@@ -6055,6 +6253,28 @@ static uint8_t apply_text_value(void)
     const char *v = ui_text_value(&g_text);
     char dig[12];
     uint8_t n = 0u, i;
+    if (g_text_target == 2u) {
+        /* Rename: update the dirent, then the Files listing in place
+         * (the Files scene sits directly below this TEXT prompt). */
+        if (v[0] == '\0') {
+            toast_show("EMPTY NAME", 1200u);
+            return 0u;
+        }
+        if (sd_rename(g_rename_dir, g_rename_old, v) != 0) {
+            toast_show("RENAME FAIL", 1200u);
+            return 0u;
+        }
+        if (g_depth >= 2u) {
+            uint8_t fd = (uint8_t)(g_depth - 2u);
+            stack_slot_t *fs = top_slot() - 1u;
+            if (fs->cursor < g_files_cnt[fd]) {
+                scopy(g_files_list[fd][fs->cursor].name,
+                      (uint8_t)sizeof(g_files_list[fd][fs->cursor].name), v);
+            }
+        }
+        toast_show("RENAMED", 1200u);
+        return 1u;
+    }
     for (i = 0u; v[i] != '\0' && n < 10u; i++) {
         if (v[i] >= '0' && v[i] <= '9') dig[n++] = v[i];
     }
@@ -6100,7 +6320,9 @@ static void draw_text_scene(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     /* Accent title bar; the mode badge is a surface chip at its
      * right end (an accent chip would vanish on the accent bar). */
     ui_draw_card_nb(4, 16, 120, 18, th->accent, true);
-    txt(10, 19, FONT_BODY, (g_text_target == 0u) ? "SET TIME" : "SET DATE",
+    txt(10, 19, FONT_BODY,
+        (g_text_target == 0u) ? "SET TIME"
+        : (g_text_target == 1u) ? "SET DATE" : "RENAME",
         th->accent_fg, 80);
     ui_fill_string_box(94, 19, 26, 12, MODE_LBL[(mode <= 3u) ? mode : 0u],
                        FONT_MICRO, th->fg, th->surface, UI_JUST_CENTER, true);
@@ -6172,6 +6394,9 @@ static void on_scene_enter(uint8_t id, uint32_t arg, uint32_t now)
 {
     stack_slot_t *s = top_slot();
     switch (id) {
+    case SCENE_FILES:
+        files_enter(arg);
+        break;
     case SCENE_HEX:
         hex_load(arg);
         break;
@@ -6180,7 +6405,9 @@ static void on_scene_enter(uint8_t id, uint32_t arg, uint32_t now)
         g_gl_active = 0u;
         break;
     case SCENE_TEXT:
-        text_begin_for((uint8_t)(arg & 1u), now);
+        /* 0 time, 1 date, 2 rename (was `arg & 1`, which turned the
+         * rename prompt into Set Time). */
+        text_begin_for((arg <= 2u) ? (uint8_t)arg : 0u, now);
         break;
     case SCENE_SIGNAL:
         g_sig_last_ms = now;
@@ -6436,7 +6663,7 @@ static void draw_info_overlay(const ui_theme_t *th)
 
 static void draw_sheet_overlay(const ui_theme_t *th)
 {
-    static const char *const ITEMS[3] = { "Open", "Info", "Delete" };
+    static const char *const ITEMS[5] = { "Open", "Info", "Delete", "Rename", "Save Log" };
     /* Entrance slide + focused-pill glide (relative y, +dy applied
      * at draw so the pill tracks rows while the sheet slides). */
     static ui_glide_t g_sheet_glide __attribute__((section(".psram_bss"), aligned(4)));
@@ -6469,7 +6696,7 @@ static void draw_sheet_overlay(const ui_theme_t *th)
             g_redraw = 1u;
         }
     }
-    by = (int16_t)(143 - (3 * 18 + 8));
+    by = (int16_t)(143 - (5 * 18 + 8));
     focus_rel = (int16_t)(by + 4 + (int16_t)g_sheet_cursor * 18);
     if (!g_sheet_glide_init || (uint16_t)g_sheet_cursor != g_sheet_last_cursor) {
         int16_t from_y = focus_rel;
@@ -6490,9 +6717,9 @@ static void draw_sheet_overlay(const ui_theme_t *th)
     pill_rel = ui_glide_y(&g_sheet_glide, now_ms);
     if (!ui_glide_done(&g_sheet_glide, now_ms)) g_redraw = 1u;
     modal_dim(th);
-    ui_draw_card_elev(4, (int16_t)(by + dy), 120, 62, th->surface);
+    ui_draw_card_elev(4, (int16_t)(by + dy), 120, 98, th->surface);
     ui_draw_card_nb(8, (int16_t)(pill_rel + dy), 112, 18, th->accent, false);
-    for (i = 0u; i < 3u; i++) {
+    for (i = 0u; i < 5u; i++) {
         int16_t ry = (int16_t)(by + 4 + i * 18 + dy);
         uint8_t foc = (i == g_sheet_cursor) ? 1u : 0u;
         txt(14, (int16_t)(ry + 5), FONT_BODY, ITEMS[i],
@@ -7329,8 +7556,8 @@ static void key_files(ui_key_t key, ui_key_ev_t ev, uint32_t now)
     else if (key == KEY_HASH && ev == EV_PRESS) nc += 7;
     else return;
     if (nc < 0) nc = 0;
-    if (g_sd.file_cnt > 0u && nc >= (int32_t)g_sd.file_cnt) {
-        nc = (int32_t)g_sd.file_cnt - 1;
+    if (files_count() > 0u && nc >= (int32_t)files_count()) {
+        nc = (int32_t)files_count() - 1;
     }
     if ((uint8_t)nc != s->cursor) {
         s->cursor = (uint8_t)nc;
@@ -7347,14 +7574,14 @@ static void key_hex(ui_key_t key, ui_key_ev_t ev, uint32_t now)
     int32_t pg;
     (void)now;
     if (ev != EV_PRESS && ev != EV_REPEAT) return;
-    pg = s->cursor;
+    pg = s->page;
     if (key == KEY_UP || key == KEY_LSK || key == KEY_STAR) pg -= 1;
     else if (key == KEY_DOWN || key == KEY_OK || key == KEY_CALL || key == KEY_HASH) pg += 1;
     else return;
     if (pg < 0) pg = 0;
-    if (pg > 15) pg = 15;
-    if ((uint8_t)pg != s->cursor) {
-        s->cursor = (uint8_t)pg;
+    if (pg > (int32_t)hex_max_page(s->arg)) pg = (int32_t)hex_max_page(s->arg);
+    if ((uint16_t)pg != s->page) {
+        s->page = (uint16_t)pg;
         ui_feedback(FB_NAV);
         g_redraw = 1u;
     } else if (ev == EV_PRESS) {
@@ -7543,10 +7770,30 @@ static void execute_confirm(uint32_t now)
         }
         break;
     case PEND_FORMAT:
-        toast_show("SD RO - NO FORMAT", 1400u);
+        if (sd_format() == 0) {
+            (void)sd_init(); /* re-mount the fresh volume */
+            toast_show("FORMAT DONE", 1400u);
+        } else {
+            toast_show("FORMAT FAIL", 1400u);
+        }
         break;
     case PEND_BOOTLOADER:
         begin_bootloader_reboot(now);
+        break;
+    case PEND_DELETE:
+        if (top_id() == SCENE_FILES) {
+            stack_slot_t *s = top_slot();
+            sd_file_t *list = files_list();
+            if (s->cursor < files_count()) {
+                int rc = sd_delete_file(&list[s->cursor]);
+                files_enter(s->arg); /* re-list: the entry is gone */
+                toast_show(rc == 0 ? "DELETED" : "DEL FAIL", 1200u);
+                ui_feedback(rc == 0 ? FB_CLICK : FB_BUMP);
+            }
+        }
+        break;
+    case PEND_SAVELOG:
+        save_log_to_sd();
         break;
     default:
         break;
@@ -7593,7 +7840,7 @@ static void key_sheet(ui_key_t key, ui_key_ev_t ev, uint32_t now)
         return;
     }
     if (key == KEY_DOWN) {
-        if (g_sheet_cursor < 2u) {
+        if (g_sheet_cursor < 4u) {
             g_sheet_cursor++;
             ui_feedback(FB_NAV);
         } else {
@@ -7618,21 +7865,44 @@ static void key_sheet(ui_key_t key, ui_key_ev_t ev, uint32_t now)
             files_activate(now);
         } else if (item == 1u) {
             char buf[24];
-            if (g_sd.mounted && s->cursor < g_sd.file_cnt) {
+            sd_file_t *list = files_list();
+            uint8_t cnt = files_count();
+            if (g_sd.mounted && s->cursor < cnt) {
                 info_open("FILE INFO");
-                info_line(g_sd.files[s->cursor].name);
+                info_line(list[s->cursor].name);
                 scopy(buf, (uint8_t)sizeof(buf), "SIZE ");
                 fmt_u32(buf + slen(buf), (uint8_t)(sizeof(buf) - slen(buf)),
-                        g_sd.files[s->cursor].size);
+                        list[s->cursor].size);
                 info_line(buf);
                 scopy(buf, (uint8_t)sizeof(buf), "CLUS ");
                 fmt_u32(buf + slen(buf), (uint8_t)(sizeof(buf) - slen(buf)),
-                        g_sd.files[s->cursor].first_clus);
+                        list[s->cursor].first_clus);
                 info_line(buf);
-                info_line(g_sd.files[s->cursor].is_dir ? "DIR" : "FILE");
+                info_line(list[s->cursor].is_dir ? "DIR" : "FILE");
+            }
+        } else if (item == 2u) {
+            sd_file_t *list = files_list();
+            if (s->cursor < files_count()) {
+                char body[28];
+                if (list[s->cursor].is_dir) {
+                    toast_show("DIR DELETE N/A", 1200u);
+                } else {
+                    scopy(body, (uint8_t)sizeof(body), list[s->cursor].name);
+                    confirm_open("DELETE FILE?", body, 1u, PEND_DELETE);
+                }
+            }
+        } else if (item == 3u) {
+            sd_file_t *list = files_list();
+            if (s->cursor < files_count() && !list[s->cursor].is_dir) {
+                g_rename_dir = s->arg;
+                scopy(g_rename_old, (uint8_t)sizeof(g_rename_old),
+                      list[s->cursor].name);
+                scene_push(SCENE_TEXT, 2u, now); /* rename prompt */
+            } else {
+                toast_show("NO RENAME", 1200u);
             }
         } else {
-            toast_show("SD READ-ONLY", 1200u);
+            confirm_open("SAVE LOG?", "WRITE LOG.TXT HERE", 0u, PEND_SAVELOG);
         }
         g_redraw = 1u;
     }
@@ -8144,14 +8414,10 @@ static void tick_periodic(uint32_t now)
     if (g_read_magic_sram == READ_MAGIC && top_id() == SCENE_READER &&
         g_read_load_state == RD_TEXT && g_read_playing &&
         (uint32_t)(now - g_read_last_ms) >= 150u) {
-        uint16_t rd_max = reader_max_scroll();
-        if (g_read_scroll_line >= rd_max) {
-            g_read_playing = 0u;
-        } else {
-            g_read_scroll_line++;
-            g_read_last_ms = now;
-            if (g_read_scroll_line >= rd_max) g_read_playing = 0u;
-        }
+        uint16_t before = g_read_scroll_line;
+        reader_scroll_by(1); /* slides the window at its end */
+        g_read_last_ms = now;
+        if (g_read_scroll_line == before) g_read_playing = 0u; /* EOF */
         g_redraw = 1u;
     }
     /* Torch Tools pattern service: owned output only (magic-gated;
@@ -8507,6 +8773,11 @@ void ui_app_init(void)
 {
     uint32_t now;
     ui_core_init();
+    g_hex_base = 0xFFFFFFFFu; /* .psram_bss is NOLOAD: explicit init */
+    g_hex_clus = 0u;
+    g_hex_size = 0u;
+    g_hex_name[0] = '\0';
+    scopy(g_files_path[0], 24u, "/SD");
     ui_input_init();
     ui_power_init(); /* loads cfg, applies theme/anim/backlight */
     apply_cfg();
@@ -8522,6 +8793,7 @@ void ui_app_init(void)
     g_stack[0].id = SCENE_HOME;
     g_stack[0].scroll = 0u;
     g_stack[0].cursor = 0u;
+    g_stack[0].page = 0u;
     g_stack[0].arg = 0u;
     close_all_modals();
     g_tr_active = 0u;
@@ -8610,3 +8882,17 @@ void ui_app_on_kpd(const struct kpd_event *ev)
     ui_input_feed(ev, now);
     drain_keys(now);
 }
+
+#ifdef UI_HOST_SIM
+/* Host-simulator-only introspection (simulator/Makefile defines
+ * UI_HOST_SIM; never present in device builds). */
+uint16_t ui_sim_hex_page(void)
+{
+    return (top_id() == SCENE_HEX) ? top_slot()->page : 0u;
+}
+
+uint32_t ui_sim_reader_win_base(void)
+{
+    return g_read_win_base;
+}
+#endif

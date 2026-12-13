@@ -1,0 +1,31 @@
+ctx_offset,field,value_for_CMD17_single_aligned_buf_cardtype0,writer_va,confidence,notes
++0x00,base_clock_seed,0x17FFC (98300),0x1001066E-72 (init 0x1001063C),V,divider_apply reads this; set at MSDC init not per-command
++0x04,divider_result,(computed by 0x10011EE0 from +0x00),0x10011F22 (divider fn),V,not set by builder
++0x08,len_words_or_bytes,128 (word count; = arg1 unchanged when buf aligned),0x10011DC0 builder (str r4,[r0,#8]),V,arg1=count<<7 from caller 0x1000EC20; unaligned+cardtype!=1 path: r4<<=2 at 0x10011DB2 first (byte count)
++0x0C,timeout_ticks,51 (0x33 = (128>>7)+0x32),0x10011D6C-6E builder flags=0 path,V,write path flags=1: (arg1>>5)+0x32 = 54 for 128 words (0x10011D5C-60); later scaled/capped in wait fn 0x10011BCC-BE2 (cap 0x96; <<3 if ctx+0x68==1 && ctx+0x2B==1)
++0x10,desc_type_byte,1 (read),0x10011D72 builder flags=0 path,V,write flags=1 path sets 0 (0x10011D66); this is GDMA descriptor byte0 at desc=ctx+0x10
++0x11,desc_byte1,2,0x10011E7C builder tail (r3!=0 path),V,unaligned r3==0 path sets 0 (0x10011EA4); selects GDMA CON construction branch in helper 0x10039F58
++0x14,blklen_chunk_words,128,0x10011E06 builder (str r2,[r0,#0x14]),V,min(len,0xFE00) normally / min(len,0x400) if cardtype+0x46==1 (0x10011DF6-04); GDMA count reg [chan+0x10] loaded from this in helper 0x10039FA0
++0x18,gdma_subdesc_ptr,UNKNOWN (not written in primary.bin code),none found (searched str/strb to ctx+0x18 in SD cluster),U,helper dereferences desc+8=ctx+0x18 as {src,dst,len} sub-struct (0x10039DD6/DE8/E04); hypothesis: points to ctx+0x20 so subdesc[+4]=ctx+0x24 buffer word (S); value must come from RAM load image
++0x1C,completion_callback_ptr_or_0,0,0x10011D7C builder (len<=0x400 && flags=0),V,else 0x10011EC9 = thumb ptr to unlock fn at 0x10011EC8 (push/lock-release 0x100428D0); if nonzero helper sets CON bit15 (0x8000) and stores ptr to per-chan table 0xF00578AC+chan*4 (0x10039F84-9A); SD_RESEARCH label resp template is WRONG
++0x20,sub_byte0 (subdesc[0]),global-dependent: 1 if byte*0xF009A450==1 else 0,0x10011E34 (==1) / 0x10011E48 (!=1) builder,V,also drives FIFOTHD/IOCON[9:8] selection (next rows); unaligned path sets 1 at 0x10011EA2
++0x21,sub_byte1 (subdesc[1]),UNKNOWN (not written by builder/caller),none found,U,helper: if subdesc[0]==1 && subdesc[1]>>2 then CON|=0x200 (0x10039F70-7E / FC6-FD4); S-hypothesis: bit9 of CON = direction/burst flag distinguishing read/write
++0x24,buffer_ptr (NOT cmd word),buf_ptr (aligned),0x10011D52 builder (str r7,[r0,#0x24], cardtype!=1),V,SD_RESEARCH cmd word label is WRONG; cardtype==1 path: str 0xED04,[ctx+0x24] and buf->ctx+0x48 (0x10011D4A-4E); F44 post-helper advances +0x24 += ctx+0x14<<2 for next chunk (0x10011F7A-8C)
++0x28,sub_byte8_arg3_to_gdma_helper,0,0x10011E80 builder tail (r3!=0),V,passed in r3 to GDMA helper 0x10039DA4 from F44 (0x10011F58); helper: arg3==1 => CON base 0x34 else 0x14 (0x10039EC0-C8); unaligned path sets 1 (0x10011EA6)
++0x2A,byte_read_in_36FA0,UNKNOWN,none found,U,lock helper 0x10036FA2 reads ctx+0x2A; set in RAM image or elsewhere
++0x2B,highspeed_flag,0 or 1 (set during card init),0x1000EBB4 (0) / 0x1000EBC6 (1) init fn 0x1000E9D8 (sub+0xB),V-for-write-site,builder/F44: CON bit2 cleared only if ctx+0x68==1 && ctx+0x2B==1 (0x10011DCA-DDC / 0x10011F90-FAC); also timeout <<3 in wait fn
++0x2D,byte_read_in_36FC8_10C46,UNKNOWN,none found,U,timeout/lock helpers read low byte at +0x2D via movs #0x2d indexed load
++0x35,sub_byte0x15_datsta_capture,(runtime) SDC_DATSTA low byte,0x1000EC2C-34 caller after builder (ldr [0xA0130044]),V,reading SDC_DATSTA clears it (datasheet RC); also written on error paths 0x1000EC64 / 0x1000EDCA
++0x38,single_or_small_flag,1,0x10011DC2 builder (strb r5,[sub+0x18]),V,r5=1 iff len<=threshold (0x400 words read / 0x100 write) or helper 0x10037CA8/0x1024DE5C returns 1 (0x10011D84-9A); wait fn 0x10011BA4 branches on this (poll vs semaphore-wait)
++0x39,aligned_flag,1 (buf 4-aligned),0x10011DC4 builder (strb r3,[sub+0x19]),V,r3=1 iff (buf&3)==0 or cardtype==1 (0x10011D9C-DAC); else r3=0 and len<<=2 (0x10011DB0-B2)
++0x3C,gdma_channel_byte,UNKNOWN (not written anywhere in primary.bin code; searched strb/str/movs-offset patterns binary-wide),none found,U,const used as: GDMA reset 0x1003D330 arg at builder entry 0x10011D2C-30; chan base GDMA+chan<<8 for CON RMW 0x10011DD4-EA; helper arg0 from F44 0x10011F5A; wait mask 1<<((chan-1)*2) in 0x10011C26-38; value must be in RAM load image; 1 is the natural 1-based guess (S)
++0x40,mutex_word,UNKNOWN (pre-existing; passed to lock fns 0x100428D0/0x100428F4),read at 0x10011D38/0x10036FAE etc,U,builder calls lock(ctx+0x40,0,2) at entry (0x10011D36-3C); unlock callback 0x10011EC8 calls lock(ctx+0x40,0x100,0)
++0x46,cardtype_byte,assumed 0 for SD card CMD17 path,read at 0x10011D44/0x10011DF2/0x10011E54,U-no-write-found,==1 selects stream mode: ctx+0x24=0xED04 template word, buf->ctx+0x48, blklen cap 0x400, memcpy chunking in wait fn (0x10011CA2-CC8); SD_RESEARCH SDIO-ish guess plausible but value/source U
++0x48,buffer_ptr_cardtype1,buf_ptr (only if cardtype==1),0x10011D4C builder,V,n/a for normal SD
++0x4C,clockred_callback_ptr,0x10010929 (thumb 0x10010928),0x1000EA22 init fn,V,set at card-init start along with +0x50 same value +0x54=0 (0x1000EA24-26)
++0x68,flag_byte,U (not written in SD cluster code),read at 0x10011DC6/0x10011BD6/0x10011F6C,U,==1 && ctx+0x2B==1 => CON bit2 cleared (builder pre-RMW + F44 post-clear) and timeout<<3; bit2 of final CON therefore 0x16 normally / 0x12 if both==1 (S)
++0x70,counter_or_error_word,0xBFFE if MSDC_INT bit14-ish set during init-event fn,0x1000E362-64 fn 0x1000E340,V,not per-command
++0x78,event_counter,++ in 0x1000E340,0x1000E34C-52,V,not per-command
+DMAEN_before_builder,MSDC_CFG bit17 set before builder call,1,0x1000EC14-1E read caller; 0x1000ED8A-92 write caller; 0x10013A28-30 CMD6 caller,V,cleared after data wait: read 0x1000EC82-88 (after 0x10010DE0), write 0x1000EDE4-EA, CMD6 0x10013A54-58
+FIFOTHD_MSDC_CFG_27_24,1 (or 4),builder 0x10011E24/3A (clear F<<24) then |=1<<24 default / |=1<<26 if aligned && global byte==1,V,datasheet: set per DMA burst; single mode=1 (060001 OCR garble)
+IOCON_bits9_8,0 (or 1),field_set(0xA0130014, val, 0x300) at 0x10011E4C / 0x10011E96,V,val=1 only in aligned+global==1 branch; else 0

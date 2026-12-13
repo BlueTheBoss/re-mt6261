@@ -20,7 +20,7 @@ Outputs in `simulator/out/`:
 - `NN_<scene>.png` — 512×640 (4× nearest-neighbour) per scenario,
   brightness scaled by the recorded backlight level (off = black)
 - `contact_sheet.png` — all shots on one sheet (lexical order, so
-  frame-sequence frames sit together; ~45 shots ≈ 12 rows at 4 cols)
+  frame-sequence frames sit together; ~90 shots ≈ 23 rows at 4 cols)
 - `index.html` — gallery page
 
 `render.py` deletes stale `*.png` files in `out/` that have no matching
@@ -53,7 +53,7 @@ frame 0.
 ## How it works
 
 - `stubs.c` — fake LCD panel (128×160 RGB565), fake SD card
-  (mounted, 4 root files), audio/torch/headset/USB/NOR/os_log stubs.
+  (mounted, 5 root entries incl. an AUDIO directory), audio/torch/headset/USB/NOR/os_log stubs.
 - `main.c` — scenario script: boots the UI, then walks Home (all 4
   themes, telemetry deck), Launcher (list + grid), Files → Hex,
   Settings, Signal scope, Stopwatch, About, Quick Sheet, Power Menu,
@@ -70,7 +70,7 @@ frame 0.
 Set `SIM_VERBOSE=1` to forward `usb_printf` to stderr.
 
 
-## Coverage (57 shots)
+## Coverage (90 shots)
 
 Scenarios 01–32: home/deck, themes, torch, launcher, Files/Hex,
 Settings, Signal, Stopwatch, About, Quick Sheet, Power Menu, lock,

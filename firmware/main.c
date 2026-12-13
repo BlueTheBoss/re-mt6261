@@ -1510,7 +1510,7 @@ static int usb_handle_line_v2(char *line) {
         static uint8_t dma_buf[512] __attribute__((section(".psram_bss")));
         static uint8_t pio_buf[512] __attribute__((section(".psram_bss")));
         V2_NEED(2);
-        uint32_t chan = 2u, ctrl = 0x16u;
+        uint32_t chan = 1u, ctrl = 0x16u;   /* RE2: try (1,0x16) first */
         if (!v2_parse_hex(tok[1], tlen[1], &a)) { v2_err(cmd, "BADARG"); return 1; }
         if (ntok >= 3 && !v2_parse_dec(tok[2], tlen[2], &chan)) { v2_err(cmd, "BADARG"); return 1; }
         if (ntok >= 4 && !v2_parse_hex(tok[3], tlen[3], &ctrl)) { v2_err(cmd, "BADARG"); return 1; }
@@ -1621,24 +1621,65 @@ static int usb_handle_line_v2(char *line) {
     if (V2_IS("fminit") || V2_IS("fmprobe")) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         if (V2_IS("fmprobe")) {
-            usb_printf("FMPRE ctl=%08X/%08X/%08X pmu=%04X/%04X/%04X/%04X/%04X\n",
+            usb_printf("FMPRE ctl=%08X/%08X/%08X vcama=%04X/%04X pmu=%04X/%04X/%04X/%04X/%04X\n",
                        (unsigned)REG32(0xA0010300u), (unsigned)REG32(0xA0010304u),
                        (unsigned)REG32(0xA0010308u),
+                       (unsigned)REG16(PMU_BASE + 0x0130u), (unsigned)REG16(PMU_BASE + 0x0134u),
                        (unsigned)REG16(PMU_BASE + 0x0A00u), (unsigned)REG16(PMU_BASE + 0x0A04u),
                        (unsigned)REG16(PMU_BASE + 0x0A10u), (unsigned)REG16(PMU_BASE + 0x0A24u),
                        (unsigned)REG16(PMU_BASE + 0x0A30u));
         }
         int ok = fm_init();
         if (V2_IS("fmprobe")) {
-            uint16_t r60 = 0u, r64 = 0u, r84 = 0u;
+            uint16_t r60 = 0u, r64 = 0u, r84 = 0u, r62 = 0u;
             (void)fspi_read_ex(0x60u, &r60);
             (void)fspi_read_ex(0x64u, &r64);
             (void)fspi_read_ex(0x84u, &r84);
-            usb_printf("FMPOST pmu=%04X/%04X/%04X/%04X/%04X r60=%04X r64=%04X r84=%04X\n",
-                       (unsigned)REG16(PMU_BASE + 0x0A00u), (unsigned)REG16(PMU_BASE + 0x0A04u),
-                       (unsigned)REG16(PMU_BASE + 0x0A10u), (unsigned)REG16(PMU_BASE + 0x0A24u),
-                       (unsigned)REG16(PMU_BASE + 0x0A30u),
-                       (unsigned)r60, (unsigned)r64, (unsigned)r84);
+            (void)fspi_read_ex(0x62u, &r62);
+            usb_printf("FMPOST vcama=%04X/%04X chr=%04X r60=%04X r64=%04X r84=%04X r62=%04X\n",
+                       (unsigned)REG16(PMU_BASE + 0x0130u), (unsigned)REG16(PMU_BASE + 0x0134u),
+                       (unsigned)REG16(PMU_BASE + 0x0A00u),
+                       (unsigned)r60, (unsigned)r64, (unsigned)r84, (unsigned)r62);
+            /* RE2 fmcam REPORT §A4 expected finals. */
+            {
+                static const struct { uint8_t reg; uint16_t want; } fin[] = {
+                    {0x03u, 0xF6EDu}, {0x15u, 0x0D80u}, {0x16u, 0x0046u},
+                    {0x17u, 0x092Au}, {0x60u, 0x000Fu}, {0x9Bu, 0x0003u},
+                    {0x21u, 0xE000u}, {0x70u, 0x0040u}, {0x90u, 0x0000u},
+                    {0x91u, 0x0000u}, {0x92u, 0x0000u}, {0xD8u, 0x03F0u},
+                    {0xD9u, 0x3F04u}, {0xDAu, 0x0014u}, {0xDBu, 0x2A38u},
+                    {0x6Au, 0x0020u}, {0x6Bu, 0x0020u},
+                };
+                uint32_t pass = 0u, total = 0u;
+                for (uint32_t fi = 0u; fi < sizeof(fin) / sizeof(fin[0]); fi++) {
+                    uint16_t v = 0u;
+                    if (fspi_read_ex(fin[fi].reg, &v) != 0) continue;
+                    total++;
+                    if (v == fin[fi].want) {
+                        pass++;
+                    } else {
+                        usb_printf("FMFINAL %02X=%04X want=%04X FAIL\n",
+                                   (unsigned)fin[fi].reg, (unsigned)v,
+                                   (unsigned)fin[fi].want);
+                    }
+                }
+                {
+                    uint16_t v = fspi_read(0x0Fu);
+                    total++;
+                    if ((v & 0x07FFu) == 0x0455u) pass++;
+                    else usb_printf("FMFINAL 0F=%04X low11!=0455 FAIL\n", (unsigned)v);
+                }
+                {
+                    uint16_t v = fspi_read(0x61u);
+                    total++;
+                    if ((v & 0x9003u) == 0x0002u) pass++;
+                    else usb_printf("FMFINAL 61=%04X mask9003!=0002 FAIL\n", (unsigned)v);
+                }
+                usb_printf("FMFINALS pass=%u/%u r62=%s\n", (unsigned)pass,
+                           (unsigned)total,
+                           (r62 == 0x6250u || r62 == 0x6260u || r62 == 0x6261u)
+                               ? "HEALTHY" : "DEAD");
+            }
         }
         usb_printf("FM init=%d hs=%u\n", ok, (unsigned)headset_present());
         v2_end(cmd, ok ? 0 : -1);

@@ -15,9 +15,13 @@ uint16_t fspi_read(uint8_t reg);
 int fspi_read_ex(uint8_t reg, uint16_t *out);
 int fspi_write(uint8_t reg, uint16_t val);   /* 0 ok, -1 spin timeout */
 
-/* Full power-on: PMU analog/FM enable, clock-gate bit14 clear, FSPI reset, init table.
- * Returns 1 if both table POLL entries succeeded, else 0. */
+/* Full power-on in stock order: VCAMA LDO (DCL id8) -> FSPI reset ->
+ * clock-gate bit14 clear -> init table (RE2 fmcam §A5/A9).
+ * Returns 1 if both table POLL entries succeeded, else 0; a poll
+ * timeout is reported but leaves the chip powered for inspection. */
 int fm_init(void);
+/* Stock tail power-off (regs 9B/60/61/6E cycle, clock re-gate,
+ * VCAMA disable). Safe to call when the chip is already off. */
 void fm_power_off(void);
 
 #endif /* HAL_FM_H */

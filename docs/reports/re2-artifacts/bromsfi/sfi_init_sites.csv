@@ -1,0 +1,27 @@
+image,site_va,file_offset,sfi_base_or_reg,offset,operation,value_or_source,evidence_confidence,notes
+BROM,0xFFF0078E,0x078E,SFI GPRAM 0xA0140800,0x800..,write cmd pack (4-byte words),pool @0xFFF00880=0xA0140800,V,SFI_DeviceCommandWrite equivalent; copies out-bytes to GPRAM in 4B chunks
+BROM,0xFFF007CA,0x07CA,MAC_OUTL/MAC_INL,0x10/0x14,write lengths,OUTL=len_out(r4) INL=len_in(stack r6); pool @0xFFF0087C=0xA0140000,V,before trigger calls 0xFFF00728/76A/782
+BROM,0xFFF00728,,MAC_CTL,0x00,read-modify-write + poll MISC_CTL,CSarg1: (MAC&~0x10)|0x08; else MAC|0x18,V,polls MISC_CTL bit8 REQ_IDLE (lsl#0x17 bmi on [+8]) with 0xFFF074DC timeout
+BROM,0xFFF0076A,,MAC_CTL,0x00,"set bits2-3 (TRIG|MAC_EN=0xC), poll",|=0xC; wait bit30=0 (WIP_READY) then bit31=0 (WIP),V,MAC trigger+wait-ready
+BROM,0xFFF00782,,MAC_CTL,0x00,clear bits2-4,&=~0x1C,V,MAC leave
+BROM,0xFFF00868,,MAC_CTL,0x00,pulse bit3,|=8; then &=~8,V,called from 0xFFF0068C after timeout wait
+BROM,0xFFF00822,,MISC_CTL,0x08,poll bit8,return 1 if bit8 set,V,ready test; no DIRECT_CTL(+4) config write anywhere in BROM (grep: only pool A0140000@0x87C / A0140800@0x880)
+BL1(flash 0x800-0x2800),,0x0800-0x2800,-,-,no SFI site,no 0xA014xxxx literal in BL1 range (aligned-word grep empty),V,BL1 segment copy 0x70006F58 is plain memcpy (no MMIO); SF reads go via BROM/EXT-staged SRAM ops veneers (0x70004030)
+EXT,0x10005338,0x5338,MAC via veneer 0x10005458,-,JEDEC read cmd 0xAF try then 0x9F fallback,out = 3 bytes stored as u16[3]; table @0x10008678 (pool @0x100053E4),V,5304 validates 0xAF result against same 10-byte-entry table; 5392 matches and caches index (0..5)
+EXT,0x10005392,0x5392,JEDEC table 0x10008678,stride 10,match EF7016 at index 3,entry3 bytes 03 03 EF 70 16 00.. ; MAUI copy @0x1000A234 identical,V,entry format [+0]=03 [+1]=len3 [+2..4]=ID bytes; 6 entries
+EXT,0x10008B80,0x8B80,SFIO_CFG0/1/2 @0xA0010600,0x00/04/08,mask to high-Z-ish,&=0xFFCFFFcf (pool @0x10008C80) before ID read,V,r5 pool @0x10008C7C=0xA0010600
+EXT,0x10008B98-0x10008BC4,0x8B98,non-SFI 0xA0020B00/0xA0020800,0x10/0x30,conditional SF-pin driving adjust,if ([0xA0110000]>>29)==2: clear 0x3F<<13 in [0xA0020B00+0x10/+0x30]; [0xA0020800+0x10]=([old]&(3<<20))|0xFF8FFFFF,V,pools @0x10008C84/88/8C/90; NOT SFI registers (bases A002xxxx)
+EXT,0x10008BC6,0x8BC6,veneer 0x100094DC -> 0x10005393,-,"identify chip, get table index",index stored to [0x700061FC] (pool @0x10008C94); hang if <0,V,veneer word @0x100094E0=0x10005393 (Thumb 0x10005392)
+EXT,0x10008BD4-0x10008BE4,0x8BD4,COMBO seq entry+0x40,0x40..,execute pre-init sequence BEFORE register writes,"BL 0x100097EA(r0=0, r1=SramTable+idx*0x68+0x40); table SRAM 0x70005F74 (pool @0x10008C98) staged from flash 0x10009A5C len 0x288",V,idx*0x68 computed at 0x10008BD6 muls 0x68
+EXT,0x10008BEC-0x10008BF8,0x8BEC,MAC_CTL/DIRECT_CTL/MISC_CTL/MISC_CTL2,0x00/04/08/0C,write from table r4=entry+0x18,EF7016(idx3): 00010000 / EB0B57F0 / 52F80000 / 00000001,V,r0 pool @0x10008C9C=0xA0140000; fields at entry+0x18/1C/20/24
+EXT,0x10008BFA-0x10008C00,0x8BFA,DLY_CTL2/DLY_CTL3,0x24/0x28,write from table,EF7016: DLY_CTL2=00000000 DLY_CTL3=24000024,V,entry+0x28/+0x2C (r4+0x10/+0x14) -> [+0x24]/[+0x28]
+EXT,0x10008C02-0x10008C20,0x8C02,SFIO_CFG0/1/2,0x00/04/08,(cfg & 0xFFF8FFF8) | DRIVING,EF7016 DRIVING=0x00020002 (entry+0x30); mask pool @0x10008CA0=0xFFF8FFF8,V,same pattern as DZ09 SFI_ConfigureInterface
+EXT,0x10008C2A,,non-SFI 0xA0010100,0x1C/0x08,post-config adjust by PLL strap,"u16[0xA0170100] bits-> 0x18: [A0010100+0x1C]=(x&~0xF)|2,[+8]|=1; 0x14: |1; else hang",V,pools @0x10008CA4/CA8; labelled non-SFI (clock/GPIO?) U-role
+EXT,0x100097EA,0x97EA,DIRECT_CTL(+4)/DIRECT_CTL2(+0x40),bit0,per-entry mode toggle during seq,type1/2: bit0=0; type3: bit0=1; terminator: restore bit0 = saved DIRECT bit31,V,"pools @0x10009978=0xA0140000; CS in r0 (0=DIRECT,+0 class; else +0x40)"
+EXT,0x1000978C,0x978C,GPRAM/MAC_OUTL/MAC_INL,0x800/0x10/0x14,"pack payload to GPRAM, set lengths, enable+trigger",pools @0x10009980=A0140800 @0x10009978=A0140000; calls 95D2 then 963E,V,SFI_DeviceCommandWrite equivalent used by seq executor and JEDEC path
+EXT,0x100095D2,0x95D2,MAC_CTL,0x00,"set MAC_EN, conditionally SIO_SEL",|=8; if DIRECT_CTL(+4) (CS0) / DIRECT_CTL2 (CS1) bit31 set then |=0x10,V,"NOTE stock quad-indicator is DIRECT bit31 (CMD1 MSB=0xEB chips), DZ09 header says bit0 QPI_EN - discrepancy flagged U"
+EXT,0x10009618 / 0x100095F8,0x9618/95F8,MAC_CTL,0x00,"trigger (|=0xC, CS1 adds 1<<28) / leave (&=0xEFFFFFEB pool @0x1000997C)",poll WIP bits (lsl1E/lsl1F),V,963E = 9618+95F8 pair (trigger+leave)
+EXT,0x1000902E,0x902E,MAC via 978C helpers,-,EXT SF transfer driver (read/write),uses 96C8/96DE addr-cmd builders + 9728 + 978C; no DIRECT constant,I,called via SRAM ops; role inferred from 978C/GPRAM usage
+MAUI,0x100BB7F4 (pool),0xBB7F4,DIRECT_CTL2/GPRAM pools,0x40/0x800,pool literals A0140040 / A0140800 in MAUI code,no EB0B57F0/52F80000 config constants anywhere in MAUI range (grep),V,MAUI reuses EXT-staged SRAM COMBO table/ops - I inference
+MAUI,0x100BBBA8/0x100BBBAC (pools),0xBBBA8,GPRAM/base pools,0x800/0x00,pool literals A0140800 / A0140000,"veneer bank follows (ldr pc,[pc,-4])",V,
+MAUI,0x100BC06C/78/7C (pools),0xBC06C,DIRECT_CTL2/GPRAM/base pools,0x40/0x800/0x00,pool literals,MAUI SFI MAC access sites,V,function starts not inventoried (MAUI outside brom_boot scope)

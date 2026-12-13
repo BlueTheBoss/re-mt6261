@@ -1,0 +1,2786 @@
+{
+ "lava": {
+  "path": "/home/armevox/lava/dump.bin",
+  "size": 4194304,
+  "sha256": "104b56708d6a5706304b5d0ec796b6853650c877a052a9568287847d1e589c7e",
+  "sf_boot": "SF_BOOT\u0000",
+  "brlyt": {
+   "ver": 1,
+   "boot_region_size": 2048,
+   "main_region_end": 40200,
+   "descriptors": [
+    {
+     "flash_dev": 7,
+     "file_type": 1,
+     "start": 2048,
+     "end": 9912,
+     "flag": 1
+    },
+    {
+     "flash_dev": 7,
+     "file_type": 2,
+     "start": 10240,
+     "end": 40200,
+     "flag": 0
+    }
+   ]
+  },
+  "gfh_components": [
+   {
+    "flash_off": 2048,
+    "va": 268437504,
+    "magic_byte3": 1,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 1,
+    "flash_dev": 7,
+    "sig_type": 1,
+    "load_addr": 1879072768,
+    "file_len": 7864,
+    "flash_end": 9912,
+    "offset_field": 320,
+    "sig_len": 32,
+    "jump_offset": 320,
+    "entry": 1879073088,
+    "attr": 1,
+    "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 01 00 07 01 00 60 00 70 b8 1e 00 00 ff ff ff ff 40 01 00 00 20 00 00 00 40 01 00 00 01 00 00 00",
+    "chain": [
+     {
+      "off": 2048,
+      "id": 1,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     },
+     {
+      "off": 2104,
+      "id": 3,
+      "size": 100,
+      "typeword": 7,
+      "preview": "4d 4d 4d 03 64 00 07 00 02 00 00 00 b8 0b 00 00"
+     },
+     {
+      "off": 2204,
+      "id": 1,
+      "size": 12,
+      "typeword": 1,
+      "preview": "4d 4d 4d 01 0c 00 01 00 01 00 00 00 4d 4d 4d 01"
+     },
+     {
+      "off": 2216,
+      "id": 1,
+      "size": 28,
+      "typeword": 521,
+      "preview": "4d 4d 4d 01 1c 00 09 02 01 00 00 00 60 05 00 00"
+     },
+     {
+      "off": 2244,
+      "id": 5,
+      "size": 76,
+      "typeword": 257,
+      "preview": "4d 4d 4d 05 4c 00 01 01 05 00 00 00 00 00 00 01"
+     },
+     {
+      "off": 2320,
+      "id": 1,
+      "size": 48,
+      "typeword": 8,
+      "preview": "4d 4d 4d 01 30 00 08 00 03 00 00 00 4d 54 4b 00"
+     }
+    ],
+    "chain_end": 2368
+   },
+   {
+    "flash_off": 10240,
+    "va": 268445696,
+    "magic_byte3": 1,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 2,
+    "flash_dev": 7,
+    "sig_type": 1,
+    "load_addr": 268445696,
+    "file_len": 29960,
+    "flash_end": 40200,
+    "offset_field": 96,
+    "sig_len": 32,
+    "jump_offset": 96,
+    "entry": 268445792,
+    "attr": 3,
+    "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 02 00 07 01 00 28 00 10 08 75 00 00 ff ff ff ff 60 00 00 00 20 00 00 00 60 00 00 00 03 00 00 00",
+    "chain": [
+     {
+      "off": 10240,
+      "id": 1,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     },
+     {
+      "off": 10296,
+      "id": 1,
+      "size": 12,
+      "typeword": 1,
+      "preview": "4d 4d 4d 01 0c 00 01 00 00 00 00 00 4d 4d 4d 01"
+     },
+     {
+      "off": 10308,
+      "id": 1,
+      "size": 28,
+      "typeword": 521,
+      "preview": "4d 4d 4d 01 1c 00 09 02 01 00 00 00 60 05 00 00"
+     }
+    ],
+    "chain_end": 10336
+   },
+   {
+    "flash_off": 40960,
+    "va": 268476416,
+    "magic_byte3": 1,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 256,
+    "flash_dev": 7,
+    "sig_type": 0,
+    "load_addr": 268476416,
+    "file_len": 757724,
+    "flash_end": 798684,
+    "offset_field": 1456,
+    "sig_len": 0,
+    "jump_offset": 1456,
+    "entry": 268477872,
+    "attr": 3,
+    "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 00 01 07 00 00 a0 00 10 dc 8f 0b 00 ff ff ff ff b0 05 00 00 00 00 00 00 b0 05 00 00 03 00 00 00",
+    "chain": [
+     {
+      "off": 40960,
+      "id": 1,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     },
+     {
+      "off": 41016,
+      "id": 2,
+      "size": 304,
+      "typeword": 512,
+      "preview": "4d 4d 4d 02 30 01 00 02 5a 42 31 38 30 33 5f 49"
+     },
+     {
+      "off": 41320,
+      "id": 1,
+      "size": 124,
+      "typeword": 519,
+      "preview": "4d 4d 4d 01 7c 00 07 02 00 00 00 00 00 00 00 00"
+     },
+     {
+      "off": 41444,
+      "id": 2,
+      "size": 32,
+      "typeword": 526,
+      "preview": "4d 4d 4d 02 20 00 0e 02 00 00 00 00 00 00 00 00"
+     },
+     {
+      "off": 41476,
+      "id": 1,
+      "size": 32,
+      "typeword": 527,
+      "preview": "4d 4d 4d 01 20 00 0f 02 05 00 00 00 00 00 00 06"
+     },
+     {
+      "off": 41508,
+      "id": 1,
+      "size": 76,
+      "typeword": 258,
+      "preview": "4d 4d 4d 01 4c 00 02 01 01 00 00 00 06 00 00 00"
+     },
+     {
+      "off": 41584,
+      "id": 1,
+      "size": 832,
+      "typeword": 259,
+      "preview": "4d 4d 4d 01 40 03 03 01 02 00 00 00 06 00 00 00"
+     }
+    ],
+    "chain_end": 42416
+   },
+   {
+    "flash_off": 799708,
+    "va": 269235164,
+    "magic_byte3": 1,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 264,
+    "flash_dev": 7,
+    "sig_type": 0,
+    "load_addr": 269235164,
+    "file_len": 2036656,
+    "flash_end": 2836364,
+    "offset_field": 56,
+    "sig_len": 0,
+    "jump_offset": 0,
+    "entry": 269235164,
+    "attr": 3,
+    "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 08 01 07 00 dc 33 0c 10 b0 13 1f 00 ff ff ff ff 38 00 00 00 00 00 00 00 00 00 00 00 03 00 00 00",
+    "chain": [
+     {
+      "off": 799708,
+      "id": 1,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     }
+    ],
+    "chain_end": 799764
+   }
+  ],
+  "secondary": {
+   "flash_off": 799708,
+   "va": 269235164,
+   "magic_byte3": 1,
+   "size_field": 56,
+   "file_ver": 1,
+   "file_type": 264,
+   "flash_dev": 7,
+   "sig_type": 0,
+   "load_addr": 269235164,
+   "file_len": 2036656,
+   "flash_end": 2836364,
+   "offset_field": 56,
+   "sig_len": 0,
+   "jump_offset": 0,
+   "entry": 269235164,
+   "attr": 3,
+   "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 08 01 07 00 dc 33 0c 10 b0 13 1f 00 ff ff ff ff 38 00 00 00 00 00 00 00 00 00 00 00 03 00 00 00",
+   "chain": [
+    {
+     "off": 799708,
+     "id": 1,
+     "size": 56,
+     "typeword": 0,
+     "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+    }
+   ],
+   "chain_end": 799764
+  },
+  "primary": {
+   "flash_off": 40960,
+   "va": 268476416,
+   "magic_byte3": 1,
+   "size_field": 56,
+   "file_ver": 1,
+   "file_type": 256,
+   "flash_dev": 7,
+   "sig_type": 0,
+   "load_addr": 268476416,
+   "file_len": 757724,
+   "flash_end": 798684,
+   "offset_field": 1456,
+   "sig_len": 0,
+   "jump_offset": 1456,
+   "entry": 268477872,
+   "attr": 3,
+   "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 00 01 07 00 00 a0 00 10 dc 8f 0b 00 ff ff ff ff b0 05 00 00 00 00 00 00 b0 05 00 00 03 00 00 00",
+   "chain": [
+    {
+     "off": 40960,
+     "id": 1,
+     "size": 56,
+     "typeword": 0,
+     "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+    },
+    {
+     "off": 41016,
+     "id": 2,
+     "size": 304,
+     "typeword": 512,
+     "preview": "4d 4d 4d 02 30 01 00 02 5a 42 31 38 30 33 5f 49"
+    },
+    {
+     "off": 41320,
+     "id": 1,
+     "size": 124,
+     "typeword": 519,
+     "preview": "4d 4d 4d 01 7c 00 07 02 00 00 00 00 00 00 00 00"
+    },
+    {
+     "off": 41444,
+     "id": 2,
+     "size": 32,
+     "typeword": 526,
+     "preview": "4d 4d 4d 02 20 00 0e 02 00 00 00 00 00 00 00 00"
+    },
+    {
+     "off": 41476,
+     "id": 1,
+     "size": 32,
+     "typeword": 527,
+     "preview": "4d 4d 4d 01 20 00 0f 02 05 00 00 00 00 00 00 06"
+    },
+    {
+     "off": 41508,
+     "id": 1,
+     "size": 76,
+     "typeword": 258,
+     "preview": "4d 4d 4d 01 4c 00 02 01 01 00 00 00 06 00 00 00"
+    },
+    {
+     "off": 41584,
+     "id": 1,
+     "size": 832,
+     "typeword": 259,
+     "preview": "4d 4d 4d 01 40 03 03 01 02 00 00 00 06 00 00 00"
+    }
+   ],
+   "chain_end": 42416
+  },
+  "primary_flash_range": [
+   40960,
+   798684
+  ],
+  "primary_entry_flash": 42416,
+  "maui_info_strings": [
+   {
+    "off": 41024,
+    "str": "ZB1803_INDIA_PCB01_gsm_MT6261_S00.LAVA_A3_032_024_V3_0_M017_20191107_ENG_IN.bin"
+   },
+   {
+    "off": 41152,
+    "str": "LAVA_A3_032_024_V3.0_M017_20191107_ENG_IN"
+   },
+   {
+    "off": 41024,
+    "str": "ZB1803_INDIA_PCB01_gsm_MT6261_S00.LAVA_A3_032_024_V3_0_M017_20191107_ENG_IN.bin"
+   },
+   {
+    "off": 41152,
+    "str": "LAVA_A3_032_024_V3.0_M017_20191107_ENG_IN"
+   }
+  ],
+  "flash_info_ftl": {
+   "sub_off": 41320,
+   "ftl_start": 2838528,
+   "ftl_size": 299008
+  },
+  "rominfo_off": 43200,
+  "rominfo_strings": [
+   {
+    "off": 43200,
+    "str": "MTK_ROMINFO_v09"
+   },
+   {
+    "off": 43216,
+    "str": "ZB1803_INDIA_PCB01_GSM_MT6261_S00.LAVA_A3_032_024_V3_0_M017_20191107_ENG_IN.BIN"
+   },
+   {
+    "off": 43344,
+    "str": "LAVA_A3_032_024_V3.0_M017_20191107_ENG_IN"
+   }
+  ],
+  "build_no_contexts": [
+   {
+    "off": 772407,
+    "ctx": "0_M017_20191107_ENG_IN"
+   }
+  ],
+  "secondary_info": {
+   "body_off": 799764,
+   "words": [
+    "0x100c33dc",
+    "0x100c3428",
+    "0x0",
+    "0x1016cc20",
+    "0x1017f5e0",
+    "0x1",
+    "0x3",
+    "0x18",
+    "0xa97de",
+    "0x0",
+    "0x166fdc"
+   ],
+   "chunk1_packed": 694238,
+   "chunk1_unpacked": 1470428,
+   "chunk1_lzma_off": 799808,
+   "dcmg_off": 1494048,
+   "dcmg_va": 269929504,
+   "alice_off": 1570272,
+   "alice_va": 270005728,
+   "dcmg_count": 5,
+   "dcmg_entries": [
+    {
+     "i": 0,
+     "flags4": "02010202",
+     "dest": 4030696256,
+     "unpacked": 9108,
+     "packed": 6321,
+     "src_off": 260
+    },
+    {
+     "i": 1,
+     "flags4": "0c01050b",
+     "dest": 4030599872,
+     "unpacked": 29504,
+     "packed": 16042,
+     "src_off": 6596
+    },
+    {
+     "i": 2,
+     "flags4": "00010a2c",
+     "dest": 4028064160,
+     "unpacked": 15384,
+     "packed": 9987,
+     "src_off": 22652
+    },
+    {
+     "i": 3,
+     "flags4": "03010303",
+     "dest": 4030630304,
+     "unpacked": 64008,
+     "packed": 30764,
+     "src_off": 32652
+    },
+    {
+     "i": 4,
+     "flags4": "0d01050c",
+     "dest": 4030599872,
+     "unpacked": 21644,
+     "packed": 12783,
+     "src_off": 63428
+    }
+   ],
+   "dcmg_string_hits": [],
+   "alice_slice_len": 1266092
+  },
+  "panel_primary": [
+   {
+    "needle": "7735",
+    "off": 143153,
+    "ctx": ""
+   },
+   {
+    "needle": "7735",
+    "off": 216526,
+    "ctx": ""
+   },
+   {
+    "needle": "ST7735",
+    "off": 143151,
+    "ctx": ""
+   },
+   {
+    "needle": "ST7735",
+    "off": 216524,
+    "ctx": ""
+   },
+   {
+    "needle": "GC9106",
+    "off": 142919,
+    "ctx": ""
+   },
+   {
+    "needle": "GC9106",
+    "off": 216540,
+    "ctx": ""
+   },
+   {
+    "needle": "9106",
+    "off": 142921,
+    "ctx": ""
+   },
+   {
+    "needle": "9106",
+    "off": 216542,
+    "ctx": ""
+   },
+   {
+    "needle": "init_lcd_interface",
+    "off": 142900,
+    "ctx": ""
+   },
+   {
+    "needle": "init_lcd_interface",
+    "off": 143132,
+    "ctx": ""
+   },
+   {
+    "needle": "LCM_ID",
+    "off": 216548,
+    "ctx": ""
+   }
+  ],
+  "task_table": {
+   "hdr_off": 410648,
+   "hdr_len": 24,
+   "table_off": 410672,
+   "count": 108,
+   "hdr_bytes": "01 00 00 00 6c 00 00 00 cd 00 00 00 39 65 36 02 05 1f 2b 34 44 00 00 00",
+   "hdr_va": 268846104,
+   "table_va": 268846128,
+   "table_end": 413264,
+   "after_bytes": "01 01 00 00 00 04 00 00 b1 36 01 10 4d ae 0b 10 02 01 01 00 00 04 00 00 c9 40 01 10 55 ae 0b 10",
+   "created_count": 41,
+   "created_names": [
+    "NVRAM",
+    "TST",
+    "TR",
+    "IDLR",
+    "RATCM",
+    "RSVA",
+    "MM",
+    "CC",
+    "CISS",
+    "SMS",
+    "SIM",
+    "SIM_2",
+    "L4",
+    "RR",
+    "CAL",
+    "CAL_LOW",
+    "L1",
+    "L1_2",
+    "FMR",
+    "DRVKBD",
+    "DRVBMT",
+    "AUX",
+    "USB",
+    "BRT",
+    "AUDIO",
+    "L1AUDIO_SPH_SRV",
+    "VFILE",
+    "V2DEC",
+    "VSRC",
+    "FT",
+    "FTC",
+    "FMT",
+    "GDI",
+    "MMI",
+    "GDC",
+    "GDD",
+    "UDX",
+    "MED",
+    "VIDEO",
+    "IDLE",
+    "BT"
+   ]
+  }
+ },
+ "nokia150": {
+  "path": "/tmp/opencode/sweep/nokia150.bin",
+  "size": 4194304,
+  "sha256": "61ece6bc74f404f0ac5cd8289e7404526efebd44b672b074144475aad460253c",
+  "sf_boot": "SF_BOOT\u0000",
+  "brlyt": {
+   "ver": 1,
+   "boot_region_size": 2048,
+   "main_region_end": 96872,
+   "descriptors": [
+    {
+     "flash_dev": 7,
+     "file_type": 1,
+     "start": 2048,
+     "end": 11064,
+     "flag": 1
+    },
+    {
+     "flash_dev": 0,
+     "file_type": 10,
+     "start": 11264,
+     "end": 12296,
+     "flag": 1
+    },
+    {
+     "flash_dev": 7,
+     "file_type": 2,
+     "start": 15360,
+     "end": 96872,
+     "flag": 0
+    }
+   ]
+  },
+  "gfh_components": [
+   {
+    "flash_off": 2048,
+    "va": 268437504,
+    "magic_byte3": 1,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 1,
+    "flash_dev": 7,
+    "sig_type": 3,
+    "load_addr": 1879072768,
+    "file_len": 9016,
+    "flash_end": 11064,
+    "offset_field": 872,
+    "sig_len": 292,
+    "jump_offset": 872,
+    "entry": 1879073640,
+    "attr": 1,
+    "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 01 00 07 03 00 60 00 70 38 23 00 00 ff ff ff ff 68 03 00 00 24 01 00 00 68 03 00 00 01 00 00 00",
+    "chain": [
+     {
+      "off": 2048,
+      "id": 1,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     },
+     {
+      "off": 2104,
+      "id": 3,
+      "size": 100,
+      "typeword": 7,
+      "preview": "4d 4d 4d 03 64 00 07 00 52 01 00 00 b8 0b 00 00"
+     },
+     {
+      "off": 2204,
+      "id": 1,
+      "size": 12,
+      "typeword": 1,
+      "preview": "4d 4d 4d 01 0c 00 01 00 01 00 00 00 4d 4d 4d 01"
+     },
+     {
+      "off": 2216,
+      "id": 1,
+      "size": 28,
+      "typeword": 521,
+      "preview": "4d 4d 4d 01 1c 00 09 02 01 00 00 00 f9 4d 00 00"
+     },
+     {
+      "off": 2244,
+      "id": 1,
+      "size": 532,
+      "typeword": 3,
+      "preview": "4d 4d 4d 01 14 02 03 00 02 00 00 00 80 00 00 00"
+     },
+     {
+      "off": 2776,
+      "id": 5,
+      "size": 76,
+      "typeword": 257,
+      "preview": "4d 4d 4d 05 4c 00 01 01 05 00 00 00 00 00 00 01"
+     },
+     {
+      "off": 2852,
+      "id": 1,
+      "size": 48,
+      "typeword": 8,
+      "preview": "4d 4d 4d 01 30 00 08 00 02 00 00 00 4d 54 4b 00"
+     },
+     {
+      "off": 2900,
+      "id": 1,
+      "size": 20,
+      "typeword": 2,
+      "preview": "4d 4d 4d 01 14 00 02 00 00 01 00 00 20 00 00 00"
+     }
+    ],
+    "chain_end": 2920
+   },
+   {
+    "flash_off": 11264,
+    "va": 268446720,
+    "magic_byte3": 0,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 10,
+    "flash_dev": 0,
+    "sig_type": 2,
+    "load_addr": 4294967295,
+    "file_len": 1032,
+    "flash_end": 12296,
+    "offset_field": 648,
+    "sig_len": 256,
+    "jump_offset": 0,
+    "entry": 4294967295,
+    "attr": 0,
+    "header_bytes": "4d 4d 4d 00 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 0a 00 00 02 ff ff ff ff 08 04 00 00 ff ff ff ff 88 02 00 00 00 01 00 00 00 00 00 00 00 00 00 00",
+    "chain": [
+     {
+      "off": 11264,
+      "id": 0,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 00 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     },
+     {
+      "off": 11320,
+      "id": 0,
+      "size": 48,
+      "typeword": 11,
+      "preview": "4d 4d 4d 00 30 00 0b 00 4e 4f 4b 49 41 5f 43 6f"
+     },
+     {
+      "off": 11368,
+      "id": 0,
+      "size": 532,
+      "typeword": 3,
+      "preview": "4d 4d 4d 00 14 02 03 00 02 00 00 00 80 00 00 00"
+     },
+     {
+      "off": 11900,
+      "id": 0,
+      "size": 12,
+      "typeword": 1,
+      "preview": "4d 4d 4d 00 0c 00 01 00 01 00 00 00 f1 fe f4 34"
+     }
+    ],
+    "chain_end": 11912
+   },
+   {
+    "flash_off": 15360,
+    "va": 268450816,
+    "magic_byte3": 1,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 2,
+    "flash_dev": 7,
+    "sig_type": 3,
+    "load_addr": 268450816,
+    "file_len": 81512,
+    "flash_end": 96872,
+    "offset_field": 1764,
+    "sig_len": 292,
+    "jump_offset": 1764,
+    "entry": 268452580,
+    "attr": 3,
+    "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 02 00 07 03 00 3c 00 10 68 3e 01 00 ff ff ff ff e4 06 00 00 24 01 00 00 e4 06 00 00 03 00 00 00",
+    "chain": [
+     {
+      "off": 15360,
+      "id": 1,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     },
+     {
+      "off": 15416,
+      "id": 1,
+      "size": 12,
+      "typeword": 1,
+      "preview": "4d 4d 4d 01 0c 00 01 00 00 00 00 00 4d 4d 4d 01"
+     },
+     {
+      "off": 15428,
+      "id": 1,
+      "size": 28,
+      "typeword": 521,
+      "preview": "4d 4d 4d 01 1c 00 09 02 01 00 00 00 f9 4d 00 00"
+     },
+     {
+      "off": 15456,
+      "id": 1,
+      "size": 72,
+      "typeword": 529,
+      "preview": "4d 4d 4d 01 48 00 11 02 00 00 00 00 00 00 00 00"
+     },
+     {
+      "off": 15528,
+      "id": 1,
+      "size": 532,
+      "typeword": 514,
+      "preview": "4d 4d 4d 01 14 02 02 02 02 00 00 00 80 00 00 00"
+     },
+     {
+      "off": 16060,
+      "id": 1,
+      "size": 532,
+      "typeword": 516,
+      "preview": "4d 4d 4d 01 14 02 04 02 02 00 00 00 80 00 00 00"
+     },
+     {
+      "off": 16592,
+      "id": 1,
+      "size": 532,
+      "typeword": 515,
+      "preview": "4d 4d 4d 01 14 02 03 02 02 00 00 00 80 00 00 00"
+     }
+    ],
+    "chain_end": 17124
+   },
+   {
+    "flash_off": 99328,
+    "va": 268534784,
+    "magic_byte3": 1,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 769,
+    "flash_dev": 0,
+    "sig_type": 3,
+    "load_addr": 273113384,
+    "file_len": 1308,
+    "flash_end": 100636,
+    "offset_field": 112,
+    "sig_len": 292,
+    "jump_offset": 0,
+    "entry": 273113384,
+    "attr": 1,
+    "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 01 03 00 03 28 61 47 10 1c 05 00 00 ff ff ff ff 70 00 00 00 24 01 00 00 00 00 00 00 01 00 00 00",
+    "chain": [
+     {
+      "off": 99328,
+      "id": 1,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     },
+     {
+      "off": 99384,
+      "id": 1,
+      "size": 32,
+      "typeword": 517,
+      "preview": "4d 4d 4d 01 20 00 05 02 01 00 00 00 01 00 00 00"
+     },
+     {
+      "off": 99416,
+      "id": 1,
+      "size": 24,
+      "typeword": 524,
+      "preview": "4d 4d 4d 01 18 00 0c 02 02 00 00 00 00 00 00 00"
+     }
+    ],
+    "chain_end": 99440
+   },
+   {
+    "flash_off": 163840,
+    "va": 268599296,
+    "magic_byte3": 1,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 256,
+    "flash_dev": 7,
+    "sig_type": 2,
+    "load_addr": 268599296,
+    "file_len": 588980,
+    "flash_end": 752820,
+    "offset_field": 2672,
+    "sig_len": 256,
+    "jump_offset": 2672,
+    "entry": 268601968,
+    "attr": 3,
+    "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 00 01 07 02 00 80 02 10 b4 fc 08 00 ff ff ff ff 70 0a 00 00 00 01 00 00 70 0a 00 00 03 00 00 00",
+    "chain": [
+     {
+      "off": 163840,
+      "id": 1,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     },
+     {
+      "off": 163896,
+      "id": 2,
+      "size": 304,
+      "typeword": 512,
+      "preview": "4d 4d 4d 02 30 01 00 02 47 45 4d 49 4e 49 56 41"
+     },
+     {
+      "off": 164200,
+      "id": 1,
+      "size": 124,
+      "typeword": 519,
+      "preview": "4d 4d 4d 01 7c 00 07 02 00 00 00 00 00 00 00 00"
+     },
+     {
+      "off": 164324,
+      "id": 2,
+      "size": 32,
+      "typeword": 526,
+      "preview": "4d 4d 4d 02 20 00 0e 02 01 00 00 00 00 00 00 00"
+     },
+     {
+      "off": 164356,
+      "id": 1,
+      "size": 32,
+      "typeword": 527,
+      "preview": "4d 4d 4d 01 20 00 0f 02 05 00 00 00 00 00 00 06"
+     },
+     {
+      "off": 164388,
+      "id": 1,
+      "size": 20,
+      "typeword": 513,
+      "preview": "4d 4d 4d 01 14 00 01 02 00 00 00 00 00 00 00 00"
+     },
+     {
+      "off": 164408,
+      "id": 1,
+      "size": 532,
+      "typeword": 514,
+      "preview": "4d 4d 4d 01 14 02 02 02 02 00 00 00 80 00 00 00"
+     },
+     {
+      "off": 164940,
+      "id": 1,
+      "size": 532,
+      "typeword": 515,
+      "preview": "4d 4d 4d 01 14 02 03 02 02 00 00 00 80 00 00 00"
+     },
+     {
+      "off": 165472,
+      "id": 1,
+      "size": 72,
+      "typeword": 530,
+      "preview": "4d 4d 4d 01 48 00 12 02 b4 41 12 10 b4 45 12 10"
+     },
+     {
+      "off": 165544,
+      "id": 1,
+      "size": 76,
+      "typeword": 258,
+      "preview": "4d 4d 4d 01 4c 00 02 01 01 00 00 00 06 00 00 00"
+     },
+     {
+      "off": 165620,
+      "id": 1,
+      "size": 832,
+      "typeword": 259,
+      "preview": "4d 4d 4d 01 40 03 03 01 02 00 00 00 06 00 00 00"
+     },
+     {
+      "off": 166452,
+      "id": 1,
+      "size": 60,
+      "typeword": 520,
+      "preview": "4d 4d 4d 01 3c 00 08 02 03 00 00 00 68 47 00 00"
+     }
+    ],
+    "chain_end": 166512
+   },
+   {
+    "flash_off": 752820,
+    "va": 269188276,
+    "magic_byte3": 1,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 385,
+    "flash_dev": 7,
+    "sig_type": 2,
+    "load_addr": 269188276,
+    "file_len": 92960,
+    "flash_end": 845780,
+    "offset_field": 56,
+    "sig_len": 256,
+    "jump_offset": 0,
+    "entry": 269188276,
+    "attr": 3,
+    "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 81 01 07 02 b4 7c 0b 10 20 6b 01 00 ff ff ff ff 38 00 00 00 00 01 00 00 00 00 00 00 03 00 00 00",
+    "chain": [
+     {
+      "off": 752820,
+      "id": 1,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     }
+    ],
+    "chain_end": 752876
+   },
+   {
+    "flash_off": 845780,
+    "va": 269281236,
+    "magic_byte3": 1,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 384,
+    "flash_dev": 7,
+    "sig_type": 2,
+    "load_addr": 269281236,
+    "file_len": 74212,
+    "flash_end": 919992,
+    "offset_field": 56,
+    "sig_len": 256,
+    "jump_offset": 0,
+    "entry": 269281236,
+    "attr": 3,
+    "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 80 01 07 02 d4 e7 0c 10 e4 21 01 00 ff ff ff ff 38 00 00 00 00 01 00 00 00 00 00 00 03 00 00 00",
+    "chain": [
+     {
+      "off": 845780,
+      "id": 1,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     }
+    ],
+    "chain_end": 845836
+   },
+   {
+    "flash_off": 1196468,
+    "va": 269631924,
+    "magic_byte3": 1,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 386,
+    "flash_dev": 7,
+    "sig_type": 2,
+    "load_addr": 269631924,
+    "file_len": 852,
+    "flash_end": 1197320,
+    "offset_field": 56,
+    "sig_len": 256,
+    "jump_offset": 0,
+    "entry": 269631924,
+    "attr": 3,
+    "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 82 01 07 02 b4 41 12 10 54 03 00 00 ff ff ff ff 38 00 00 00 00 01 00 00 00 00 00 00 03 00 00 00",
+    "chain": [
+     {
+      "off": 1196468,
+      "id": 1,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     }
+    ],
+    "chain_end": 1196524
+   },
+   {
+    "flash_off": 1197492,
+    "va": 269632948,
+    "magic_byte3": 1,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 264,
+    "flash_dev": 7,
+    "sig_type": 2,
+    "load_addr": 269632948,
+    "file_len": 2566576,
+    "flash_end": 3764068,
+    "offset_field": 56,
+    "sig_len": 256,
+    "jump_offset": 0,
+    "entry": 269632948,
+    "attr": 3,
+    "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 08 01 07 02 b4 45 12 10 b0 29 27 00 ff ff ff ff 38 00 00 00 00 01 00 00 00 00 00 00 03 00 00 00",
+    "chain": [
+     {
+      "off": 1197492,
+      "id": 1,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     }
+    ],
+    "chain_end": 1197548
+   }
+  ],
+  "secondary": {
+   "flash_off": 1197492,
+   "va": 269632948,
+   "magic_byte3": 1,
+   "size_field": 56,
+   "file_ver": 1,
+   "file_type": 264,
+   "flash_dev": 7,
+   "sig_type": 2,
+   "load_addr": 269632948,
+   "file_len": 2566576,
+   "flash_end": 3764068,
+   "offset_field": 56,
+   "sig_len": 256,
+   "jump_offset": 0,
+   "entry": 269632948,
+   "attr": 3,
+   "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 08 01 07 02 b4 45 12 10 b0 29 27 00 ff ff ff ff 38 00 00 00 00 01 00 00 00 00 00 00 03 00 00 00",
+   "chain": [
+    {
+     "off": 1197492,
+     "id": 1,
+     "size": 56,
+     "typeword": 0,
+     "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+    }
+   ],
+   "chain_end": 1197548
+  },
+  "primary": {
+   "flash_off": 163840,
+   "va": 268599296,
+   "magic_byte3": 1,
+   "size_field": 56,
+   "file_ver": 1,
+   "file_type": 256,
+   "flash_dev": 7,
+   "sig_type": 2,
+   "load_addr": 268599296,
+   "file_len": 588980,
+   "flash_end": 752820,
+   "offset_field": 2672,
+   "sig_len": 256,
+   "jump_offset": 2672,
+   "entry": 268601968,
+   "attr": 3,
+   "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 00 01 07 02 00 80 02 10 b4 fc 08 00 ff ff ff ff 70 0a 00 00 00 01 00 00 70 0a 00 00 03 00 00 00",
+   "chain": [
+    {
+     "off": 163840,
+     "id": 1,
+     "size": 56,
+     "typeword": 0,
+     "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+    },
+    {
+     "off": 163896,
+     "id": 2,
+     "size": 304,
+     "typeword": 512,
+     "preview": "4d 4d 4d 02 30 01 00 02 47 45 4d 49 4e 49 56 41"
+    },
+    {
+     "off": 164200,
+     "id": 1,
+     "size": 124,
+     "typeword": 519,
+     "preview": "4d 4d 4d 01 7c 00 07 02 00 00 00 00 00 00 00 00"
+    },
+    {
+     "off": 164324,
+     "id": 2,
+     "size": 32,
+     "typeword": 526,
+     "preview": "4d 4d 4d 02 20 00 0e 02 01 00 00 00 00 00 00 00"
+    },
+    {
+     "off": 164356,
+     "id": 1,
+     "size": 32,
+     "typeword": 527,
+     "preview": "4d 4d 4d 01 20 00 0f 02 05 00 00 00 00 00 00 06"
+    },
+    {
+     "off": 164388,
+     "id": 1,
+     "size": 20,
+     "typeword": 513,
+     "preview": "4d 4d 4d 01 14 00 01 02 00 00 00 00 00 00 00 00"
+    },
+    {
+     "off": 164408,
+     "id": 1,
+     "size": 532,
+     "typeword": 514,
+     "preview": "4d 4d 4d 01 14 02 02 02 02 00 00 00 80 00 00 00"
+    },
+    {
+     "off": 164940,
+     "id": 1,
+     "size": 532,
+     "typeword": 515,
+     "preview": "4d 4d 4d 01 14 02 03 02 02 00 00 00 80 00 00 00"
+    },
+    {
+     "off": 165472,
+     "id": 1,
+     "size": 72,
+     "typeword": 530,
+     "preview": "4d 4d 4d 01 48 00 12 02 b4 41 12 10 b4 45 12 10"
+    },
+    {
+     "off": 165544,
+     "id": 1,
+     "size": 76,
+     "typeword": 258,
+     "preview": "4d 4d 4d 01 4c 00 02 01 01 00 00 00 06 00 00 00"
+    },
+    {
+     "off": 165620,
+     "id": 1,
+     "size": 832,
+     "typeword": 259,
+     "preview": "4d 4d 4d 01 40 03 03 01 02 00 00 00 06 00 00 00"
+    },
+    {
+     "off": 166452,
+     "id": 1,
+     "size": 60,
+     "typeword": 520,
+     "preview": "4d 4d 4d 01 3c 00 08 02 03 00 00 00 68 47 00 00"
+    }
+   ],
+   "chain_end": 166512
+  },
+  "primary_flash_range": [
+   163840,
+   752820
+  ],
+  "primary_entry_flash": 166512,
+  "maui_info_strings": [
+   {
+    "off": 163904,
+    "str": "GEMINIVAL61D_PCB01_gsm_MT6261_S00.GEMINIVAL_20_08_11_P1.bin"
+   },
+   {
+    "off": 164032,
+    "str": "GEMINIVAL.20.08.11.p1"
+   },
+   {
+    "off": 163904,
+    "str": "GEMINIVAL61D_PCB01_gsm_MT6261_S00.GEMINIVAL_20_08_11_P1.bin"
+   },
+   {
+    "off": 164032,
+    "str": "GEMINIVAL.20.08.11.p1"
+   }
+  ],
+  "flash_info_ftl": {
+   "sub_off": 164200,
+   "ftl_start": 3768320,
+   "ftl_size": 393216
+  },
+  "rominfo_off": 167296,
+  "rominfo_strings": [
+   {
+    "off": 167296,
+    "str": "MTK_ROMINFO_v09"
+   },
+   {
+    "off": 167312,
+    "str": "GEMINIVAL61D_PCB01_GSM_MT6261_S00.GEMINIVAL_20_08_11_P1.BIN"
+   },
+   {
+    "off": 167440,
+    "str": "GEMINIVAL.20.08.11.p1"
+   },
+   {
+    "off": 167736,
+    "str": "MTK_SEC_INFO"
+   }
+  ],
+  "build_no_contexts": [
+   {
+    "off": 724065,
+    "ctx": ""
+   }
+  ],
+  "secondary_info": {
+   "body_off": 1197548,
+   "words": [
+    "0x101245b4",
+    "0x10124600",
+    "0x0",
+    "0x10186ba0",
+    "0x101973f8",
+    "0x1",
+    "0x3",
+    "0x18",
+    "0x62585",
+    "0x0",
+    "0xbc078"
+   ],
+   "chunk1_packed": 402821,
+   "chunk1_unpacked": 770168,
+   "chunk1_lzma_off": 1197592,
+   "dcmg_off": 1600416,
+   "dcmg_va": 270035872,
+   "alice_off": 1668088,
+   "alice_va": 270103544,
+   "dcmg_count": 18,
+   "dcmg_entries": [
+    {
+     "i": 0,
+     "flags4": "02010202",
+     "dest": 4030696192,
+     "unpacked": 9108,
+     "packed": 6325,
+     "src_off": 520
+    },
+    {
+     "i": 1,
+     "flags4": "22010921",
+     "dest": 4030705600,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 6860
+    },
+    {
+     "i": 2,
+     "flags4": "21010920",
+     "dest": 4030705600,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 6936
+    },
+    {
+     "i": 3,
+     "flags4": "27010926",
+     "dest": 4030705600,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 7012
+    },
+    {
+     "i": 4,
+     "flags4": "1f01091e",
+     "dest": 4030705600,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 7088
+    },
+    {
+     "i": 5,
+     "flags4": "0c01050b",
+     "dest": 4030665760,
+     "unpacked": 29504,
+     "packed": 16066,
+     "src_off": 7164
+    },
+    {
+     "i": 6,
+     "flags4": "2a010929",
+     "dest": 4030705600,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 23244
+    },
+    {
+     "i": 7,
+     "flags4": "2b01092a",
+     "dest": 4030705600,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 23320
+    },
+    {
+     "i": 8,
+     "flags4": "2c01092b",
+     "dest": 4030705600,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 23396
+    },
+    {
+     "i": 9,
+     "flags4": "24010923",
+     "dest": 4030705600,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 23472
+    },
+    {
+     "i": 10,
+     "flags4": "03010303",
+     "dest": 4030599808,
+     "unpacked": 64008,
+     "packed": 30855,
+     "src_off": 23548
+    },
+    {
+     "i": 11,
+     "flags4": "26010925",
+     "dest": 4030705600,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 54416
+    },
+    {
+     "i": 12,
+     "flags4": "28010927",
+     "dest": 4030705600,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 54492
+    },
+    {
+     "i": 13,
+     "flags4": "29010928",
+     "dest": 4030705600,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 54568
+    },
+    {
+     "i": 14,
+     "flags4": "25010924",
+     "dest": 4030705600,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 54644
+    },
+    {
+     "i": 15,
+     "flags4": "23010922",
+     "dest": 4030705600,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 54720
+    },
+    {
+     "i": 16,
+     "flags4": "2001091f",
+     "dest": 4030705600,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 54796
+    },
+    {
+     "i": 17,
+     "flags4": "0d01050c",
+     "dest": 4030665760,
+     "unpacked": 21644,
+     "packed": 12785,
+     "src_off": 54872
+    }
+   ],
+   "dcmg_string_hits": [],
+   "alice_slice_len": 2095980
+  },
+  "panel_primary": [
+   {
+    "needle": "LCM_ID",
+    "off": 416724,
+    "ctx": ""
+   },
+   {
+    "needle": "LCM_ID",
+    "off": 416768,
+    "ctx": ""
+   },
+   {
+    "needle": "LCM_ID",
+    "off": 416781,
+    "ctx": ""
+   },
+   {
+    "needle": "LCM_ID",
+    "off": 416794,
+    "ctx": " ID LCM_ID[0] %x LCM_ID[1] %x LCM_ID[2]:%x"
+   }
+  ],
+  "task_table": {
+   "hdr_off": 550320,
+   "hdr_len": 16,
+   "table_off": 550336,
+   "count": 112,
+   "hdr_bytes": "01 00 00 00 28 00 00 00 70 00 00 00 d1 00 00 00",
+   "hdr_va": 268985776,
+   "table_va": 268985792,
+   "table_end": 553024,
+   "after_bytes": "01 01 00 00 00 04 00 00 5d 12 03 10 7c df 0a 10 02 01 00 00 00 04 00 00 65 21 03 10 84 df 0a 10",
+   "created_count": 45,
+   "created_names": [
+    "NVRAM",
+    "TST",
+    "TR",
+    "IDLR",
+    "RATCM",
+    "RSVA",
+    "MM",
+    "CC",
+    "CISS",
+    "SMS",
+    "SIM",
+    "SIM_2",
+    "L4",
+    "RR",
+    "CAL",
+    "CAL_LOW",
+    "L1",
+    "L1_2",
+    "FMR",
+    "DRVKBD",
+    "DRVBMT",
+    "AUX",
+    "USB",
+    "BRT",
+    "AUDIO",
+    "L1AUDIO_SPH_SRV",
+    "VFILE",
+    "V2DEC",
+    "VSRC",
+    "FT",
+    "FTC",
+    "ISI",
+    "ISI_R",
+    "GSM_LM",
+    "FMT",
+    "GDI",
+    "MMI",
+    "GDC",
+    "GDD",
+    "UDX",
+    "MED",
+    "VIDEO",
+    "IDLE",
+    "BT",
+    "NEMO"
+   ]
+  }
+ },
+ "u8clone": {
+  "path": "/tmp/opencode/sweep/u8clone.bin",
+  "size": 4194304,
+  "sha256": "b9cb9dad6767cdef32618fe7f214d2a9ae73ddc5389623e282886c38ac614d3f",
+  "sf_boot": "SF_BOOT\u0000",
+  "brlyt": {
+   "ver": 1,
+   "boot_region_size": 2048,
+   "main_region_end": 40560,
+   "descriptors": [
+    {
+     "flash_dev": 7,
+     "file_type": 1,
+     "start": 2048,
+     "end": 9040,
+     "flag": 1
+    },
+    {
+     "flash_dev": 7,
+     "file_type": 2,
+     "start": 9216,
+     "end": 40560,
+     "flag": 0
+    }
+   ]
+  },
+  "gfh_components": [
+   {
+    "flash_off": 2048,
+    "va": 268437504,
+    "magic_byte3": 1,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 1,
+    "flash_dev": 7,
+    "sig_type": 1,
+    "load_addr": 1879072768,
+    "file_len": 6992,
+    "flash_end": 9040,
+    "offset_field": 320,
+    "sig_len": 32,
+    "jump_offset": 320,
+    "entry": 1879073088,
+    "attr": 1,
+    "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 01 00 07 01 00 60 00 70 50 1b 00 00 ff ff ff ff 40 01 00 00 20 00 00 00 40 01 00 00 01 00 00 00",
+    "chain": [
+     {
+      "off": 2048,
+      "id": 1,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     },
+     {
+      "off": 2104,
+      "id": 3,
+      "size": 100,
+      "typeword": 7,
+      "preview": "4d 4d 4d 03 64 00 07 00 02 00 00 00 b8 0b 00 00"
+     },
+     {
+      "off": 2204,
+      "id": 1,
+      "size": 12,
+      "typeword": 1,
+      "preview": "4d 4d 4d 01 0c 00 01 00 01 00 00 00 4d 4d 4d 01"
+     },
+     {
+      "off": 2216,
+      "id": 1,
+      "size": 28,
+      "typeword": 521,
+      "preview": "4d 4d 4d 01 1c 00 09 02 01 00 00 00 60 05 00 00"
+     },
+     {
+      "off": 2244,
+      "id": 5,
+      "size": 76,
+      "typeword": 257,
+      "preview": "4d 4d 4d 05 4c 00 01 01 05 00 00 00 00 00 00 01"
+     },
+     {
+      "off": 2320,
+      "id": 1,
+      "size": 48,
+      "typeword": 8,
+      "preview": "4d 4d 4d 01 30 00 08 00 03 00 00 00 4d 54 4b 00"
+     }
+    ],
+    "chain_end": 2368
+   },
+   {
+    "flash_off": 9216,
+    "va": 268444672,
+    "magic_byte3": 1,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 2,
+    "flash_dev": 7,
+    "sig_type": 1,
+    "load_addr": 268444672,
+    "file_len": 31344,
+    "flash_end": 40560,
+    "offset_field": 96,
+    "sig_len": 32,
+    "jump_offset": 96,
+    "entry": 268444768,
+    "attr": 3,
+    "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 02 00 07 01 00 24 00 10 70 7a 00 00 ff ff ff ff 60 00 00 00 20 00 00 00 60 00 00 00 03 00 00 00",
+    "chain": [
+     {
+      "off": 9216,
+      "id": 1,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     },
+     {
+      "off": 9272,
+      "id": 1,
+      "size": 12,
+      "typeword": 1,
+      "preview": "4d 4d 4d 01 0c 00 01 00 00 00 00 00 4d 4d 4d 01"
+     },
+     {
+      "off": 9284,
+      "id": 1,
+      "size": 28,
+      "typeword": 521,
+      "preview": "4d 4d 4d 01 1c 00 09 02 01 00 00 00 60 05 00 00"
+     }
+    ],
+    "chain_end": 9312
+   },
+   {
+    "flash_off": 40960,
+    "va": 268476416,
+    "magic_byte3": 1,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 256,
+    "flash_dev": 7,
+    "sig_type": 0,
+    "load_addr": 268476416,
+    "file_len": 591764,
+    "flash_end": 632724,
+    "offset_field": 1456,
+    "sig_len": 0,
+    "jump_offset": 1456,
+    "entry": 268477872,
+    "attr": 3,
+    "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 00 01 07 00 00 a0 00 10 94 07 09 00 ff ff ff ff b0 05 00 00 00 00 00 00 b0 05 00 00 03 00 00 00",
+    "chain": [
+     {
+      "off": 40960,
+      "id": 1,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     },
+     {
+      "off": 41016,
+      "id": 2,
+      "size": 304,
+      "typeword": 512,
+      "preview": "4d 4d 4d 02 30 01 00 02 55 4d 45 4f 58 36 31 44"
+     },
+     {
+      "off": 41320,
+      "id": 1,
+      "size": 124,
+      "typeword": 519,
+      "preview": "4d 4d 4d 01 7c 00 07 02 00 00 00 00 00 00 00 00"
+     },
+     {
+      "off": 41444,
+      "id": 2,
+      "size": 32,
+      "typeword": 526,
+      "preview": "4d 4d 4d 02 20 00 0e 02 00 00 00 00 00 00 00 00"
+     },
+     {
+      "off": 41476,
+      "id": 1,
+      "size": 32,
+      "typeword": 527,
+      "preview": "4d 4d 4d 01 20 00 0f 02 05 00 00 00 00 00 00 06"
+     },
+     {
+      "off": 41508,
+      "id": 1,
+      "size": 76,
+      "typeword": 258,
+      "preview": "4d 4d 4d 01 4c 00 02 01 01 00 00 00 06 00 00 00"
+     },
+     {
+      "off": 41584,
+      "id": 1,
+      "size": 832,
+      "typeword": 259,
+      "preview": "4d 4d 4d 01 40 03 03 01 02 00 00 00 06 00 00 00"
+     }
+    ],
+    "chain_end": 42416
+   },
+   {
+    "flash_off": 633748,
+    "va": 269069204,
+    "magic_byte3": 1,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 264,
+    "flash_dev": 7,
+    "sig_type": 0,
+    "load_addr": 269069204,
+    "file_len": 2253104,
+    "flash_end": 2886852,
+    "offset_field": 56,
+    "sig_len": 0,
+    "jump_offset": 0,
+    "entry": 269069204,
+    "attr": 3,
+    "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 08 01 07 00 94 ab 09 10 30 61 22 00 ff ff ff ff 38 00 00 00 00 00 00 00 00 00 00 00 03 00 00 00",
+    "chain": [
+     {
+      "off": 633748,
+      "id": 1,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     }
+    ],
+    "chain_end": 633804
+   }
+  ],
+  "secondary": {
+   "flash_off": 633748,
+   "va": 269069204,
+   "magic_byte3": 1,
+   "size_field": 56,
+   "file_ver": 1,
+   "file_type": 264,
+   "flash_dev": 7,
+   "sig_type": 0,
+   "load_addr": 269069204,
+   "file_len": 2253104,
+   "flash_end": 2886852,
+   "offset_field": 56,
+   "sig_len": 0,
+   "jump_offset": 0,
+   "entry": 269069204,
+   "attr": 3,
+   "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 08 01 07 00 94 ab 09 10 30 61 22 00 ff ff ff ff 38 00 00 00 00 00 00 00 00 00 00 00 03 00 00 00",
+   "chain": [
+    {
+     "off": 633748,
+     "id": 1,
+     "size": 56,
+     "typeword": 0,
+     "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+    }
+   ],
+   "chain_end": 633804
+  },
+  "primary": {
+   "flash_off": 40960,
+   "va": 268476416,
+   "magic_byte3": 1,
+   "size_field": 56,
+   "file_ver": 1,
+   "file_type": 256,
+   "flash_dev": 7,
+   "sig_type": 0,
+   "load_addr": 268476416,
+   "file_len": 591764,
+   "flash_end": 632724,
+   "offset_field": 1456,
+   "sig_len": 0,
+   "jump_offset": 1456,
+   "entry": 268477872,
+   "attr": 3,
+   "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 00 01 07 00 00 a0 00 10 94 07 09 00 ff ff ff ff b0 05 00 00 00 00 00 00 b0 05 00 00 03 00 00 00",
+   "chain": [
+    {
+     "off": 40960,
+     "id": 1,
+     "size": 56,
+     "typeword": 0,
+     "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+    },
+    {
+     "off": 41016,
+     "id": 2,
+     "size": 304,
+     "typeword": 512,
+     "preview": "4d 4d 4d 02 30 01 00 02 55 4d 45 4f 58 36 31 44"
+    },
+    {
+     "off": 41320,
+     "id": 1,
+     "size": 124,
+     "typeword": 519,
+     "preview": "4d 4d 4d 01 7c 00 07 02 00 00 00 00 00 00 00 00"
+    },
+    {
+     "off": 41444,
+     "id": 2,
+     "size": 32,
+     "typeword": 526,
+     "preview": "4d 4d 4d 02 20 00 0e 02 00 00 00 00 00 00 00 00"
+    },
+    {
+     "off": 41476,
+     "id": 1,
+     "size": 32,
+     "typeword": 527,
+     "preview": "4d 4d 4d 01 20 00 0f 02 05 00 00 00 00 00 00 06"
+    },
+    {
+     "off": 41508,
+     "id": 1,
+     "size": 76,
+     "typeword": 258,
+     "preview": "4d 4d 4d 01 4c 00 02 01 01 00 00 00 06 00 00 00"
+    },
+    {
+     "off": 41584,
+     "id": 1,
+     "size": 832,
+     "typeword": 259,
+     "preview": "4d 4d 4d 01 40 03 03 01 02 00 00 00 06 00 00 00"
+    }
+   ],
+   "chain_end": 42416
+  },
+  "primary_flash_range": [
+   40960,
+   632724
+  ],
+  "primary_entry_flash": 42416,
+  "maui_info_strings": [
+   {
+    "off": 41024,
+    "str": "UMEOX61D_BT_11C_PCB01_gprs_MT6261_S00.WF05X_COB-7735S-ZJD-QCY-HLC-V08_143-20191101.bin"
+   },
+   {
+    "off": 41152,
+    "str": "WF05X_COB-7735S-ZJD-QCY-HLC-V08.143-20191101"
+   },
+   {
+    "off": 41024,
+    "str": "UMEOX61D_BT_11C_PCB01_gprs_MT6261_S00.WF05X_COB-7735S-ZJD-QCY-HLC-V08_143-20191101.bin"
+   },
+   {
+    "off": 41152,
+    "str": "WF05X_COB-7735S-ZJD-QCY-HLC-V08.143-20191101"
+   }
+  ],
+  "flash_info_ftl": {
+   "sub_off": 41320,
+   "ftl_start": 2899968,
+   "ftl_size": 245760
+  },
+  "rominfo_off": 43200,
+  "rominfo_strings": [
+   {
+    "off": 43200,
+    "str": "MTK_ROMINFO_v09"
+   },
+   {
+    "off": 43216,
+    "str": "UMEOX61D_BT_11C_PCB01_GPRS_MT6261_S00.WF05X_COB-7735S-ZJD-QCY-HLC-V08_143-20191101.BIN"
+   },
+   {
+    "off": 43344,
+    "str": "WF05X_COB-7735S-ZJD-QCY-HLC-V08.143-20191101"
+   }
+  ],
+  "build_no_contexts": [
+   {
+    "off": 589724,
+    "ctx": "05X_COB-7735S-ZJD-QCY-HLC-V08.143-20191101"
+   }
+  ],
+  "secondary_info": {
+   "body_off": 633804,
+   "words": [
+    "0x1009ab94",
+    "0x1009abe0",
+    "0x101a49dc",
+    "0x101ca348",
+    "0x101d7d5c",
+    "0x1",
+    "0x3",
+    "0x18",
+    "0x109de4",
+    "0x0",
+    "0x1e8038"
+   ],
+   "chunk1_packed": 1088996,
+   "chunk1_unpacked": 1998904,
+   "chunk1_lzma_off": 633848,
+   "dcmg_off": 1876808,
+   "dcmg_va": 270312264,
+   "alice_off": 1932636,
+   "alice_va": 270368092,
+   "dcmg_count": 5,
+   "dcmg_entries": [
+    {
+     "i": 0,
+     "flags4": "02010202",
+     "dest": 4030630720,
+     "unpacked": 9076,
+     "packed": 6314,
+     "src_off": 260
+    },
+    {
+     "i": 1,
+     "flags4": "0c01050b",
+     "dest": 4030594112,
+     "unpacked": 29480,
+     "packed": 16046,
+     "src_off": 6588
+    },
+    {
+     "i": 2,
+     "flags4": "00010a2c",
+     "dest": 4028102688,
+     "unpacked": 24008,
+     "packed": 16597,
+     "src_off": 22648
+    },
+    {
+     "i": 3,
+     "flags4": "01010101",
+     "dest": 4030624544,
+     "unpacked": 5932,
+     "packed": 3780,
+     "src_off": 39260
+    },
+    {
+     "i": 4,
+     "flags4": "0d01050c",
+     "dest": 4030594112,
+     "unpacked": 21612,
+     "packed": 12764,
+     "src_off": 43052
+    }
+   ],
+   "dcmg_string_hits": [
+    {
+     "dcmg_entry": 2,
+     "needle": "stack_init_tasks",
+     "off": 797
+    },
+    {
+     "dcmg_entry": 2,
+     "needle": "cc_base_timer",
+     "off": 20880
+    },
+    {
+     "dcmg_entry": 2,
+     "needle": "RAC_Base_Timer",
+     "off": 18980
+    }
+   ],
+   "alice_slice_len": 954216
+  },
+  "panel_primary": [
+   {
+    "needle": "7735",
+    "off": 41072,
+    "ctx": "B01_gprs_MT6261_S00.WF05X_COB-7735S-ZJD-QCY-HLC-V08_143-20191101.bin"
+   },
+   {
+    "needle": "7735",
+    "off": 41162,
+    "ctx": ""
+   },
+   {
+    "needle": "7735",
+    "off": 43264,
+    "ctx": "B01_GPRS_MT6261_S00.WF05X_COB-7735S-ZJD-QCY-HLC-V08_143-20191101.BIN"
+   },
+   {
+    "needle": "7735",
+    "off": 43354,
+    "ctx": ""
+   },
+   {
+    "needle": "7735",
+    "off": 589672,
+    "ctx": ""
+   },
+   {
+    "needle": "7735",
+    "off": 625434,
+    "ctx": ""
+   },
+   {
+    "needle": "7735",
+    "off": 625542,
+    "ctx": ""
+   }
+  ],
+  "task_table": {
+   "found": false,
+   "note": "No 24B task-config table / task-name strings / F0F0F0F0 sentinel in primary (see REPORT \u00a7U8 searches)"
+  }
+ },
+ "kidswatch": {
+  "path": "/tmp/opencode/sweep/kidswatch.bin",
+  "size": 4194304,
+  "sha256": "464b924e6685ac49c93165567490581d7f22cec48d0b323ae3c8358398f2ad48",
+  "sf_boot": "SF_BOOT\u0000",
+  "brlyt": {
+   "ver": 1,
+   "boot_region_size": 2048,
+   "main_region_end": 40804,
+   "descriptors": [
+    {
+     "flash_dev": 7,
+     "file_type": 1,
+     "start": 2048,
+     "end": 9780,
+     "flag": 1
+    },
+    {
+     "flash_dev": 7,
+     "file_type": 2,
+     "start": 10240,
+     "end": 40804,
+     "flag": 0
+    }
+   ]
+  },
+  "gfh_components": [
+   {
+    "flash_off": 2048,
+    "va": 268437504,
+    "magic_byte3": 1,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 1,
+    "flash_dev": 7,
+    "sig_type": 1,
+    "load_addr": 1879072768,
+    "file_len": 7732,
+    "flash_end": 9780,
+    "offset_field": 320,
+    "sig_len": 32,
+    "jump_offset": 320,
+    "entry": 1879073088,
+    "attr": 1,
+    "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 01 00 07 01 00 60 00 70 34 1e 00 00 ff ff ff ff 40 01 00 00 20 00 00 00 40 01 00 00 01 00 00 00",
+    "chain": [
+     {
+      "off": 2048,
+      "id": 1,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     },
+     {
+      "off": 2104,
+      "id": 3,
+      "size": 100,
+      "typeword": 7,
+      "preview": "4d 4d 4d 03 64 00 07 00 02 00 00 00 b8 0b 00 00"
+     },
+     {
+      "off": 2204,
+      "id": 1,
+      "size": 12,
+      "typeword": 1,
+      "preview": "4d 4d 4d 01 0c 00 01 00 01 00 00 00 4d 4d 4d 01"
+     },
+     {
+      "off": 2216,
+      "id": 1,
+      "size": 28,
+      "typeword": 521,
+      "preview": "4d 4d 4d 01 1c 00 09 02 01 00 00 00 60 05 00 00"
+     },
+     {
+      "off": 2244,
+      "id": 5,
+      "size": 76,
+      "typeword": 257,
+      "preview": "4d 4d 4d 05 4c 00 01 01 05 00 00 00 00 00 00 01"
+     },
+     {
+      "off": 2320,
+      "id": 1,
+      "size": 48,
+      "typeword": 8,
+      "preview": "4d 4d 4d 01 30 00 08 00 03 00 00 00 4d 54 4b 00"
+     }
+    ],
+    "chain_end": 2368
+   },
+   {
+    "flash_off": 10240,
+    "va": 268445696,
+    "magic_byte3": 1,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 2,
+    "flash_dev": 7,
+    "sig_type": 1,
+    "load_addr": 268445696,
+    "file_len": 30564,
+    "flash_end": 40804,
+    "offset_field": 96,
+    "sig_len": 32,
+    "jump_offset": 96,
+    "entry": 268445792,
+    "attr": 3,
+    "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 02 00 07 01 00 28 00 10 64 77 00 00 ff ff ff ff 60 00 00 00 20 00 00 00 60 00 00 00 03 00 00 00",
+    "chain": [
+     {
+      "off": 10240,
+      "id": 1,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     },
+     {
+      "off": 10296,
+      "id": 1,
+      "size": 12,
+      "typeword": 1,
+      "preview": "4d 4d 4d 01 0c 00 01 00 00 00 00 00 4d 4d 4d 01"
+     },
+     {
+      "off": 10308,
+      "id": 1,
+      "size": 28,
+      "typeword": 521,
+      "preview": "4d 4d 4d 01 1c 00 09 02 01 00 00 00 60 05 00 00"
+     }
+    ],
+    "chain_end": 10336
+   },
+   {
+    "flash_off": 40960,
+    "va": 268476416,
+    "magic_byte3": 1,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 256,
+    "flash_dev": 7,
+    "sig_type": 0,
+    "load_addr": 268476416,
+    "file_len": 1168248,
+    "flash_end": 1209208,
+    "offset_field": 1456,
+    "sig_len": 0,
+    "jump_offset": 1456,
+    "entry": 268477872,
+    "attr": 3,
+    "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 00 01 07 00 00 a0 00 10 78 d3 11 00 ff ff ff ff b0 05 00 00 00 00 00 00 b0 05 00 00 03 00 00 00",
+    "chain": [
+     {
+      "off": 40960,
+      "id": 1,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     },
+     {
+      "off": 41016,
+      "id": 2,
+      "size": 304,
+      "typeword": 512,
+      "preview": "4d 4d 4d 02 30 01 00 02 47 50 4c 55 53 36 31 41"
+     },
+     {
+      "off": 41320,
+      "id": 1,
+      "size": 124,
+      "typeword": 519,
+      "preview": "4d 4d 4d 01 7c 00 07 02 00 00 00 00 00 00 00 00"
+     },
+     {
+      "off": 41444,
+      "id": 2,
+      "size": 32,
+      "typeword": 526,
+      "preview": "4d 4d 4d 02 20 00 0e 02 00 00 00 00 00 00 00 00"
+     },
+     {
+      "off": 41476,
+      "id": 1,
+      "size": 32,
+      "typeword": 527,
+      "preview": "4d 4d 4d 01 20 00 0f 02 05 00 00 00 00 00 00 06"
+     },
+     {
+      "off": 41508,
+      "id": 1,
+      "size": 76,
+      "typeword": 258,
+      "preview": "4d 4d 4d 01 4c 00 02 01 01 00 00 00 06 00 00 00"
+     },
+     {
+      "off": 41584,
+      "id": 1,
+      "size": 832,
+      "typeword": 259,
+      "preview": "4d 4d 4d 01 40 03 03 01 02 00 00 00 06 00 00 00"
+     }
+    ],
+    "chain_end": 42416
+   },
+   {
+    "flash_off": 1210232,
+    "va": 269645688,
+    "magic_byte3": 1,
+    "size_field": 56,
+    "file_ver": 1,
+    "file_type": 264,
+    "flash_dev": 7,
+    "sig_type": 0,
+    "load_addr": 269645688,
+    "file_len": 2691408,
+    "flash_end": 3901640,
+    "offset_field": 56,
+    "sig_len": 0,
+    "jump_offset": 0,
+    "entry": 269645688,
+    "attr": 3,
+    "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 08 01 07 00 78 77 12 10 50 11 29 00 ff ff ff ff 38 00 00 00 00 00 00 00 00 00 00 00 03 00 00 00",
+    "chain": [
+     {
+      "off": 1210232,
+      "id": 1,
+      "size": 56,
+      "typeword": 0,
+      "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+     }
+    ],
+    "chain_end": 1210288
+   }
+  ],
+  "secondary": {
+   "flash_off": 1210232,
+   "va": 269645688,
+   "magic_byte3": 1,
+   "size_field": 56,
+   "file_ver": 1,
+   "file_type": 264,
+   "flash_dev": 7,
+   "sig_type": 0,
+   "load_addr": 269645688,
+   "file_len": 2691408,
+   "flash_end": 3901640,
+   "offset_field": 56,
+   "sig_len": 0,
+   "jump_offset": 0,
+   "entry": 269645688,
+   "attr": 3,
+   "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 08 01 07 00 78 77 12 10 50 11 29 00 ff ff ff ff 38 00 00 00 00 00 00 00 00 00 00 00 03 00 00 00",
+   "chain": [
+    {
+     "off": 1210232,
+     "id": 1,
+     "size": 56,
+     "typeword": 0,
+     "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+    }
+   ],
+   "chain_end": 1210288
+  },
+  "primary": {
+   "flash_off": 40960,
+   "va": 268476416,
+   "magic_byte3": 1,
+   "size_field": 56,
+   "file_ver": 1,
+   "file_type": 256,
+   "flash_dev": 7,
+   "sig_type": 0,
+   "load_addr": 268476416,
+   "file_len": 1168248,
+   "flash_end": 1209208,
+   "offset_field": 1456,
+   "sig_len": 0,
+   "jump_offset": 1456,
+   "entry": 268477872,
+   "attr": 3,
+   "header_bytes": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46 4f 00 00 00 01 00 00 00 00 01 07 00 00 a0 00 10 78 d3 11 00 ff ff ff ff b0 05 00 00 00 00 00 00 b0 05 00 00 03 00 00 00",
+   "chain": [
+    {
+     "off": 40960,
+     "id": 1,
+     "size": 56,
+     "typeword": 0,
+     "preview": "4d 4d 4d 01 38 00 00 00 46 49 4c 45 5f 49 4e 46"
+    },
+    {
+     "off": 41016,
+     "id": 2,
+     "size": 304,
+     "typeword": 512,
+     "preview": "4d 4d 4d 02 30 01 00 02 47 50 4c 55 53 36 31 41"
+    },
+    {
+     "off": 41320,
+     "id": 1,
+     "size": 124,
+     "typeword": 519,
+     "preview": "4d 4d 4d 01 7c 00 07 02 00 00 00 00 00 00 00 00"
+    },
+    {
+     "off": 41444,
+     "id": 2,
+     "size": 32,
+     "typeword": 526,
+     "preview": "4d 4d 4d 02 20 00 0e 02 00 00 00 00 00 00 00 00"
+    },
+    {
+     "off": 41476,
+     "id": 1,
+     "size": 32,
+     "typeword": 527,
+     "preview": "4d 4d 4d 01 20 00 0f 02 05 00 00 00 00 00 00 06"
+    },
+    {
+     "off": 41508,
+     "id": 1,
+     "size": 76,
+     "typeword": 258,
+     "preview": "4d 4d 4d 01 4c 00 02 01 01 00 00 00 06 00 00 00"
+    },
+    {
+     "off": 41584,
+     "id": 1,
+     "size": 832,
+     "typeword": 259,
+     "preview": "4d 4d 4d 01 40 03 03 01 02 00 00 00 06 00 00 00"
+    }
+   ],
+   "chain_end": 42416
+  },
+  "primary_flash_range": [
+   40960,
+   1209208
+  ],
+  "primary_entry_flash": 42416,
+  "maui_info_strings": [
+   {
+    "off": 41024,
+    "str": "GPLUS61A_11C_NX9_PCB01_gprs_MT6261_S00.YJ_MY658_COB_61D_JXD9307_SOS_XYX_RQ_V1_20180824.bin"
+   },
+   {
+    "off": 41152,
+    "str": "YJ_MY658_COB_61D_JXD9307_SOS_XYX_RQ_V1_20180824"
+   },
+   {
+    "off": 41024,
+    "str": "GPLUS61A_11C_NX9_PCB01_gprs_MT6261_S00.YJ_MY658_COB_61D_JXD9307_SOS_XYX_RQ_V1_20180824.bin"
+   },
+   {
+    "off": 41152,
+    "str": "YJ_MY658_COB_61D_JXD9307_SOS_XYX_RQ_V1_20180824"
+   }
+  ],
+  "flash_info_ftl": {
+   "sub_off": 41320,
+   "ftl_start": 3932160,
+   "ftl_size": 262144
+  },
+  "rominfo_off": 43200,
+  "rominfo_strings": [
+   {
+    "off": 43200,
+    "str": "MTK_ROMINFO_v09"
+   },
+   {
+    "off": 43216,
+    "str": "GPLUS61A_11C_NX9_PCB01_GPRS_MT6261_S00.YJ_MY658_COB_61D_JXD9307_SOS_XYX_RQ_V1_20180824.BIN"
+   },
+   {
+    "off": 43344,
+    "str": "YJ_MY658_COB_61D_JXD9307_SOS_XYX_RQ_V1_20180824"
+   }
+  ],
+  "build_no_contexts": [
+   {
+    "off": 1163119,
+    "ctx": "658_COB_61D_JXD9307_SOS_XYX_RQ_V1_20180824"
+   }
+  ],
+  "secondary_info": {
+   "body_off": 1210288,
+   "words": [
+    "0x10127778",
+    "0x101277c4",
+    "0x0",
+    "0x101aff90",
+    "0x101c5cb0",
+    "0x1",
+    "0x3",
+    "0x18",
+    "0x887b1",
+    "0x0",
+    "0x10bb80"
+   ],
+   "chunk1_packed": 559025,
+   "chunk1_unpacked": 1096576,
+   "chunk1_lzma_off": 1210332,
+   "dcmg_off": 1769360,
+   "dcmg_va": 270204816,
+   "alice_off": 1858736,
+   "alice_va": 270294192,
+   "dcmg_count": 18,
+   "dcmg_entries": [
+    {
+     "i": 0,
+     "flags4": "02010202",
+     "dest": 4030610368,
+     "unpacked": 9108,
+     "packed": 6320,
+     "src_off": 520
+    },
+    {
+     "i": 1,
+     "flags4": "22010921",
+     "dest": 4030619776,
+     "unpacked": 5620,
+     "packed": 3533,
+     "src_off": 6852
+    },
+    {
+     "i": 2,
+     "flags4": "21010920",
+     "dest": 4030619776,
+     "unpacked": 1596,
+     "packed": 1268,
+     "src_off": 10400
+    },
+    {
+     "i": 3,
+     "flags4": "27010926",
+     "dest": 4030619776,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 11680
+    },
+    {
+     "i": 4,
+     "flags4": "1f01091e",
+     "dest": 4030619776,
+     "unpacked": 19292,
+     "packed": 12739,
+     "src_off": 11756
+    },
+    {
+     "i": 5,
+     "flags4": "0c01050b",
+     "dest": 4030579936,
+     "unpacked": 29504,
+     "packed": 16065,
+     "src_off": 24508
+    },
+    {
+     "i": 6,
+     "flags4": "2a010929",
+     "dest": 4030619776,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 40588
+    },
+    {
+     "i": 7,
+     "flags4": "2b01092a",
+     "dest": 4030619776,
+     "unpacked": 6136,
+     "packed": 4210,
+     "src_off": 40664
+    },
+    {
+     "i": 8,
+     "flags4": "2c01092b",
+     "dest": 4030619776,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 44888
+    },
+    {
+     "i": 9,
+     "flags4": "24010923",
+     "dest": 4030619776,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 44964
+    },
+    {
+     "i": 10,
+     "flags4": "00010a2c",
+     "dest": 4028430592,
+     "unpacked": 26552,
+     "packed": 17802,
+     "src_off": 45040
+    },
+    {
+     "i": 11,
+     "flags4": "26010925",
+     "dest": 4030619776,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 62856
+    },
+    {
+     "i": 12,
+     "flags4": "28010927",
+     "dest": 4030619776,
+     "unpacked": 2064,
+     "packed": 1452,
+     "src_off": 62932
+    },
+    {
+     "i": 13,
+     "flags4": "29010928",
+     "dest": 4030619776,
+     "unpacked": 18588,
+     "packed": 11945,
+     "src_off": 64396
+    },
+    {
+     "i": 14,
+     "flags4": "25010924",
+     "dest": 4030619776,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 76356
+    },
+    {
+     "i": 15,
+     "flags4": "23010922",
+     "dest": 4030619776,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 76432
+    },
+    {
+     "i": 16,
+     "flags4": "2001091f",
+     "dest": 4030619776,
+     "unpacked": 44,
+     "packed": 62,
+     "src_off": 76508
+    },
+    {
+     "i": 17,
+     "flags4": "0d01050c",
+     "dest": 4030579936,
+     "unpacked": 21644,
+     "packed": 12780,
+     "src_off": 76584
+    }
+   ],
+   "dcmg_string_hits": [
+    {
+     "dcmg_entry": 10,
+     "needle": "stack_init_tasks",
+     "off": 15753
+    },
+    {
+     "dcmg_entry": 10,
+     "needle": "cc_base_timer",
+     "off": 23256
+    },
+    {
+     "dcmg_entry": 10,
+     "needle": "RAC_Base_Timer",
+     "off": 21352
+    }
+   ],
+   "alice_slice_len": 2042904
+  },
+  "panel_primary": [
+   {
+    "needle": "JXD9307",
+    "off": 41080,
+    "ctx": "s_MT6261_S00.YJ_MY658_COB_61D_JXD9307_SOS_XYX_RQ_V1_20180824.bin"
+   },
+   {
+    "needle": "JXD9307",
+    "off": 41169,
+    "ctx": ""
+   },
+   {
+    "needle": "JXD9307",
+    "off": 43272,
+    "ctx": "S_MT6261_S00.YJ_MY658_COB_61D_JXD9307_SOS_XYX_RQ_V1_20180824.BIN"
+   },
+   {
+    "needle": "JXD9307",
+    "off": 43361,
+    "ctx": ""
+   },
+   {
+    "needle": "JXD9307",
+    "off": 416825,
+    "ctx": ""
+   },
+   {
+    "needle": "JXD9307",
+    "off": 416933,
+    "ctx": ""
+   },
+   {
+    "needle": "JXD9307",
+    "off": 417041,
+    "ctx": ""
+   },
+   {
+    "needle": "JXD9307",
+    "off": 417149,
+    "ctx": ""
+   },
+   {
+    "needle": "JXD9307",
+    "off": 417257,
+    "ctx": ""
+   },
+   {
+    "needle": "JXD9307",
+    "off": 1163071,
+    "ctx": ""
+   },
+   {
+    "needle": "JXD9307",
+    "off": 1201621,
+    "ctx": ""
+   },
+   {
+    "needle": "JXD9307",
+    "off": 1201729,
+    "ctx": ""
+   }
+  ],
+  "task_table": {
+   "hdr_off": 414164,
+   "hdr_len": 24,
+   "table_off": 414188,
+   "count": 105,
+   "hdr_bytes": "01 00 00 00 69 00 00 00 ad 00 00 00 36 62 33 02 05 1c 28 31 41 00 00 00",
+   "hdr_va": 268849620,
+   "table_va": 268849644,
+   "table_end": 416708,
+   "after_bytes": "01 01 00 00 00 04 00 00 09 2a 01 10 a1 98 11 10 02 01 01 00 00 04 00 00 9d 45 01 10 a9 98 11 10",
+   "created_count": 44,
+   "created_names": [
+    "NVRAM",
+    "TST",
+    "TR",
+    "IDLR",
+    "RATCM",
+    "RATDM",
+    "MM",
+    "CC",
+    "CISS",
+    "SMS",
+    "SIM",
+    "L4",
+    "RR",
+    "REASM",
+    "SNDCP",
+    "SM",
+    "LLC",
+    "CAL",
+    "CAL_LOW",
+    "L1",
+    "FMR",
+    "DRVKBD",
+    "DRVBMT",
+    "AUX",
+    "USB",
+    "BRT",
+    "AUDIO",
+    "L1AUDIO_SPH_SRV",
+    "VSRC",
+    "FT",
+    "FTC",
+    "FMT",
+    "GDI",
+    "MMI",
+    "ABM",
+    "TCPIP",
+    "SOC",
+    "GDC",
+    "GDD",
+    "UDX",
+    "MED",
+    "VIDEO",
+    "IDLE",
+    "BT"
+   ]
+  }
+ },
+ "_lava_verify_vs_inventory": {
+  "inventory_rows": 108,
+  "mismatches": []
+ },
+ "_alice_decompressed": {
+  "u8clone": {
+   "path": "/tmp/opencode/re2/xdump/u8alice/alice-py.bin",
+   "size": 1192908,
+   "sha256": "3760e4ec53a4b8725a7f077287dc3f1cb3506086c62733156b48779229a5e2ee",
+   "string_hits": {
+    "LLC_ACK_TIMER": [
+     "0x4770"
+    ],
+    "SND_TIMER": [
+     "0x25c8"
+    ],
+    "SM_TIMER": [
+     "0x23b0"
+    ]
+   }
+  },
+  "kidswatch": {
+   "path": "/tmp/opencode/re2/xdump/kidsalice/alice-py.bin",
+   "size": 2515212,
+   "sha256": "0b323541198c4fcbf9351b8f92d24cc33797fa8a71cfa709922df24705bcd721",
+   "string_hits": {
+    "LLC_ACK_TIMER": [
+     "0x5908"
+    ],
+    "SND_TIMER": [
+     "0x33b4"
+    ],
+    "SM_TIMER": [
+     "0x319c"
+    ]
+   }
+  },
+  "nokia150": {
+   "path": "/tmp/opencode/re2/xdump/nokiaalice/alice-py.bin",
+   "size": 2583592,
+   "sha256": "9248926116c353993a1b93314ab6291fd5d1dac7a3d3548a80c5475a2d704bf8",
+   "string_hits": {
+    "stack_init_tasks": [
+     "0x1129",
+     "0x115d"
+    ],
+    "RAC_Base_Timer": [
+     "0x65e4"
+    ],
+    "cc_base_timer": [
+     "0x4ed0"
+    ]
+   }
+  },
+  "lava": {
+   "path": "/tmp/opencode/re_work/alice2_islands/alice2_decomp_translated.bin",
+   "size": 1571040,
+   "sha256": "f236ca9051d8926e1c742ed9d74354c69e48767b1cd3cd7690ce6b408b404fcf",
+   "string_hits": {
+    "stack_init_tasks": [
+     "0x699",
+     "0x6cd"
+    ],
+    "RAC_Base_Timer": [
+     "0x4b6c"
+    ],
+    "cc_base_timer": [
+     "0x3c00"
+    ],
+    "GC6133": [
+     "0x65acc"
+    ]
+   }
+  }
+ }
+}

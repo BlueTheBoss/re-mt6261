@@ -340,8 +340,8 @@ in SRAM (`0x70008BAC`, never-returning BLX + inline tables).
   `sddma <lba> [chan] [ctrl]` console comparing DMA vs PIO FNV — but production reads still
   use PIO: chan-2 arming timed out CMD17 at accept on HW (suspect channel programming/layout
   vs stock ctx). DMA promotion awaits the `sddma match=1` HW verdict + transcription of MSDC
-  cmd construction `0x10011D20` / DMA start `0x10039DA4`. FAT32 support is **root-directory,
-  read-only, 512 B-head only** (see §7).
+  cmd construction `0x10011D20` / DMA start `0x10039DA4`. FAT32 support is **read-only** with
+  chain-walking range reads (subdir browsing, HEX/Reader; see §7).
 - **Audio:** AFE base **`0x82CD0000` wins on HW** (P7; `0x82CE0000` stock refs are another/dead
   block); PMU speaker amp works in custom FW; full PCM/DAC path needs stock DSP/ABB setup.
 - **FM:** internal FSPI @`0xA0260000` (no external chip); transport + 31-entry init table
@@ -375,15 +375,15 @@ SRAM-resident SFI probe — settings persistence is RAM-only until HW-proven.
 **File reader/management — current state (2026-12-13, in-tree):**
 
 - *SD/FAT32 (`hal/sd.c` + Files UI):* mount parses MBR-or-VBR + BPB validation, then lists
-  **root directory only, max 12 files** (`SD_MAX_ROOT_FILES`), 8.3 names (LFN/volume/deleted
+  **max 12 files** (`SD_MAX_ROOT_FILES`), 8.3 or assembled LFN names (volume/deleted
   entries skipped), `size/first_clus/is_dir` captured. `sd_read_file_head()` reads **only the
   first 512 B sector of the first cluster**, and the HEX inspector and `.TXT` Reader still
   use it, so those two work on the first 512 B of a file only (Reader footer shows true file
   size; content past 512 B is unreachable there). The HAL now also has chain-walking
   streaming reads (`sd_fat_next_clus`, `sd_open_clus/path`, `sd_read_next_sector`,
-  `sd_seek_sector`; FAT sector cached in PSRAM), used by the WAV player. No subdirectories
-  (UI toast `DIR (ROOT ONLY)`), no FAT12/16-on-SD, no writes at all (no CMD24/FAT updates),
-  no streaming/offset-read API, no delete/rename/mkdir/copy. Files scene: 7-row scrolling
+  `sd_seek_sector`; FAT sector cached in PSRAM), used by the WAV player, HEX/Reader
+  range reads and the Files subdirectory browser. No FAT12/16-on-SD. CMD24 writes
+  exist for Delete and Save Log (HW verdict pending); no rename/mkdir/copy. Files scene: 7-row scrolling
   list with DIR/BIN tags + sizes; activate → HEX inspector; Reader scene filters root `.TXT`.
 - *Internal FTL/FAT12 (`hal/nor.c`, read-only):* `nor_ftl_read_file(path,out,max,&size,&fnv,&nz)`
   — builds a logical-sector map from the 73 FTL block headers (types `39/3D/7D/BD`, newest-seq wins,
@@ -393,7 +393,9 @@ SRAM-resident SFI probe — settings persistence is RAM-only until HW-proven.
   against `dump.bin`; on-device use so far is console-only (`btnvr`, `nor`) — **no Files-UI
   browsing of internal storage**, and no FTL writes/GC/repair (mount `0x10021B20` cluster
   §3.3 remains untranscribed). Stock FTL semantics (`MP0C_003` phonebook/SMS stores etc.)
-  still UNKNOWN beyond structure.
+  still UNKNOWN beyond structure. Host regression: `make -C firmware test-ftl` runs this
+  reader against `dump.bin` (MBR-aware BPB lookup, path walk, erased-sector semantics,
+  wrap-safe sequence compare).
 
 ---
 
@@ -567,7 +569,7 @@ The in-tree firmware is an **independent BareOS-style implementation driven by t
 stock-source recreation (stock UI/Nucleus/GSM bodies are not cloned; see §8 priorities).
 HW-verified: boot slot + GFH packing, RTC latch/battery cold-boot, clocks/MPLL `o0–o4`, LCD both
 panels + backlight, keypad, USB CDC console, AUXADC battery/charger, torch, SD PIO FAT32
-(root-dir list + 512 B head reads; DMA experiment via `sddma`, §7), internal FTL/FAT12
+(read-only; subdir browsing + range reads; DMA experiment via `sddma`, §7), internal FTL/FAT12
 read-only reader (`nor_ftl_read_file`, console-only), FreeRTOS scheduler (default ON, SWI
 freeze fixed), headset GPIO detect, audio amp beep/click, log + USB debug console v2
 (`lava_dbg.py`).

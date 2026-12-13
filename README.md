@@ -33,7 +33,11 @@ make -C firmware clean all
 # 2. All optional firmware variants
 make -C firmware build/fw_ram_sched.bin build/fw_superloop_gfh.bin build/fw_dump_gfh.bin
 
-# 3. Host UI simulator (compiles UI C sources + renders 79 PNG screenshots & contact sheet)
+# 2b. Host-side tests (no device): LFN assembler, A/B settings slots,
+#     FTL/FAT12 reader against the real dump.bin
+make -C firmware test-lfn test-cfg test-ftl
+
+# 3. Host UI simulator (compiles UI C sources + renders 90 PNG screenshots & contact sheet)
 make -C simulator clean run
 
 # 4. Interactive flasher TUI (SRAM test boot, NOR backup, XIP slot flash/restore)
@@ -67,10 +71,10 @@ python3 lava_dbg.py diag
 ### HAL Drivers (`firmware/hal/`)
 - **USB CDC (`usb_serial.c`):** Monotonic 32-bit wrapping `gpt4_now_ms()`, RX ring buffer with line reset recovery, ZLP termination on exact 64-byte IN transfers, EP0 `SENTSTALL`/`SENDSTALL`/ZLP fixes, and GPT4 timeouts under IRQ locks.
 - **IRQ controller (`irq.c`):** Fixed `swi_handler` return, masked unhandled IRQ sources to prevent level-triggered storms, acknowledged `LCD_INTSTAT`, removed blocking USB waits from `usb_isr()`, locked event queues, and decoupled `hal/irq.c` from FreeRTOS headers.
-- **Display & UI (`lcd.c`, `ui_core.c`, `ui_input.c`, `ui_power.c`, `ui_shell.c`):** `ST7735S`/`GC9106` panel init, `lcd_read_reg()` CS pacing, ISINK0–2 backlight clamping (`0..7`), band-by-band `lcd_set_window()` flush, aligned `lcd_dma_blit()` with `0x1001CA60` + `CLKGATE_CTL1_DMA` un-gate. Hybrid UI validated across 79 simulator shots: separated off-charge vs. low-battery shutdown, restored display/activity timer on off-charge exit, fixed T9 digits/`Abc`/repeat keys, lock-screen key forwarding, Home/Launcher/Settings/Tools/Hex Inspector glitches.
-- **SD / MSDC0 (`sd.c`):** Verified PIO FAT32 mount & sector reads (`div=32`, 4-slot MBR parsing, SDHC `CMD16` skip, unaligned `buf512`, GPT4 timeouts); fixed missing `CLKGATE_CTL1_DMA` un-gate and SDHC handling in `sd_read_sector_dma_ex()` (`sddma` verification command).
+- **Display & UI (`lcd.c`, `ui_core.c`, `ui_input.c`, `ui_power.c`, `ui_shell.c`):** `ST7735S`/`GC9106` panel init, `lcd_read_reg()` CS pacing, ISINK0–2 backlight clamping (`0..7`), band-by-band `lcd_set_window()` flush, aligned `lcd_dma_blit()` with `0x1001CA60` + `CLKGATE_CTL1_DMA` un-gate. Hybrid UI validated across 90 simulator shots: separated off-charge vs. low-battery shutdown, restored display/activity timer on off-charge exit, fixed T9 digits/`Abc`/repeat keys, lock-screen key forwarding, Home/Launcher/Settings/Tools/Hex Inspector glitches.
+- **SD / MSDC0 (`sd.c`):** Verified PIO FAT32 mount & sector reads (`div=32`, 4-slot MBR parsing, SDHC `CMD16` skip, unaligned `buf512`, GPT4 timeouts); fixed missing `CLKGATE_CTL1_DMA` un-gate and SDHC handling in `sd_read_sector_dma_ex()` (`sddma` verification command); added FAT chain-walking range reads (`sd_read_clus_range`) backing Files subdirectory browsing, whole-file HEX paging and sliding 4 KiB Reader windows; added the SD write path (CMD24 PIO + FAT/dirent updates) behind confirmed Delete / Rename / Save Log actions, plus Settings Format SD (HW verdict pending).
 - **Bluetooth (`btif.c`):** Added `btif_rx_pump()`, cumulative `rxtot` counter, per-chunk ACK wait in `bt_patch_download()`, erased-flash guard (`0xFFFFFFFF`), extracted stock 47-byte `LID79 (MP33_004)` defaults from `secmain.bin @ 0xF03697D0` (`bt_lid79_build_params()`), and exposed `btpatch [pump|down|seq]`.
-- **FM Radio (`fm.c`):** Transcribed the `ALICE_2` PMU `0xA0700A00/04/10/24/30` domain power-on/off sequence (`fm_power_enable()` / `fm_power_off()`), GPT4-timed FSPI ops, and exposed `fmprobe`.
+- **FM Radio (`fm.c`):** Transcribed the stock 31-entry init table and both CTRL tune streams, and corrected power to the VCAMA LDO (DCL id8, `0xA0700130`) with the stock power/reset/clock order (RE2); `fmprobe` now reads back the expected finals and reg62 health. Chip response is still HW-pending.
 - **Camera / HW I²C (`i2c.c`, `main.c`):** Fixed clock gate/GPT4 timeouts in `i2c_hw_*`, added `i2c_hw_probe_txrx()` and `cam10` (`probe_camera_cam10()`) with back-to-back `+0x0C` waveform sampling across slave `0x80`/`0x82`/`no_start` controls, and restored GPIO43/44 after scans so `LSRSTB` stays intact.
 - **Audio & FTL (`audio.c`, `nor.c`, `lapdm.c`, `log.c`):** Fixed PMU speaker amp EN-before-CON7 ordering and beep durations; transcribed `secmain.bin` AFE digital/DAC registers (`0x82CD0000` + `0xA0720060`) into `audio_afe_enable()` (`audafe`); built a read-only FTL + FAT12 reader (`nor_ftl_read_file()`, verified host-side against `dump.bin`, exposed via privacy-safe `btnvr`); fixed LAPDm `REJ`/`DISC`/`UA`/`DM` handling and IRQ-safe `os_log`.
 
@@ -85,17 +89,17 @@ python3 lava_dbg.py diag
 ### 1. Pending On-Device Hardware Probes (`fw_flash_gfh.bin` Ready)
 Flash `fw_flash_gfh.bin` and run these diagnostic commands one at a time via `python3 lava_dbg.py`:
 - **`cam10`:** Determine `I2C_STA0C` bit 15 busy/done waveform polarity and confirm `GC6133` (`0xBA`) / `GC6153` (`0x61:0x53`) presence vs. stuck-low SDA.
-- **`fmprobe`:** Confirm whether the new `0xA0700Axx` PMU power sequence wakes FM FSPI registers `0x60`/`0x64`/`0x84` and produces non-zero readbacks (with headset inserted as antenna).
-- **`btpatch down` / `btpatch` / `btnvr`:** Confirm whether BT RX emits Command Complete / script events after patch download, check whether `BTIF_CTRL=1` (RXIE) or DMA ch15/16 is required, and check if `MP33_004` exists in device FTL.
+- **`fmprobe`:** Confirm whether the VCAMA-LDO power sequence wakes FM FSPI and whether the expected finals + reg62 health read back (headset inserted as antenna).
+- **`btpatch down` / `btpatch` / `btnvr`:** Confirm whether BT RX emits Command Complete / script events after patch download and whether `BTIF_CTRL=1` (RXIE) or DMA ch15/16 is required. `MP33_004` is absent from this unit's FTL (RE2), so the sec-main defaults are used.
 - **`audafe 1`:** Verify AFE digital/DAC power-up (`0x82CD0000`) on real hardware.
 - **`sddma` / `panel`:** Confirm SD GDMA channel/control matching against PIO (`match=1`) and record the unit's physical panel ID (`0x89F0` vs `0x9108`) + GPIO47 strap.
 
 ### 2. Unimplemented Firmware Subsystems
-- **SPI NOR Erase / Program (`hal/nor.c`):** `nor_sector_erase()` and `nor_program()` intentionally stay disabled (`-1`), so settings/theme/date persistence in `ui_power.c` is RAM-only until an SRAM-resident `.ramfunc` SFI erase/program driver is written and proven on hardware.
+- **SPI NOR Erase / Program (`hal/nor.c`):** the SFI erase/program driver is implemented from the RE2-verified sequence (erase wrapper → DAL, EF7016 DFCONFIG) behind `NOR_WRITE_ENABLE` (default 0; enable with `make NOR_WRITE=1`). It executes from PSRAM (`.psram_text`, copied by `irq_init()`), so it costs no SRAM. Settings/theme/date persistence in `ui_power.c` stays RAM-only until the driver is proven on hardware.
 - **Bluetooth Host Stack & Patch Storage:** `bt_patch_download()` reads the 29 KB patch from stock XIP `0x1007C9E6` (needs bundling or streaming if that flash range is erased), and L2CAP/RFCOMM/HFP/A2DP/pairing/`@BT` persistence are not implemented.
 - **FM Tuning & Audio Routing:** Frequency tuning, RSSI seek, stereo/mono, and AFE/headset routing still need implementation on top of `fm_init()`.
 - **Camera Sensor Driver (`hal/camera.c`):** GC6133/GC6153 register init tables, CAM DMA capture, and viewfinder scene depend on `cam10` passing.
-- **PCM / Codec Playback:** Real WAV/MP3/AMR audio streaming via AFE + DSP DPRAM (`0x82200000`) is not implemented yet (currently tone/click synthesis only).
+- **PCM / Codec Playback:** The WAV PCM path (`hal/audio_pcm.c` + `services/audio_wav.c` + Music app) streams into DSP DPRAM (`0x82200000`), but the AFE/DSP verdict is HW-pending; MP3/AMR/AAC decoders are not implemented (tone/click synthesis remains the fallback).
 - **Cellular / GSM / SIM Stack (Largest Gap):**
   - No SIM ATR/APDU driver (`SIM`/`SIM_2`).
   - No L1/TDMA/DSP modem radio bring-up (`L1`/`L1_2`), no RR/MM/CC/SMS state machines (`lapdm.c` implements L2 framing/state standalone with no L1 air transport yet).

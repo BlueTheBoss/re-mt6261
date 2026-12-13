@@ -91,9 +91,13 @@ def validate_flash_image(path: Path) -> tuple[bool, str]:
         return False, f"{path.name} ({len(data)} B) exceeds safe slot (0x{FLASH_SLOT_MAX_LEN:x} B)."
     if data[:4] != b"MMM\x01" or data[8:17] != b"FILE_INFO":
         return False, f"{path.name} lacks GFH FILE_INFO header."
-    sig_type = data[0x17]
+    # FILE_INFO_v1 fields (docs/STOCK_RE.md §2): sig_type u8 @+0x1B,
+    # offset @+0x28, jump_offset @+0x30. (+0x17 is file_ver's top byte
+    # and +0x28 is `offset` -- both coincide numerically in the stock
+    # header, which is why the old check passed by luck.)
+    sig_type = data[0x1B]
     load_addr, file_len = struct.unpack_from("<II", data, 0x1C)
-    jump_off = struct.unpack_from("<I", data, 0x28)[0]
+    jump_off = struct.unpack_from("<I", data, 0x30)[0]
     if sig_type != 0:
         return False, f"Unexpected sig_type={sig_type} (expected 0)."
     if load_addr != 0x1000A000:

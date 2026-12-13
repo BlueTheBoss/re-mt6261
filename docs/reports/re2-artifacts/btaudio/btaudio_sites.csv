@@ -1,0 +1,55 @@
+task,va,image,file_off,role,evidence
+A1,0x10028700,prim,0x1e150,BTIF init (ring+DMA15/16+CIRQ38 setup),V: 1 BL caller @0x1002393E; pools CIRQ ptrs
+A1,0x10023938,prim,0x19388,BTIF init wrapper (strh power->[0xF0057970+2]; BL init),V
+A1,0x10030054,prim,0x25aa4,"BTIF TX drain (<=1B/call burst cap, CTRL=1 when drained)",V: BL @0x1002C244 only
+A1,0x1002FFB0,prim,0x25a00,"BTIF RX drain (PIO byte loop -> RX ring, tail-call ctx+0x4C fn)",V: BL @0x1002C254 only
+A1,0x1002C20C,prim,0x21c5c,CIRQ38 body (INTSTAT events 0/2/4/12 dispatch),V: 0 BL; pool ptrs in init
+A1,0x1002C270,prim,0x21cc0,CIRQ38 wrapper (mask check -> body via 0x1003FE9C/40A28),V: 0 BL; pool ptr in init
+A1,0x1002C1F0,prim,0x21c40,"GDMA ctrl preset ([0xA0071014]=0x48010,[0xA0070F14]=0x10)",V
+A1,0x1002C1A4,prim,0x21bf4,"DMA ch assign TX=16@[+0x50],RX=15@[+0x54] (ctx 0xF00946E4)",V
+A1,0x1002C1B4,prim,0x21c04,"GDMA ch setup (inst byte +0x2C, burst len 0x600/0x1C0)",V
+A1,0x102B2F50,alice,0x66750,"BT init (alloc 0x38, LID79 47B->buf+4, tick fn, powercore reg)",V: 0 BL; handler tbl prim
+A1,0x100BF6FC,prim,0xb514c,handler-table slot = alice BT init ptr (VA|1),V (data slot)
+A1,0x103054D8,alice,0xb8cd8,tick/PRNG patch fn (see A3),V: 2 BL callers
+A1,0x102CB478,alice,0x7ec78,ME walker (checker 0=adv/0x13=repeat/2=wait),V: 1 BL (thunk)
+A1,0x102BE542,alice,0x71d42,walker thunk (push; BL walker; pop) — handler-tbl entry,V
+A1,0x102CB518,alice,0x7ed18,transport-start (cursor=RAM tbl 0xF0058448; BX builder0),V: 0 BL; pool @0x102BE604
+A1,0x102BE724,alice,0x71f24,builder0 (plat==0x6601?0x0C03:0x1001),V: 0 BL (pair tbls)
+A2,0x102BEACC,alice,0x722cc,"script builder pair5 (idx/cursor in rec buf, FC1A tick overwrite)",V: pair-tbl only
+A2,0x102BEF18,alice,0x72718,"script checker (repeat until idx==11 via uidivmod(33,3))",V: pair-tbl only
+A2,0x102BEC28,alice,0x72428,"FCC4 patch builder (240B chunks, first4 zero, type latch)",V: pair-tbl only
+A2,0x102BEF7C,alice,0x7277c,FCC4 checker (CC+FCC4 -> 0x13 repeat; done -> 0 + reset off/type),V: pair-tbl only
+A2,0x102BED06,alice,0x72506,FCC4 source-select fn (SD+30skip vs flash 0x7228),V: 0 BL found (U: caller)
+A2,0x100BD458,prim,0xb2ea8,"ME pair table 13 pairs {builder,checker} (file data)",V
+A2,0x100BD4C8,prim,0xb2f18,ME pair table 11 pairs FCC4 variant (data),V
+A3,0x10066F40,prim,0x5c990,HCI script table 33B+FFFF (only copy in 3 images),V
+A3,0x102BEC0C,alice,0x7240c,script-tbl pool ptr in script builder,V
+A3,0x1007C9E6,dump,0x7c9e6,BT patch blob 29224B (also prim fileoff 0x72436),V
+A3,0xF03697D0,sec,0x101304,LID79 MP33_004 default record 47B,V
+A3,0x10037C40,prim,0x2d690,ARM veneer -> sec NVRAM read 0xF02F76D5,V
+A3,0x10037C30,prim,0x2d680,ARM veneer -> sec NVRAM write 0xF02C58C7 (via alice wrapper 0x1032EFC8),V
+A3,0x10036664,prim,0x2c0b4,PRNG seed (55-step LCG fill @0xF0165238),V
+A3,0x10036690,prim,0x2c0e0,PRNG step (lagged-Fibonacci indices mod 0x36),V
+A3,0x100336EC,prim,0x2913c,"ARM __aeabi_uidivmod (q=r0,r= r1)",V
+B1,0x10033D88,prim,0x297d8,AFE clock-mode apply (table @0xF036BAC0),V: 0 Thumb BL; sec veneer callers
+B1,0x10033DF0,prim,0x29840,"AFE table copy init (23 dwords loop, stride 92B)",V
+B1,0xF036BAC0,sec,0x1035f4,"AFE mode table 23x{u16 w0,u16 w1} RAM image",V
+B1,0xF02EAFA0,sec,0x82ad4,ARM veneer stub -> prim afeClock (0x10033D89),V: 10 BLX callers
+B2,0xF0302EBC,sec,0x9a9f0,AFE apply (on/sub) register writes,V: 4 BL callers
+B2,0xF02A5068,sec,0x3cb9c,route-state handler (ends 0xF02A5200 pop),V: 1 BL @0xF0305ABA
+B2,0xF0306FDC,sec,0x9eb10,"apply(1,0) caller + bit5-set pre-seq (speaker-up)",V
+B2,0xF02B6708,sec,0x4e23c,"apply(1,1) caller + gain bits9:6 @0x82CD0024",V
+B3,0xF00AC94C,sec,RAM/n/a,PcmSink ctx RAM (off/bank/count/state; gate @+0x2A via 0xF0096C pool),V (RAM)
+B3,0xF02CD554,sec,0x65088,"PcmSink copy (native u16, cb(0,4) on state)",V
+B3,0xF02CD5A0,sec,0x650d4,PcmSink silence-fill,V
+B3,0xF02CD5D4,sec,0x65108,mailbox status (0x82207C40/0x82207DC0 nibbles),V
+B3,0xF02CD60C,sec,0x65140,mailbox poke (RMW @0x82207C5A),V
+B3,0xF02CD526,sec,0x6505a,per-frame node dest-notify (same +0/+0xA layout),V
+B4,0x10028ADB,prim,0x1e52b,FALSE POSITIVE unaligned dword overlap in fn 0x10028AD8,V (disproven ref)
+B4,0x1003410C,prim,0x29b5c,pool slot 0x82200000 for native copy helpers (real),V
+B4,0x10033F22,prim,0x29972,native-order copy ->0x82100000 (no BL/pool caller found),S/U: dead?
+B4,0x10033F4A,prim,0x2999a,native-order copy ->0x82200000 (no BL/pool caller found),S/U: dead?
+B4,0x100BAF14,prim,0xb0964,"DSP bank table {base,len} pairs (island loader)",V (data)
+B5,0xF035D640,sec,0xf5174,"stream commit fn (mode-select bank 822/821, BE copy path)",V
+B5,0xF035D7B0,sec,0xf52e4,pool 0x82200000 (mode 6/0x1C),V
+B5,0xF035D7B4,sec,0xf52e8,pool 0x82100000 (else),V

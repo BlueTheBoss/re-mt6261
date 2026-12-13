@@ -17,6 +17,12 @@ RAM_CFLAGS := $(CFLAGS)
 LDFLAGS := -nostdlib -lgcc -flto $(LD_RWX_FLAG)
 RAM_LDFLAGS := $(LDFLAGS)
 
+# SFI NOR write driver (HW-unproven, default off). Its code runs from
+# PSRAM (.psram_text), so NOR_WRITE=1 costs no SRAM:
+#   make NOR_WRITE=1
+NOR_WRITE ?= 0
+CFLAGS += -DNOR_WRITE_ENABLE=$(NOR_WRITE)
+
 # Layer 1 + 2 glue: CPU/boot bring-up and the superloop (main.c is
 # the composition root). Hardware drivers come from hal/.
 RAM_SRCS := boot/start.S hal/usb_serial.c hal/lcd.c hal/torch.c hal/nor.c main.c
@@ -40,7 +46,26 @@ RAM_SCHED_CFLAGS := $(CFLAGS) -DFLASH_BUILD -DRAM_SCHED_TEST -DENABLE_SCHEDULER 
 # that streams the LZMA preset-dict history buffer over USB. Not in `all`.
 DUMP_SRCS := boot/start.S hal/usb_serial.c dump_main.c
 
-.PHONY: all clean check-layers
+.PHONY: all clean check-layers test-lfn test-cfg test-ftl
+
+HOSTCC ?= gcc
+# Host unit test for the LFN assembler (hal/fat_lfn.h) -- runs on the PC,
+# not linked into any firmware image.
+test-lfn: | build
+	$(HOSTCC) -std=c99 -Wall -Wextra -I. tools/test_fat_lfn.c -o build/test_fat_lfn
+	./build/test_fat_lfn
+
+# Host unit test for the A/B settings-slot logic (services/cfg_slot.h).
+test-cfg: | build
+	$(HOSTCC) -std=c99 -Wall -Wextra -I. tools/test_cfg_slot.c -o build/test_cfg_slot
+	./build/test_cfg_slot
+
+# Host regression test: the real FTL/FAT12 reader in hal/nor.c against
+# the tracked dump.bin (MBR-aware BPB lookup + wrap-safe sequence compare).
+test-ftl: | build
+	$(HOSTCC) -std=c99 -Wall -Wextra -DFLASH_BUILD -DNOR_HOST_TEST -I. \
+		tools/test_ftl_reader.c hal/nor.c -o build/test_ftl_reader
+	./build/test_ftl_reader ../dump.bin
 
 all: check-layers build/fw_ram.bin build/fw_flash_gfh.bin
 

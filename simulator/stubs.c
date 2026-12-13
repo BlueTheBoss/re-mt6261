@@ -40,6 +40,8 @@ int sim_usb_connected = 1;
 uint8_t sim_usb_capture[16384];
 uint32_t sim_usb_capture_len = 0;
 int sim_beep_count = 0;
+uint32_t sim_range_calls = 0;       /* sd_read_clus_range() calls */
+uint32_t sim_dir200_lists = 0;      /* sd_list_dir(200) = /AUDIO listings */
 
 static uint16_t win_x0, win_y0, win_x1, win_y1, cur_x, cur_y;
 static uint8_t torch_state;
@@ -149,22 +151,28 @@ sd_info_t g_sd;
 
 int sd_init(void)
 {
-    static const char *names[4] = { "DEMO.TXT", "MUSIC002.WAV", "README.TXT", "PHOTO001.BIN" };
-    static const uint32_t sizes[4] = { 1234u, 204800u, 512u, 40960u };
+    /* Last entry is a long-name fixture (> 8.3) for the LFN display path;
+     * DEMO.TXT is > 4 KiB so the Reader has windows to slide through. */
+    static const char *names[6] = { "DEMO.TXT", "MUSIC002.WAV", "README.TXT", "PHOTO001.BIN", "AUDIO", "VERYLONGNAME.TXT" };
+    static const uint32_t sizes[6] = { 20000u, 204800u, 512u, 40960u, 0u, 321u };
     memset(&g_sd, 0, sizeof(g_sd));
     g_sd.present = 1;
     g_sd.mounted = 1;
     g_sd.sdhc = 1;
     g_sd.mb_total = 30435u;
-    g_sd.file_cnt = 4;
-    for (int i = 0; i < 4; i++) {
+    /* Geometry consumed by sd_format() in the write-path test. */
+    g_sd.part_lba = 1u;
+    g_sd.sec_per_clus = 1u;
+    g_sd.tot_secs = 0x10000u;
+    g_sd.file_cnt = 6;
+    for (int i = 0; i < 6; i++) {
         size_t n = strlen(names[i]);
-        if (n > 12) n = 12;
+        if (n > sizeof(g_sd.files[i].name) - 1u) n = sizeof(g_sd.files[i].name) - 1u;
         memcpy(g_sd.files[i].name, names[i], n);
         g_sd.files[i].name[n] = '\0';
         g_sd.files[i].size = sizes[i];
-        g_sd.files[i].first_clus = (uint32_t)(10 + i * 7);
-        g_sd.files[i].is_dir = 0;
+        g_sd.files[i].first_clus = (i == 4) ? 200u : (uint32_t)(10 + i * 7);
+        g_sd.files[i].is_dir = (i == 4) ? 1u : 0u;
     }
     return 0;
 }
@@ -192,6 +200,156 @@ int sd_read_file_head(uint8_t file_idx, uint8_t *buf512)
         uint8_t b = (i < (int)n) ? (uint8_t)text[i]
                                  : (uint8_t)(file_idx * 17u + (uint32_t)i);
         buf512[i] = b;
+    }
+    return 0;
+}
+
+int sd_read_clus_range(uint32_t first_clus, uint32_t size, uint32_t off,
+                       uint8_t *buf, uint32_t len)
+{
+    static const char text[] =
+        "SIMULATOR FILE RANGE READ\n"
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ\n"
+        "The quick brown fox jumps over the lazy dog.\n";
+    (void)size;
+    (void)first_clus;
+    sim_range_calls++;
+    if (buf == NULL || !g_sd.mounted) return -1;
+    if (off >= size) return 0;
+    if (len > size - off) len = size - off;
+    for (uint32_t i = 0; i < len; i++) {
+        uint32_t a = off + i;
+        if (a < sizeof(text) - 1u) {
+            buf[i] = (uint8_t)text[a];
+        } else {
+            /* Repeating printable filler so windowed reads stay text. */
+            static const char filler[] =
+                "THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG 0123456789\n";
+            uint32_t b = a - ((uint32_t)sizeof(text) - 1u);
+            buf[i] = (uint8_t)filler[b % (sizeof(filler) - 1u)];
+        }
+    }
+    return (int)len;
+}
+
+int sd_read_file_range(uint8_t file_idx, uint32_t off, uint8_t *buf, uint32_t len)
+{
+    if (buf == NULL || !g_sd.mounted || file_idx >= g_sd.file_cnt) return -1;
+    if (g_sd.files[file_idx].is_dir) return -1;
+    return sd_read_clus_range(g_sd.files[file_idx].first_clus,
+                              g_sd.files[file_idx].size, off, buf, len);
+}
+
+/* ---------------- Writable fake-card store (write-path tests) ---------------- */
+#define SIM_STORE_N  8u
+#define SIM_STORE_SZ 1024u
+typedef struct {
+    char name[16];
+    uint32_t size;
+    uint8_t data[SIM_STORE_SZ];
+    uint8_t used;
+} sim_store_t;
+static sim_store_t sim_store[SIM_STORE_N];
+uint32_t sim_store_creates = 0;
+uint32_t sim_store_updates = 0;
+uint32_t sim_store_deletes = 0;
+uint32_t sim_renames = 0;
+uint32_t sim_formats = 0;
+char sim_rename_from[16];
+char sim_rename_to[16];
+
+int sim_store_find(const char *name) {
+    for (uint32_t i = 0; i < SIM_STORE_N; i++) {
+        if (sim_store[i].used && strcmp(sim_store[i].name, name) == 0) return (int)i;
+    }
+    return -1;
+}
+
+uint32_t sim_store_size(int idx) {
+    return (idx >= 0 && idx < (int)SIM_STORE_N) ? sim_store[idx].size : 0u;
+}
+
+int sd_write_sector(uint32_t lba, const uint8_t *buf512) {
+    (void)lba; (void)buf512;
+    return 0;
+}
+
+int sd_create_file(uint32_t dir_clus, const char *name, const uint8_t *data,
+                   uint32_t len, sd_file_t *out) {
+    int idx = -1;
+    (void)dir_clus;
+    if (name == NULL) return -2;
+    idx = sim_store_find(name);
+    if (idx >= 0) {
+        sim_store_updates++;
+    } else {
+        for (uint32_t i = 0; i < SIM_STORE_N; i++) {
+            if (!sim_store[i].used) { idx = (int)i; break; }
+        }
+        if (idx < 0) return -1;
+        sim_store[idx].used = 1;
+        strncpy(sim_store[idx].name, name, sizeof(sim_store[idx].name) - 1);
+        sim_store_creates++;
+    }
+    sim_store[idx].size = (len > SIM_STORE_SZ) ? SIM_STORE_SZ : len;
+    if (data != NULL) {
+        memcpy(sim_store[idx].data, data, sim_store[idx].size);
+    }
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
+        strncpy(out->name, name, sizeof(out->name) - 1);
+        out->size = len;
+        out->first_clus = 100u + (uint32_t)idx;
+    }
+    return 0;
+}
+
+static int sim_name_eq(const char *a, const char *b) {
+    while (*a != '\0' && *b != '\0') {
+        char ca = (*a >= 'a' && *a <= 'z') ? (char)(*a - 32) : *a;
+        char cb = (*b >= 'a' && *b <= 'z') ? (char)(*b - 32) : *b;
+        if (ca != cb) return 0;
+        a++; b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+int sd_rename(uint32_t dir_clus, const char *old_name, const char *new_name) {
+    (void)dir_clus;
+    for (uint8_t i = 0; i < g_sd.file_cnt; i++) {
+        if (sim_name_eq(g_sd.files[i].name, old_name)) {
+            strncpy(sim_rename_from, old_name, sizeof(sim_rename_from) - 1);
+            strncpy(sim_rename_to, new_name, sizeof(sim_rename_to) - 1);
+            strncpy(g_sd.files[i].name, new_name, sizeof(g_sd.files[i].name) - 1);
+            sim_renames++;
+            return 0;
+        }
+    }
+    return -3;
+}
+
+int sd_format(void) {
+    sim_formats++;
+    memset(sim_store, 0, sizeof(sim_store));
+    return 0;
+}
+
+int sd_delete_file(const sd_file_t *ent) {
+    if (ent == NULL) return -1;
+    sim_store_deletes++;
+    for (uint32_t i = 0; i < SIM_STORE_N; i++) {
+        if (sim_store[i].used && strcmp(sim_store[i].name, ent->name) == 0) {
+            sim_store[i].used = 0;
+        }
+    }
+    for (uint8_t i = 0; i < g_sd.file_cnt; i++) {
+        if (strcmp(g_sd.files[i].name, ent->name) == 0) {
+            for (uint8_t j = i; (uint8_t)(j + 1u) < g_sd.file_cnt; j++) {
+                g_sd.files[j] = g_sd.files[j + 1u];
+            }
+            g_sd.file_cnt--;
+            break;
+        }
     }
     return 0;
 }
@@ -230,6 +388,7 @@ int sd_list_dir(uint32_t dir_clus, sd_file_t *out, uint8_t max_out)
     if (!g_sd.mounted || !out || max_out == 0u) return -1;
     sim_ensure_wav();
     if (dir_clus == 200u) {
+        sim_dir200_lists++;
         strcpy(out[0].name, "SONG.WAV");
         out[0].size = (uint32_t)sizeof(sim_wav_file);
         out[0].first_clus = 300u;

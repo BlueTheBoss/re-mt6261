@@ -43,7 +43,7 @@ phone are frequently wrong.
 - This repo contains a complete reverse-engineering campaign (all embedded
   images decompressed byte-exact) plus an independent bare-metal/FreeRTOS
   recreation (`BareOS`) that is HW-verified for boot, display, keypad, USB
-  console, SD PIO/FAT32 (root-only), internal FTL read-only, torch, battery
+  console, SD PIO/FAT32 (subdir browsing + CMD24 write), internal FTL read-only, torch, battery
   gauge and headset detect — but **not yet** for GSM calls/SMS, camera,
   FM tuning, BT profiles, or real PCM audio. (§8)
 
@@ -268,10 +268,10 @@ the SPI controller @`0xA01E0000` is **proven unused** on this board. (V)
   `0xF0057CA4`); custom FW production path is **PIO, HW-verified** (CMD0/8/
   ACMD41/2/3/7, CMD16 SDSC-only, divider auto-trial 32→2 by `0xAA55`
   signature, GPT4-timeboxed waits). DMA experiment (`sddma`) implemented
-  but parked pending a `match=1` HW verdict. Root-dir-only listing; the
-  Files/HEX/Reader UI still reads the first 512 B, but the HAL now has
-  chain-walking streaming reads (`sd_open_path`/`sd_read_next_sector`,
-  used by the WAV player) (§7.3). (V/H)
+  but parked pending a `match=1` HW verdict. Read-only FAT32 with
+  chain-walking streaming reads (`sd_open_path`/`sd_read_next_sector`):
+  Files browses subdirectories, HEX pages whole files, Reader loads a
+  4 KiB window, the WAV player streams (§7.3). (V/H)
 
 ### 5.6 Sensors verdict (H)
 
@@ -404,7 +404,7 @@ clone): 4-layer rule `boot/hal/services/main.c` enforced by
 | Boot/GFH slot, RTC latch, clocks/MPLL | §6.1 | `fw_flash_gfh.bin` | **HW-verified** |
 | LCD (both panels), backlight, keypad, torch (GPIO1) | §5.2/5.3 | `hal/lcd.c`, `hal/keypad`, `hal/torch.c` | **HW-verified** |
 | USB CDC console (v2 debug) | stock composite CDC+MSC, DMA/IRQ | polled CDC PID `0x0003`, `lava_dbg.py` | **HW-verified** |
-| SD FAT32 | VFILE/FTC/FMT tasks | PIO read; root-only, 512 B head (no chain walk) | **HW-verified (limited)** |
+| SD FAT32 | VFILE/FTC/FMT tasks | PIO read/write (CMD24); FAT chain walk, subdirs browse, HEX/Reader range reads, delete/rename/save-log, quick format | **HW-verified (read); write pending** |
 | Internal FTL/FAT12 | §6.4 | read-only `nor_ftl_read_file()` | Host-verified, console-only |
 | NOR erase/program | SFI wrappers `0x1003A564/584` | returns −1 (disabled) | **Missing** — settings RAM-only |
 | Audio amp beep | PMU SPK | amp-toggle square wave | HW-verified (non-PCM) |
@@ -419,7 +419,7 @@ clone): 4-layer rule `boot/hal/services/main.c` enforced by
 Build artifacts: `fw_flash_gfh.bin` (main XIP, FreeRTOS+UI), `fw_ram.bin`
 (10 KB SRAM bring-up — test here first), `fw_ram_sched.bin`,
 `fw_superloop_gfh.bin`, `fw_dump_gfh.bin`. Host simulator renders the real
-UI (79 screenshots). See `docs/BUILD_AND_FLASH.md`.
+UI (90 screenshots). See `docs/BUILD_AND_FLASH.md`.
 
 ---
 

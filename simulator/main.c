@@ -25,6 +25,10 @@
 extern uint32_t g_vbat_mv;
 extern uint8_t g_charger;
 
+/* Host-sim introspection from ui_shell.c (compiled with UI_HOST_SIM). */
+extern uint16_t ui_sim_hex_page(void);
+extern uint32_t ui_sim_reader_win_base(void);
+
 uint32_t sim_now_ms = 0;
 
 void sim_init_mmio(void)
@@ -172,6 +176,12 @@ int main(void)
     sim_set_rtc(19u, 7u, 0u, 8u, 12u, 26u);
 
     ui_app_init();
+    /* LFN fixture: the stub root carries a name longer than 8.3, so the
+     * 64-byte name field is proven to flow into the UI list. */
+    if (g_sd.file_cnt < 6u || strlen(g_sd.files[5].name) <= 12u) {
+        printf("FAIL: long-name fixture missing (cnt=%u)\n", (unsigned)g_sd.file_cnt);
+        return 1;
+    }
     /* Boot splash (~1100 ms in the premium pass; ui_app_init already drew
      * frame 1): capture t=0,200,...,1000 ms. The 00_ prefix sorts these
      * before 01_home_deck in render.py's lexical glob, and the trailing
@@ -602,7 +612,153 @@ int main(void)
     sim_tap(KPD_KEY_END);
     sim_advance(300);
 
-    printf("done: t=%ums beeps=%d dpram_writes=%u usb_capture=%u bytes\n",
-           sim_now_ms, sim_beep_count, dpram_writes, sim_usb_capture_len);
+    /* --- Files subdirectory browsing + HEX of a subdir file --- */
+    /* AUDIO is root entry index 4. */
+    sim_tap(KPD_KEY_END);
+    sim_tap(KPD_KEY_1);
+    for (int i = 0; i < 4; i++) sim_tap(KPD_KEY_DOWN);
+    sim_tap(KPD_KEY_OK);       /* enter /SD/AUDIO */
+    sim_advance(300);
+    sim_shot("69_files_audio_dir");
+    sim_tap(KPD_KEY_OK);       /* SONG.WAV -> HEX */
+    sim_advance(300);
+    sim_shot("70_hex_audio_wav");
+    sim_tap(KPD_KEY_RSK);      /* back to /SD/AUDIO */
+    sim_tap(KPD_KEY_RSK);      /* back to /SD */
+    sim_advance(200);
+    sim_tap(KPD_KEY_END);
+
+    /* --- HEX u16 page: hold HASH past the old u8 cap (page 255). ---
+     * The 12 s stuck-key guard suppresses one long hold, so use three
+     * holds with an activity tap in between. */
+    sim_tap(KPD_KEY_1);       /* Files */
+    sim_tap(KPD_KEY_OK);      /* DEMO.TXT -> HEX */
+    sim_advance(200);
+    sim_hold(KPD_KEY_HASH, 10000);
+    sim_tap(KPD_KEY_LEFT);    /* activity reset (ignored by key_hex) */
+    sim_hold(KPD_KEY_HASH, 10000);
+    sim_tap(KPD_KEY_LEFT);
+    sim_hold(KPD_KEY_HASH, 10000);
+    sim_shot("71_hex_page_gt_8k");
+    if (ui_sim_hex_page() <= 255u) {
+        printf("FAIL: hex page %u did not pass 255\n", (unsigned)ui_sim_hex_page());
+        return 1;
+    }
+    sim_tap(KPD_KEY_RSK);
+    sim_tap(KPD_KEY_END);
+    sim_advance(200);
+
+    /* --- Reader sliding 4 KiB windows: DEMO.TXT is 20 KB, so paging
+     * down must move the window base past 0. --- */
+    sim_tap(KPD_KEY_LSK);    /* drawer */
+    for (int i = 0; i < 8; i++) sim_tap(KPD_KEY_DOWN); /* Reader */
+    sim_tap(KPD_KEY_OK);
+    sim_advance(300);
+    sim_tap(KPD_KEY_OK);     /* open first .TXT = DEMO.TXT */
+    sim_advance(300);
+    sim_hold(KPD_KEY_HASH, 4000); /* page down: slides the window */
+    sim_shot("72_reader_win_slide");
+    if (ui_sim_reader_win_base() == 0u) {
+        printf("FAIL: reader window did not slide (base=0)\n");
+        return 1;
+    }
+    sim_tap(KPD_KEY_END);
+    sim_advance(200);
+
+    /* --- SD write path: Save Log twice (create, then modify), then
+     * delete a file through the confirmed sheet action. --- */
+    sim_tap(KPD_KEY_1);          /* Files */
+    sim_advance(200);
+    sim_tap(KPD_KEY_LSK);        /* action sheet */
+    sim_tap(KPD_KEY_DOWN); sim_tap(KPD_KEY_DOWN); sim_tap(KPD_KEY_DOWN); sim_tap(KPD_KEY_DOWN);
+    sim_tap(KPD_KEY_OK);         /* Save Log -> confirm */
+    sim_tap(KPD_KEY_RIGHT);      /* focus CONFIRM */
+    sim_tap(KPD_KEY_OK);         /* creates LOG.TXT */
+    sim_advance(300);
+    if (sim_store_find("LOG.TXT") < 0) {
+        printf("FAIL: LOG.TXT not created\n");
+        return 1;
+    }
+    sim_tap(KPD_KEY_LSK);
+    sim_tap(KPD_KEY_DOWN); sim_tap(KPD_KEY_DOWN); sim_tap(KPD_KEY_DOWN); sim_tap(KPD_KEY_DOWN);
+    sim_tap(KPD_KEY_OK);         /* Save Log again -> confirm */
+    sim_tap(KPD_KEY_RIGHT);
+    sim_tap(KPD_KEY_OK);         /* updates it */
+    sim_advance(300);
+    if (sim_store_creates < 1u || sim_store_updates < 1u) {
+        printf("FAIL: write path create=%u updates=%u\n",
+               (unsigned)sim_store_creates, (unsigned)sim_store_updates);
+        return 1;
+    }
+    sim_shot("73_save_log");
+    sim_tap(KPD_KEY_LSK);
+    sim_tap(KPD_KEY_DOWN); sim_tap(KPD_KEY_DOWN);
+    sim_tap(KPD_KEY_OK);         /* Delete -> confirm modal */
+    sim_tap(KPD_KEY_RIGHT);      /* focus CONFIRM (default is Cancel) */
+    sim_tap(KPD_KEY_OK);
+    sim_advance(300);
+    if (sim_store_deletes < 1u || g_sd.file_cnt != 5u) {
+        printf("FAIL: delete path deletes=%u file_cnt=%u\n",
+               (unsigned)sim_store_deletes, (unsigned)g_sd.file_cnt);
+        return 1;
+    }
+    sim_shot("74_files_deleted");
+    sim_tap(KPD_KEY_END);
+    sim_advance(200);
+
+    /* --- Rename via the Files sheet + TEXT prompt (types "a.txt") --- */
+    sim_tap(KPD_KEY_1);          /* Files */
+    sim_advance(200);
+    sim_tap(KPD_KEY_LSK);
+    sim_tap(KPD_KEY_DOWN); sim_tap(KPD_KEY_DOWN); sim_tap(KPD_KEY_DOWN); /* Rename */
+    sim_tap(KPD_KEY_OK);
+    sim_advance(200);
+    sim_tap(KPD_KEY_2);          /* a */
+    sim_tap(KPD_KEY_1);          /* . */
+    sim_tap(KPD_KEY_8);          /* t */
+    sim_tap(KPD_KEY_9);          /* w */
+    sim_tap(KPD_KEY_9);          /* x */
+    sim_tap(KPD_KEY_8);          /* t */
+    sim_tap(KPD_KEY_OK);         /* submit -> sd_rename() */
+    sim_advance(300);
+    if (sim_renames == 0u) {
+        printf("FAIL: rename was not executed\n");
+        return 1;
+    }
+    sim_shot("75_renamed");
+
+    /* --- Format SD via Settings (confirmed) --- */
+    sim_tap(KPD_KEY_END);
+    sim_tap(KPD_KEY_3);          /* Settings */
+    sim_advance(200);
+    for (int i = 0; i < 31; i++) sim_tap(KPD_KEY_DOWN); /* -> Format SD */
+    sim_shot("76_format_row");
+    sim_tap(KPD_KEY_OK);         /* confirm modal */
+    sim_tap(KPD_KEY_RIGHT);      /* focus CONFIRM (default Cancel) */
+    sim_tap(KPD_KEY_OK);
+    sim_advance(300);
+    if (sim_formats == 0u) {
+        printf("FAIL: format was not executed\n");
+        return 1;
+    }
+    sim_shot("77_format_done");
+    sim_tap(KPD_KEY_END);
+    sim_advance(200);
+
+    printf("done: t=%ums beeps=%d dpram_writes=%u usb_capture=%u bytes "
+           "range_reads=%u audio_dir_lists=%u store_c=%u store_u=%u store_d=%u "
+           "renames=%u formats=%u\n",
+           sim_now_ms, sim_beep_count, dpram_writes, sim_usb_capture_len,
+           sim_range_calls, sim_dir200_lists,
+           sim_store_creates, sim_store_updates, sim_store_deletes,
+           sim_renames, sim_formats);
+    if (sim_range_calls == 0u) {
+        printf("FAIL: no sd_read_clus_range() calls (HEX/Reader path not exercised)\n");
+        return 1;
+    }
+    if (sim_dir200_lists == 0u) {
+        printf("FAIL: /AUDIO directory was never listed (subdir browsing not exercised)\n");
+        return 1;
+    }
     return 0;
 }

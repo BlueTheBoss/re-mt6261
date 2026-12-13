@@ -1,4 +1,5 @@
 #include "services/ui_power.h"
+#include "services/cfg_slot.h"
 
 #include <stddef.h>
 
@@ -86,30 +87,11 @@ static void kpd_mode_set(uint8_t mode)
 
 /* ---------------- CRC32 (IEEE, bitwise) ---------------- */
 
+/* Thin wrapper: the implementation is shared with the host test
+ * (services/cfg_slot.h). */
 uint32_t ui_cfg_crc32(const uint8_t *data, uint32_t len)
 {
-    uint32_t crc = 0xFFFFFFFFu;
-    uint32_t i;
-    uint32_t b;
-
-    if (data == NULL) {
-        return 0u;
-    }
-    for (i = 0u; i < len; i++) {
-        crc ^= (uint32_t)data[i];
-        for (b = 0u; b < 8u; b++) {
-            uint32_t mask = (crc & 1u) ? 0xEDB88320u : 0u;
-            crc = (crc >> 1) ^ mask;
-        }
-    }
-    return crc ^ 0xFFFFFFFFu;
-}
-
-static bool cfg_crc_ok(const sys_cfg_t *cfg)
-{
-    uint32_t want = ui_cfg_crc32((const uint8_t *)cfg,
-                                 (uint32_t)offsetof(sys_cfg_t, crc32));
-    return want == cfg->crc32;
+    return cfg_crc32(data, len);
 }
 
 /* ---------------- Config storage ---------------- */
@@ -166,28 +148,17 @@ static void cfg_sanitize(sys_cfg_t *c)
 bool sys_cfg_load(sys_cfg_t *out)
 {
     sys_cfg_t slot[2];
-    bool      valid[2];
-    int       best = -1;
+    int       best;
     int       i;
 
     for (i = 0; i < 2; i++) {
         uint32_t off = NOR_POOL_OFF + (uint32_t)i * SYS_CFG_SLOT_SIZE;
-        valid[i] = false;
-        if (nor_read(off, &slot[i], (uint32_t)sizeof(slot[i])) == 0 &&
-            slot[i].magic == SYS_CFG_MAGIC &&
-            slot[i].version == SYS_CFG_VERSION &&
-            cfg_crc_ok(&slot[i])) {
-            valid[i] = true;
+        if (nor_read(off, &slot[i], (uint32_t)sizeof(slot[i])) != 0) {
+            slot[i].magic = 0u;   /* invalidate a failed/partial read */
         }
     }
 
-    if (valid[0] && valid[1]) {
-        best = (slot[1].seq_num > slot[0].seq_num) ? 1 : 0;
-    } else if (valid[0]) {
-        best = 0;
-    } else if (valid[1]) {
-        best = 1;
-    }
+    best = cfg_slot_pick(slot);
 
     if (best >= 0) {
         cfg_sanitize(&slot[best]);

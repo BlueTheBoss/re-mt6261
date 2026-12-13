@@ -330,7 +330,8 @@ are **PSRAM RAM pointers** (agent-2: MAUI `.data`/tables live in PSRAM at runtim
   still L (no DZ09 I2C header) — deep-dive in agent-3 §sensors.
 - **Audio:** PMU_SPK fields 58 (CON0 EN) / 59 (CON7 bit8) / 60 + gain
   field 39, verified @`0x1001189A`; **AFE is `0x82CE0000`** (DZ09 says
-  `0x82CD0000` — stock wins), audio clock gate `0x82C00000`, PCM copied
+  `0x82CD0000` — stock wins; **superseded: HW probe P7 in §14.2 shows
+  `0x82CD0000` wins**), audio clock gate `0x82C00000`, PCM copied
   to DSP DPRAM `0x82200000/0x82100000` @`0x10044ECA`. ⚠ **Our
   `hal/audio.c` writes `0x82200000+0/8/0x24` = DSP DPRAM, not AFE
   registers** — tone path works via amp+PWM-ish content, but proper
@@ -675,7 +676,8 @@ ALICE_2=0x1017F5E0}`. Chunk1 header @`0xC3428`:
   dump RAM `0xF00E8BEC..0xF02684CC` pre-decompression on device, feed
   first `0x17F8E0` B as liblzma `preset_dict` (script in agent-6 §8).
   Contents UNKNOWN until then (expected: bulk ROM2 code, remaining
-  15 language packs, GSM/DSP — §9.7).
+  15 language packs, GSM/DSP — §9.7). **Superseded: §13.1 decodes
+  sec-main fully statically (preset dict = ALICE_2 HW output).**
 - **Chunk 2 DCMGBODY** (`0x16CC20–0x17F5E0`): **DECODED (V)** — 5 LZMA
   chunks A–E (ROMINFO entries @`0x16CCA8`): A header/table (9108 B),
   B binary (29504 B), C IRQ/task code (15384 B: NULL/CTIRQ/DMA/MSDC/
@@ -1021,7 +1023,8 @@ CC/SS/SMS/GAS, SIM, GPRS) mapped against OsmocomBB protocol structures.
 - **LAPDm: not found in any readable corpus** (`LAPD*` = 0 in primary,
   ALICE_2, chunks 62–66, **and decoded sec-main** — agent-13 §6.1 found
   no L1/L2/L3 FSM markers there either). Still **U** (handler bodies
-  unlocated; sec-main code is OS/media/MMI). OsmocomBB ref: libosmocore
+  unlocated; sec-main code is OS/media/MMI). **Superseded by §13.7:
+  LAPDm located in sec-main (unnamed).** OsmocomBB ref: libosmocore
   `lapdm.h` (SAPI0/3) + `lapdm.c`.
 - **GAS = Generic AT/UART byte transport for L4C/ATCI** (no GAS task
   in the 108-record table): `src_id` routing between physical UARTs

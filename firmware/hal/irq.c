@@ -29,10 +29,12 @@ extern void vPortTickISR(void);
 
 #if defined(FLASH_BUILD)
 
-/* Forward declarations of C handlers */
-static void swi_handler_c(void);
-static void irq_handler_c(void);
-static void fiq_handler_c(void);
+/* Forward declarations of C handlers. Non-static + used: they are
+ * referenced only from inline asm, which LTO cannot see; a static
+ * definition can be dropped (undefined reference from the thunk). */
+__attribute__((used, noinline)) void swi_handler_c(void);
+__attribute__((used, noinline)) void irq_handler_c(void);
+__attribute__((used, noinline)) void fiq_handler_c(void);
 
 /* Per-source ISRs (non-static, declared in irq.h) */
 void gpt_tick_isr(void);
@@ -130,11 +132,11 @@ static int irq_dispatch(uint32_t src) {
 }
 
 /* C entry points for the assembly thunks */
-__attribute__((used, noinline)) static void swi_handler_c(void) {
+__attribute__((used, noinline)) void swi_handler_c(void) {
     /* SWI used for FreeRTOS context switch in Phase C */
 }
 
-__attribute__((used, noinline)) static void irq_handler_c(void) {
+__attribute__((used, noinline)) void irq_handler_c(void) {
     uint32_t raw;
     uint32_t guard = 64u;
     while (guard-- != 0u && ((raw = IRQ_STA2) & NOIRQ) == 0u) {
@@ -148,7 +150,7 @@ __attribute__((used, noinline)) static void irq_handler_c(void) {
     }
 }
 
-__attribute__((used, noinline)) static void fiq_handler_c(void) {
+__attribute__((used, noinline)) void fiq_handler_c(void) {
     /* FIQ is never routed/unmasked in this build (FSEL cleared at init);
      * handler kept as a harmless sink. (Was writing IRQ_EOI2 — the IRQ
      * ack register — for FIQ sources: wrong register, latent.) */
@@ -197,6 +199,20 @@ void irq_init(void) {
     irq_dbg("[IRQ] enter mode=%04X\n", (uint32_t)EMI_REMAP);
     EMI_REMAP = (uint16_t)((EMI_REMAP & ~3u) | 3u);
     irq_dbg("[IRQ] remapped mode=%04X\n", (uint32_t)EMI_REMAP);
+
+    /* PSRAM-resident code (SFI NOR write driver, .psram_text) is loaded
+     * from its flash copy now that bank 0 is mapped. Empty section in
+     * default builds: the loop is a no-op. No cache maintenance is
+     * needed: start.S disables the AHB cache and nothing re-enables it,
+     * and no instruction is fetched from .psram_text before this copy. */
+    {
+        extern uint32_t _psram_text_load, _psram_text_start, _psram_text_end;
+        uint32_t *src = &_psram_text_load;
+        uint32_t *dst = &_psram_text_start;
+        while (dst < &_psram_text_end) {
+            *dst++ = *src++;
+        }
+    }
 
     uint32_t vec_addr = 0u;
     __asm__ volatile("" : "+r"(vec_addr));

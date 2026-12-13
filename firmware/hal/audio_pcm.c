@@ -305,11 +305,13 @@ int audio_pcm_poll_slot_due(void) {
         }
     }
 
-    uint32_t frame_ticks = (uint32_t)(((uint64_t)g_pcm.count * (uint64_t)GPT4_TICKS_SEC) /
-                                      (uint64_t)g_pcm.sample_rate);
+    /* 64-bit: a max frame (2048) at 8 kHz is ~6.7e9 ticks, which
+     * truncated in 32 bits before (the old u32 cast wrapped). */
+    uint64_t frame_ticks = ((uint64_t)g_pcm.count * (uint64_t)GPT4_TICKS_SEC) /
+                           (uint64_t)g_pcm.sample_rate;
     if (frame_ticks < 260u) frame_ticks = 260u;
     uint32_t now = pcm_now_ticks();
-    if ((uint32_t)(now - g_last_slot_tick) >= frame_ticks) {
+    if ((uint64_t)(uint32_t)(now - g_last_slot_tick) >= frame_ticks) {
         return (int)g_pcm.slot;
     }
     return -1;
@@ -433,12 +435,19 @@ int audio_pcm_sine_test(uint16_t freq_hz, uint16_t dur_ms) {
         audio_pcm_write(pcm_sine_buf, chunk);
         sent += chunk;
 
-        /* Wait until next slot is due so audio plays at real time on HW. */
+        /* Wait until the next slot is due (real time on HW, simulated
+         * clock on the host), bounded so a stalled DSP cannot wedge
+         * the console command. */
         uint32_t guard = 2000000u;
+        uint32_t wait0 = pcm_now_ticks();
         while (audio_pcm_poll_slot_due() < 0 && guard--) {
 #ifdef AUDIO_PCM_HOST_SIM
             sim_clock_ticks += 260u;
 #endif
+            if ((uint32_t)(pcm_now_ticks() - wait0) >=
+                20u * (GPT4_TICKS_SEC / 1000u)) {
+                break;
+            }
         }
     }
 

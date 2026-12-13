@@ -52,6 +52,10 @@ BaseType_t xTaskCreate(TaskFunction_t pxTaskCode,
 
 void vTaskStartScheduler(void);
 void vTaskEndScheduler(void);
+/* NOT SUPPORTED (deliberate): this cooperative kernel has no idle task,
+ * so deleting the running task could not safely reclaim its own stack.
+ * vTaskDelete is a no-op; task functions must never return (they land in
+ * vTaskExitStub, which parks them with vTaskDelay forever). */
 void vTaskDelete(TaskHandle_t pxTaskToDelete);
 void vTaskDelay(TickType_t xTicksToDelay);
 

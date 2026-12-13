@@ -4,11 +4,13 @@
 #include <stdint.h>
 
 /* SPI NOR flash access seam (XIP + reserved settings pool).
- * Writes are range-checked to the pool 0x2B0000-0x2B4000 and
- * currently DISABLED (NOR_WRITE_ENABLE=0) until the SFI
- * erase/program path is HW-proven from SRAM (.ramfunc).
- * Protected regions 0x000000-0x00A000 and 0x2B5000+ are never
- * written by any code path here. See docs/reports/RE2_CONSOLIDATION.md. */
+ * Writes are range-checked to the pool 0x2B0000-0x2B4000. The SFI
+ * erase/program driver (RE2-verified register sequence + EF7016 config)
+ * is compiled only with NOR_WRITE_ENABLE=1 (make NOR_WRITE=1) and is still
+ * HW-unproven, so default builds return -1 from erase/program (settings
+ * persistence is RAM-only). Its code runs from PSRAM (.psram_text), so it
+ * costs no SRAM. Protected regions 0x000000-0x00A000 and 0x2B5000+ are
+ * never written by any code path here. See docs/reports/RE2_CONSOLIDATION.md. */
 
 #define NOR_POOL_OFF   0x2B0000u
 #define NOR_POOL_SIZE  0x4000u

@@ -1,5 +1,11 @@
 # HW probe list — Lava A3 (run with device in hand)
 
+> **Status note (2026-12-13):** several results below predate the RE2
+> consolidation. Current: camera `cam10` redesigned, FM power corrected to
+> VCAMA, SD DMA deltas applied (RE2 sddma), `MP33_004` answered (absent
+> from FTL). Where this file and `docs/reports/RE2_CONSOLIDATION.md`
+> disagree, RE2 wins.
+
 Status: probe firmware = normal flash build (`fw_flash_gfh.bin`, payload
 0x9E24 at calibration build; recompute after rebuild) with extra USB-console commands. Flash via flasher `[5]`
 (power off, hold `0`/`*` while plugging in), boot normally, then open
@@ -61,6 +67,24 @@ For each probe: record the exact output and paste it back.
 
 ## P8 — BTIF idle state
 - `pA00B0014` (STATUS), `pA00B0004` (CTRL). BT off at boot → expect 0s.
+
+## P10 — NOR write probe (settings pool, `make NOR_WRITE=1`)
+
+The driver links without extra SRAM (it runs from PSRAM `.psram_text`),
+so: `make -C firmware NOR_WRITE=1`, flash, and via the USB console erase
+`0x2B2000` (a settings-pool sector, NOT the live A/B slots at
+`0x2B0000/0x2B1000`), program a known pattern, then read it back with
+`nor 2B2000 100`. PASS = readback equals the pattern and the phone still
+boots/saves settings. Also re-run `make -C firmware test-cfg` on the host
+(slot logic is already covered).
+
+## P11 — SD write probe (CMD24 / rename / format)
+
+With a **scratch** card (writes are destructive): flash the default image,
+then in Files use Rename on a test file, Save Log, and Delete; in Settings
+run Format SD. PASS = the listing changes as expected and PIO reads still
+work afterwards (`sdsec 0`). `sd_write_sector` is a datasheet
+transcription, so this is the first real verdict.
 
 ## What needs the physical device (status)
 

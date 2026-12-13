@@ -1,0 +1,17 @@
+create_site_va,timer_name,name_string_va,timer_id_arg_r1,r3_instance_arg,module,confidence
+0x1024e678,BT_Timer,0x1024e6bc,0xCA (202),0,BT (non-GSM context),V
+0x1024e86e,FMR Base Timer,0x1024e884,0x4B (75),0,FMR (non-GSM context),V
+0x1024e992,GDD Base Timer,0x1024e9b4,0xA1 (161),0,GDD (non-GSM context),V
+0x102503f0,cc_base_timer,0x10250400,byte[[0xF00B7EC8]+6]+15,0,CC,V-formula
+0x10250530,CISS_BASE_TIMER,0x10250544,"ldrh [r0] (ctx dest, 17/18 form)",0,CISS,V-formula
+0x10250a30,L4CTIMER,0x10250a58,ldrh [r5] (ctx+0x19 stored; 25+inst form),0,L4,V-formula
+0x10250f26,MM_ACCURATE_TIMER,0x10250f60,byte[ctx+0x44]+13,0,MM,V-formula
+0x10250f3e,MM_INACCURATE_TIMER,0x10250f74,byte[ctx+0x44]+13,0xFF,MM,V-formula
+0x10251350,RAC_Base_Timer,0x1025136c,byte[ctx]+32,0xFF,RATCM/RAC,V-formula
+0x1025161c,SIM_BASE_TIMER1,0x1025162c,r7 (runtime; prior: 21/22),0,SIM,V-formula
+0x1025164e,SMS_BASE_TIMER,0x10251688,ldrh [0xF010063C],0,SMS,V-formula
+0x10256a4c,csmcc_base_timer,0xf036f844,byte[ctx+7]+37 (0x25),0,SMC/SMS-call? (name in sec-main),V-formula
+0x10257c40,MED base timer,0x10257c64,0xC0 (192),0,MED (non-GSM context),V
+0x1025a57c,SMSAL_BASE_TIMER,0x1025a5a4,ldrh [0xF010A778],0,SMSAL,V-formula
+0x102665d8,RRM_BASE_TIMER,0x102665ec,selector()+43,0,RR,V-formula
+0x10013fe2,BMT Timer,,0x4F (79),0xFF,"BMT (primary, non-GSM)",V

@@ -280,7 +280,7 @@ boot in the default scheduler flash build (`main.c`, under
 `0x0`, so a plain read reports `0` and no PSRAM — that is expected, not a failure. A
 `psram_probe` diagnostic (save remap, switch to 3, read/write-test `0x100000`/`0x200000`/
 `0x300000`, restore) previously confirmed 4 MB writable at `0x0` (`PSRAM 3>3 3/3 1`).
-See [HARDWARE_NOTES.md §10](HARDWARE_NOTES.md) section 3 for the remap semantics and the full address-space overview.
+See §10.3 for the remap semantics and the full address-space overview.
 
 ---
 
@@ -319,11 +319,11 @@ revert to the older claims** without hardware tests:
 
 All offsets and headers below were verified against a full 4 MB (`0x400000` bytes) SPI NOR dump (`dump.bin`) and 64 KB internal BootROM (`brom.bin`), and cross-checked against the [MT6261 BootROM disassembly](https://github.com/RuslanZS/MT6261_BootROM) (`Memory Map.txt` plus its own code).
 
-## 0. Address Space at a Glance
+### 10.0 Address Space at a Glance
 
 | Range | Size | Contents |
 |---|---|---|
-| `0x00000000`–`0x0FFFFFFF` | 256 MB window | PSRAM window (4 MB on-die RAM, mirrored at 8 MB offsets); **only visible when `EMI_REMAP` selects bank 0** — see section 3 |
+| `0x00000000`–`0x0FFFFFFF` | 256 MB window | PSRAM window (4 MB on-die RAM, mirrored at 8 MB offsets); **only visible when `EMI_REMAP` selects bank 0** — see §10.3 |
 | `0x10000000`–`0x1FFFFFFF` | 256 MB window | SPI NOR flash, XIP (chip is 4 MB, `0x10000000`–`0x103FFFFF`) |
 | `0x70000000`–`0x7000CFFF` | 52 KB | On-chip SRAM (BROM map; our usable window ends at `0x7000B000`) |
 | `0x80000000`–`0x80000008` | 8 B | Chip config block (mirror at `0xA0000000`) |
@@ -332,7 +332,7 @@ All offsets and headers below were verified against a full 4 MB (`0x400000` byte
 | `0xA0000000`–`0xA0FFFFFF` | 16 MB | Peripheral registers (see [HARDWARE_NOTES.md](HARDWARE_NOTES.md) section 1) |
 | `0xFFF00000`–`0xFFFFFFFF` | 64 KB | Boot ROM, mirrored every 64 KB |
 
-## 1. SPI NOR Flash Layout (`Winbond 0xef7016`, 4 MB)
+### 10.1 SPI NOR Flash Layout (`Winbond 0xef7016`, 4 MB)
 
 Physical flash maps into CPU XIP address space starting at `0x10000000`.
 
@@ -348,13 +348,13 @@ Physical flash maps into CPU XIP address space starting at `0x10000000`.
 | `0x2B5000` | `0x300000` | `0x102B5000` | FTL / FAT12 / `NVRAM` | Contains `NVD_IMEI` (`0x2BDC40`), `CALIBRAT` (`0x2BDC60`), backup at `0x2FE000` |
 | `0x300000` | `0x400000` | `0x10300000` | Empty Tail (1 MB) | Erased (`0xFF`) in stock dump |
 
-### Safe Custom Firmware Slot
+#### Safe Custom Firmware Slot
 - **Allowed write range:** `0x00A000` – `0x2B5000` (`0x2AB000` bytes / ~2.67 MB), sector-aligned (`4 KB`).
 - **Protected regions (never erase/overwrite):**
   - `0x000000` – `0x00A000` (signed bootloaders — modifying these bricks USB/cold boot unless resigned)
   - `0x2B5000` – `0x300000` (unique radio calibration & `NVD_IMEI`)
 
-### Unsigned GFH Header Patch (`boot/mk_gfh.py`)
+#### Unsigned GFH Header Patch (`boot/mk_gfh.py`)
 `EXT_BOOTLOADER` validates the main ROM GFH header at `0x1000A000` without checking a signature (`sig_type=0`):
 - `0x00`: `"MMM\x01"` + GFH `FILE_INFO` (`"FILE_INFO"` at `0x08`)
 - `0x1B`: `sig_type = 0x00` (u8; `0x17` is the top byte of `file_ver` — older docs said `0x17` by coincidence of values, see `STOCK_RE.md` §2)
@@ -365,7 +365,7 @@ Physical flash maps into CPU XIP address space starting at `0x10000000`.
 
 ---
 
-## 2. On-Chip SYSRAM Map (`0x70000000–0x7000B000`)
+### 10.2 On-Chip SYSRAM Map (`0x70000000–0x7000B000`)
 
 Observed in `brom.bin` vector/boundary table (`0x0020–0x0034`, `0x81EC–0x81F0`):
 
@@ -380,7 +380,7 @@ Observed in `brom.bin` vector/boundary table (`0x0020–0x0034`, `0x81EC–0x81F
 
 ---
 
-## 3. PSRAM Window & Boot-Engine Remap (`0xA0510000`)
+### 10.3 PSRAM Window & Boot-Engine Remap (`0xA0510000`)
 
 The MT6261 has two address banks selected by `EMI_REMAP`, a 16-bit register at
 `0xA0510000` ("boot configuration block", same base we call `SFI_REMAP`):

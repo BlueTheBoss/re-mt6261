@@ -1,0 +1,58 @@
+va_hex,size_bytes_approx,role,dispatcher_site_va,veneer_va,confidence
+0xf02783bc,1736,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a44e,0x1030a774,V
+0xf0278a84,216,SIM dispatcher case body; msg 0x4BD,0x1025a442,0x1030a784,V
+0xf0278b5c,80,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a3e6,0x1030a78c,V
+0xf0278bac,28,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a46c,0x1030a794,V
+0xf0278bc8,34,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a472,0x1030a79c,V
+0xf0278bea,10,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a47e,0x1030a7a4,V
+0xf0278bf4,26,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a484,0x1030a7ac,V
+0xf0278c0e,72,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a466,0x1030a7b4,V
+0xf0278c56,10,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a478,0x1030a7bc,V
+0xf0278c60,68,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a3e0,0x1030a7c4,V
+0xf0278ca4,204,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a45a,0x1030a7cc,V
+0xf0278d70,206,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a3ec,0x1030a7d4,V
+0xf0278e3e,230,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a3f2,0x1030a7dc,V
+0xf0278f24,52,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a436,0x1030a7e4,V
+0xf0278f58,240,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a448,0x1030a7ec,V
+0xf0279048,52,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a424,0x1030a7f4,V
+0xf027907c,52,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a3f8,0x1030a7fc,V
+0xf02790b0,652,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a3d8,0x1030a804,V
+0xf027933c,816,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a460,0x1030a80c,V
+0xf027966c,118,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a406,0x1030a814,V
+0xf02796e2,110,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a430,0x1030a81c,V
+0xf0279750,772,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a454,0x1030a824,V
+0xf0279a54,112,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a40c,0x1030a82c,V
+0xf0279ac4,500,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a412,0x1030a834,V
+0xf0279cb8,596,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a418,0x1030a83c,V
+0xf0279f60,64,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a42a,0x1030a844,V
+0xf0279fa0,484,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a41e,0x1030a84c,V
+0xf027a1a0,52,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a3fe,0x1030a854,V
+0xf027a1d4,626,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a43c,0x1030a85c,V
+0xf027a4a8,146,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a3a8,0x1030a864,V
+0xf027a5e4,92,SIM dispatcher case body; msg 0x489,0x1025a48a,0x1030a86c,V
+0xf027a640,166,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a396,0x1030a874,V
+0xf027a790,266,SIM dispatcher case body; msg 0x492,0x1025a2c2,0x1030a87c,V
+0xf027a8b0,136,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a3b4,0x1030a884,V
+0xf027a938,292,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a3ba,0x1030a88c,V
+0xf027aa5c,324,SIM dispatcher case body; msg 0x48E,0x1025a384,0x1030a894,V
+0xf027aba0,112,SIM dispatcher case body; msg 0x454,0x1025a36a,0x1030a89c,V
+0xf027ac10,248,SIM dispatcher case body; msg 0x462&ctx1C!=2,0x1025a37c,0x1030a8a4,V
+0xf027ad08,8,SIM dispatcher case body; msg 0x4A5,0x1025a3c6,0x1030a8ac,V
+0xf027ad10,78,SIM dispatcher case body; msg 0x494,0x1025a390,0x1030a8b4,V
+0xf027b0f0,124,SIM dispatcher case body; msg 0x487,0x1025a2b0,0x1030a8bc,V
+0xf027b16c,232,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a3ae,0x1030a8c4,V
+0xf027b254,102,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a3c0,0x1030a8d4,V
+0xf027b2ec,1028,SIM dispatcher case body; msg 0x490,0x1025a38a,0x1030a8dc,V
+0xf027c6dc,6,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a3d2,0x1030a95c,V
+0xf027c7b0,66,SIM dispatcher case body; msg 0x462&ctx1C==2,0x1025a376,0x1030a964,V
+0xf027c9f4,240,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a3a2,0x1030a96c,V
+0xf027cae4,96,SIM dispatcher case body; msg EB660-table case (msg U),0x1025a3cc,0x1030a974,V
+0x1025a25c,564,"SIM dispatcher (ALICE_2) entry; wrapper 0x102EE208 calls with (dest-21, ilm)",,,V
+0xf028f2e4,348,reset/ATR receive (anchor; called by 0xF027FEC0 and 0xF0280028 area),,,V
+0xf027fec0,346,ATR print + convention handling (anchor),,,V
+0xf02fdb38,34,APDU builder header+data (anchor),,,V
+0xf02fdb5a,98,APDU extended builder (adjacent anchor extension),,,V
+0xf02f53e0,32,SIM clockgate (anchor),,,V
+0xf02adb40,124,DCL helper (anchor),,,V
+0xf02fe8ba,18,"APDU gate ctx+0x13 in {1,4}; else caller returns 0xA03",,,V
+0xf02fe99c,16,SIM ctx getter 0xF0148BA8+idx*0x1C4,,,V

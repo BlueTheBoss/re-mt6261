@@ -157,12 +157,15 @@ static void lcd_hw_reset(void) {
 
 uint8_t lcd_read_gpio47(void) {
     uint32_t saved_dir1 = GPIO_DIR(47u);
+    uint32_t saved_mode = GPIO_MODE(47u);
+    uint32_t shift = (47u & 7u) * 4u;
+    uint32_t saved_nibble = (saved_mode >> shift) & 0xFu;
     gpio_set_mode_nibble(47u, 0u);
     GPIO_DIR_CLR(47u) = (1u << (47u & 31u));
     delay_ms(1); /* let the pull-down settle before sampling the strap */
     uint8_t value = (GPIO_DIN(47u) & (1u << (47u & 31u))) ? 1u : 0u;
     GPIO_DIR(47u) = saved_dir1;
-    gpio_set_mode_nibble(47u, 1u); /* restore the stock panel-strap mux */
+    gpio_set_mode_nibble(47u, saved_nibble); /* restore whatever mux was active */
     return value;
 }
 
