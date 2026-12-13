@@ -106,13 +106,50 @@ static const struct fm_entry fm_init_table[31] = {
     {FM_P, 0x64, 0, 0x0002},
 };
 
-static void fm_deinit(void) {
+/* Stock PMU analog/FM domain writes (ALICE_2 DCL_PMU 0x0b01 id 8 @
+ * 0x1024e40c & trigger @ 0x1024e5e0 -> 0xA0700A00 + reg_off). */
+static void fm_pmu_rmw16(uint32_t off, uint16_t mask, uint16_t val) {
+    volatile uint16_t *p = (volatile uint16_t *)(uintptr_t)(PMU_BASE + 0x0A00u + off);
+    uint16_t cur = *p;
+    *p = (uint16_t)((cur & (uint16_t)~mask) | (val & mask));
+}
+
+static void fm_power_enable(int on) {
+    if (on) {
+        /* 0x1024e5e0: enable analog domain settle + busy bit15 poll */
+        fm_pmu_rmw16(0x24u, 0x0020u, 0x0020u);
+        fm_pmu_rmw16(0x24u, 0x0010u, 0x0010u);
+        uint32_t t0 = GPT4_DAT;
+        while ((REG16(PMU_BASE + 0x0A24u) & 0x8000u) != 0u &&
+               (uint32_t)(GPT4_DAT - t0) < (10u * GPT4_TICKS_MS)) {
+        }
+        fm_pmu_rmw16(0x24u, 0x0200u, 0x0200u);
+
+        /* 0x1024e40c: PMU_A00..A30 enable path */
+        fm_pmu_rmw16(0x04u, 0x0001u, 0x0001u);
+        fm_pmu_rmw16(0x00u, 0x0008u, 0x0008u);
+        fm_pmu_rmw16(0x30u, 0x0040u, 0x0040u);
+        fm_pmu_rmw16(0x00u, 0x0001u, 0x0001u);
+        fm_pmu_rmw16(0x10u, 0x7000u, 0x3000u);
+        fm_pmu_rmw16(0x10u, 0x0700u, 0x0000u);
+        fm_pmu_rmw16(0x00u, 0x0010u, 0x0010u);
+        fm_pmu_rmw16(0x30u, 0x0004u, 0x0004u);
+    } else {
+        fm_pmu_rmw16(0x00u, 0x0018u, 0x0000u);
+        fm_pmu_rmw16(0x30u, 0x0040u, 0x0000u);
+    }
+}
+
+void fm_power_off(void) {
+    fm_power_enable(0);
     REG32(0xA0010318u) = (1u << 14);   /* SET reg: re-gate FSPI clock */
 }
 
 int fm_init(void) {
     if ((GPT4_CON & 1u) == 0u) GPT4_CON = 1u;
-    /* Clock-gate clear bit14 @ 0xA0010328 (stock power-on) FIRST */
+    fm_power_enable(1);
+    fm_delay(500u);
+    /* Clock-gate clear bit14 @ 0xA0010328 (stock power-on) */
     REG32(0xA0010328u) = (1u << 14);   /* CLR reg: assign, never RMW */
     fm_delay(1u);
     fspi_reset();
@@ -169,7 +206,7 @@ int fm_init(void) {
     if (fspi_write(0x17u, 0x092Au) != 0) write_err = 1;
     if (fspi_write(0x60u, 0x000Fu) != 0) write_err = 1;
     if (write_err || polls_ok != 2) {
-        fm_deinit();
+        fm_power_off();
         return 0;
     }
     return 1;

@@ -624,6 +624,87 @@ static void probe_camera_hw4(void) {
     cam9_read("B", 0x82u, 0xF0u);
 }
 
+#if defined(FLASH_BUILD)
+static void cam10_case(const char *grp, const char *label, uint8_t slave,
+                       int is_read, uint8_t reg_val, int no_start) {
+    static uint16_t sta_s[64] __attribute__((section(".psram_bss")));
+    static uint16_t dt_s[64] __attribute__((section(".psram_bss")));
+    uint8_t rx = 0u;
+    uint32_t polls = 0u;
+    int32_t fclr = -1, fset = -1;
+    uint16_t fsta = 0u;
+    int rc = i2c_hw_probe_txrx(slave, is_read, reg_val, &rx, no_start,
+                               sta_s, dt_s, 64u, &polls, &fclr, &fset, &fsta);
+    usb_printf("CAM10 %s %s slv=%02X reg=%02X ns=%d rc=%d rx=%02X clr=%d set=%d polls=%u fsta=%04X din0=%08X din1=%08X\n",
+               grp, label, (unsigned)slave, (unsigned)reg_val, no_start, rc,
+               (unsigned)rx, (int)fclr, (int)fset, (unsigned)polls, (unsigned)fsta,
+               (unsigned)GPIO_DIN(0u), (unsigned)GPIO_DIN(32u));
+    uint32_t show = polls < 12u ? polls : 12u;
+    usb_printf("  SAMP");
+    for (uint32_t i = 0u; i < show; i++) {
+        usb_printf(" %u:%04X@%uus", (unsigned)i, (unsigned)sta_s[i], (unsigned)dt_s[i]);
+    }
+    usb_puts("\n");
+}
+
+static void probe_camera_cam10(void) {
+    uint32_t *mode3 = (uint32_t *)(GPIO_BASE + 0x0C30u);
+    uint32_t saved_mode3 = *mode3;
+    uint32_t saved_mode5 = REG32(GPIO_BASE + 0x0C50u);
+    uint32_t saved_dir0  = GPIO_DIR(0u);
+    uint32_t saved_dout0 = GPIO_DOUT(0u);
+
+    /* Proven cam9 PowerOn prefix */
+    REG16(PMU_BASE + 0x0130u) |= 0x0801u;
+    delay_ms(5u);
+    *mode3 = (*mode3 & ~(0xFu << 8)) | (1u << 8);
+    GPIO_DIR_SET(26u) = (1u << 26);
+    GPIO_DOUT_SET(26u) = (1u << 26);
+    delay_ms(5u);
+    REG32(0xA0420000u) |= (1u << 29);
+    delay_ms(5u);
+    GPIO_DOUT_CLR(26u) = (1u << 26);
+    delay_ms(2u);
+    GPIO_DOUT_SET(26u) = (1u << 26);
+    delay_ms(5u);
+    GPIO_DOUT_CLR(26u) = (1u << 26);
+    delay_ms(1u);
+    *mode3 = (*mode3 & ~((0xFu << 12) | (0xFu << 16) | (0xFu << 20) | (0xFu << 24))) |
+             ((1u << 12) | (1u << 16) | (1u << 20) | (1u << 24));
+    delay_ms(20u);
+    REG32(CONFIG_BASE + 0x0324u) = (1u << 6);
+
+    /* Group A: pins 43/44 I2C mode1, 27/28/30 GPIO, 29 MCLK kept */
+    REG32(GPIO_BASE + 0x0C50u) |= (1u << 12) | (1u << 16);
+    *mode3 = (*mode3 & ~((0xFu << 12) | (0xFu << 16) | (0xFu << 24))) | (1u << 20);
+    cam10_case("A", "W80", 0x80u, 0, 0xF0u, 0);
+    cam10_case("A", "R80_F0", 0x80u, 1, 0xF0u, 0);
+    cam10_case("A", "W80_F1", 0x80u, 0, 0xF1u, 0);
+    cam10_case("A", "R80_F1", 0x80u, 1, 0xF1u, 0);
+    cam10_case("A", "W82", 0x82u, 0, 0xF0u, 0);
+    cam10_case("A", "R82", 0x82u, 1, 0xF0u, 0);
+    cam10_case("A", "NOSTART", 0x80u, 1, 0xF0u, 1);
+
+    /* Group B: camera SCCB pins 27/28/30 mode1, 43/44 restored */
+    REG32(GPIO_BASE + 0x0C50u) = saved_mode5;
+    *mode3 = (*mode3 & ~((0xFu << 12) | (0xFu << 16) | (0xFu << 20) | (0xFu << 24))) |
+             ((1u << 12) | (1u << 16) | (1u << 20) | (1u << 24));
+    cam10_case("B", "W80", 0x80u, 0, 0xF0u, 0);
+    cam10_case("B", "R80_F0", 0x80u, 1, 0xF0u, 0);
+    cam10_case("B", "W80_F1", 0x80u, 0, 0xF1u, 0);
+    cam10_case("B", "R80_F1", 0x80u, 1, 0xF1u, 0);
+    cam10_case("B", "W82", 0x82u, 0, 0xF0u, 0);
+    cam10_case("B", "R82", 0x82u, 1, 0xF0u, 0);
+    cam10_case("B", "NOSTART", 0x80u, 1, 0xF0u, 1);
+
+    /* Restore pinmux so LCD reset (GPIO43) stays intact */
+    *mode3 = saved_mode3;
+    REG32(GPIO_BASE + 0x0C50u) = saved_mode5;
+    GPIO_DIR(0u) = saved_dir0;
+    GPIO_DOUT(0u) = saved_dout0;
+}
+#endif
+
 #endif /* RAM_SCHED_TEST */
 
 /* ---- Debug protocol v2 (host: lava_dbg.py) ----
@@ -1422,6 +1503,30 @@ static int usb_handle_line_v2(char *line) {
 #endif
         return 1;
     }
+    if (V2_IS("sddma")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        static uint8_t dma_buf[512] __attribute__((section(".psram_bss")));
+        static uint8_t pio_buf[512] __attribute__((section(".psram_bss")));
+        V2_NEED(2);
+        uint32_t chan = 2u, ctrl = 0x16u;
+        if (!v2_parse_hex(tok[1], tlen[1], &a)) { v2_err(cmd, "BADARG"); return 1; }
+        if (ntok >= 3 && !v2_parse_dec(tok[2], tlen[2], &chan)) { v2_err(cmd, "BADARG"); return 1; }
+        if (ntok >= 4 && !v2_parse_hex(tok[3], tlen[3], &ctrl)) { v2_err(cmd, "BADARG"); return 1; }
+        for (uint32_t i = 0u; i < 512u; i++) { dma_buf[i] = 0xA5u; pio_buf[i] = 0x5Au; }
+        int drc = sd_read_sector_dma_ex(a, dma_buf, (uint8_t)chan, ctrl);
+        int prc = sd_read_sector(a, pio_buf);
+        uint32_t dfnv = v2_fnv_buf(dma_buf, 512u);
+        uint32_t pfnv = v2_fnv_buf(pio_buf, 512u);
+        int match = (drc == 0 && prc == 0 && dfnv == pfnv) ? 1 : 0;
+        usb_printf("SDDMA lba=%08X ch=%u ctrl=%04X drc=%d prc=%d match=%d dmafnv=%08X piofnv=%08X\n",
+                   (unsigned)a, (unsigned)chan, (unsigned)ctrl, drc, prc, match,
+                   (unsigned)dfnv, (unsigned)pfnv);
+        v2_end(cmd, drc == 0 ? 0 : -1);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
     if (V2_IS("scanhw")) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         V2_NEED(2);
@@ -1511,9 +1616,28 @@ static int usb_handle_line_v2(char *line) {
 #endif
         return 1;
     }
-    if (V2_IS("fminit")) {
+    if (V2_IS("fminit") || V2_IS("fmprobe")) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        if (V2_IS("fmprobe")) {
+            usb_printf("FMPRE ctl=%08X/%08X/%08X pmu=%04X/%04X/%04X/%04X/%04X\n",
+                       (unsigned)REG32(0xA0010300u), (unsigned)REG32(0xA0010304u),
+                       (unsigned)REG32(0xA0010308u),
+                       (unsigned)REG16(PMU_BASE + 0x0A00u), (unsigned)REG16(PMU_BASE + 0x0A04u),
+                       (unsigned)REG16(PMU_BASE + 0x0A10u), (unsigned)REG16(PMU_BASE + 0x0A24u),
+                       (unsigned)REG16(PMU_BASE + 0x0A30u));
+        }
         int ok = fm_init();
+        if (V2_IS("fmprobe")) {
+            uint16_t r60 = 0u, r64 = 0u, r84 = 0u;
+            (void)fspi_read_ex(0x60u, &r60);
+            (void)fspi_read_ex(0x64u, &r64);
+            (void)fspi_read_ex(0x84u, &r84);
+            usb_printf("FMPOST pmu=%04X/%04X/%04X/%04X/%04X r60=%04X r64=%04X r84=%04X\n",
+                       (unsigned)REG16(PMU_BASE + 0x0A00u), (unsigned)REG16(PMU_BASE + 0x0A04u),
+                       (unsigned)REG16(PMU_BASE + 0x0A10u), (unsigned)REG16(PMU_BASE + 0x0A24u),
+                       (unsigned)REG16(PMU_BASE + 0x0A30u),
+                       (unsigned)r60, (unsigned)r64, (unsigned)r84);
+        }
         usb_printf("FM init=%d hs=%u\n", ok, (unsigned)headset_present());
         v2_end(cmd, ok ? 0 : -1);
 #else
@@ -1564,10 +1688,11 @@ static int usb_handle_line_v2(char *line) {
     if (V2_IS("btstat") || V2_IS("btinit")) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         if (V2_IS("btinit")) btif_init();
-        usb_printf("BT sta=%04X ctrl=%04X r48=%04X r4c=%04X drained=%u\n",
+        usb_printf("BT sta=%04X ctrl=%04X r48=%04X r4c=%04X drained=%u rxtot=%u\n",
                    (unsigned)REG16(0xA00B0014u), (unsigned)REG16(0xA00B0004u),
                    (unsigned)REG16(0xA00B0048u), (unsigned)REG16(0xA00B004Cu),
-                   (unsigned)btif_rx_drained_count());
+                   (unsigned)btif_rx_drained_count(),
+                   (unsigned)btif_rx_total_count());
         v2_end(cmd, 0);
 #else
         v2_err(cmd, "UNAVAIL");
@@ -1645,6 +1770,119 @@ static int usb_handle_line_v2(char *line) {
 #endif
         return 1;
     }
+    if (V2_IS("btpatch")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        static uint8_t cap[96] __attribute__((section(".psram_bss")));
+        static uint8_t evbuf[70] __attribute__((section(".psram_bss")));
+        static uint8_t nvrec[47] __attribute__((section(".psram_bss")));
+        static uint8_t params47[47] __attribute__((section(".psram_bss")));
+        int mode = 2; /* 0 pump, 1 down, 2 seq */
+        int rc = 0;
+        uint32_t n_pump;
+        if (ntok >= 2) {
+            if (v2_tok_eq(tok[1], tlen[1], "pump")) mode = 0;
+            else if (v2_tok_eq(tok[1], tlen[1], "down")) mode = 1;
+            else if (v2_tok_eq(tok[1], tlen[1], "seq")) mode = 2;
+            else { v2_err(cmd, "BADARG"); return 1; }
+        }
+        if (mode == 0) {
+            n_pump = btif_rx_pump(cap, sizeof(cap));
+            usb_printf("BTPUMP n=%u rxtot=%u sta=%04X data=", (unsigned)n_pump,
+                       (unsigned)btif_rx_total_count(), (unsigned)REG16(0xA00B0014u));
+            for (uint32_t i = 0u; i < n_pump && i < sizeof(cap); i++) {
+                usb_printf("%02X", (unsigned)cap[i]);
+            }
+            usb_puts("\n");
+            v2_end(cmd, 0);
+            return 1;
+        }
+        btif_init();
+        usb_printf("BTINIT sta=%04X ctrl=%04X drained=%u rxtot=%u\n",
+                   (unsigned)REG16(0xA00B0014u), (unsigned)REG16(0xA00B0004u),
+                   (unsigned)btif_rx_drained_count(), (unsigned)btif_rx_total_count());
+        rc = bt_patch_download();
+        usb_printf("BTPDOWN rc=%d last=%d chunks=%u acks=%u bytes=%u rxtot=%u sta=%04X\n",
+                   rc, bt_patch_last_rc(), (unsigned)bt_patch_last_chunks(),
+                   (unsigned)bt_patch_last_acks(), (unsigned)bt_patch_last_bytes(),
+                   (unsigned)btif_rx_total_count(), (unsigned)REG16(0xA00B0014u));
+        n_pump = btif_rx_pump(cap, sizeof(cap));
+        usb_printf("BTPOSTPATCH pump=%u rxtot=%u\n", (unsigned)n_pump,
+                   (unsigned)btif_rx_total_count());
+        if (mode == 1 || rc != 0) {
+            v2_end(cmd, rc == 0 ? 0 : -1);
+            return 1;
+        }
+        delay_ms(10u);
+        rc = hci_send_cmd(0x0C03u, (const uint8_t *)0, 0u);
+        usb_printf("BTRESET txrc=%d rxtot=%u\n", rc, (unsigned)btif_rx_total_count());
+        if (rc == 0) {
+            uint8_t code = 0u;
+            uint32_t elen = 0u;
+            delay_ms(10u);
+            int erc = hci_recv_event(&code, evbuf, sizeof(evbuf), &elen);
+            usb_printf("BTRESETEV rc=%d hdr=%06X code=%02X len=%u data=", erc,
+                       (unsigned)btif_last_header(), (unsigned)code, (unsigned)elen);
+            if (erc == 0) {
+                for (uint32_t i = 0u; i < elen; i++) usb_printf("%02X", (unsigned)evbuf[i]);
+            }
+            usb_puts("\n");
+        }
+        {
+            uint32_t fsz = 0u, ffnv = 0u, fnz = 0u;
+            int nrc = nor_ftl_read_file("NVRAM/NVD_DATA/MP33_004", nvrec, sizeof(nvrec), &fsz, &ffnv, &fnz);
+            bt_lid79_build_params(params47, (nrc == 0 && fsz >= 47u) ? nvrec : NULL, gpt4_now());
+            usb_printf("BTPARAMS src=%s nrc=%d\n", (nrc == 0 && fsz >= 47u) ? "FTL" : "SECDEF", nrc);
+        }
+        rc = bt_hci_script_run(params47);
+        usb_printf("BTSCRIPT txrc=%d rxtot=%u\n", rc, (unsigned)btif_rx_total_count());
+        for (uint32_t i = 0u; i < 8u; i++) {
+            uint8_t code = 0u;
+            uint32_t elen = 0u;
+            int erc = hci_recv_event(&code, evbuf, sizeof(evbuf), &elen);
+            usb_printf("BTSCRIPTEV i=%u rc=%d hdr=%06X code=%02X len=%u\n",
+                       (unsigned)i, erc, (unsigned)btif_last_header(),
+                       (unsigned)code, (unsigned)elen);
+            if (erc != 0 && erc != -3) break;
+        }
+        v2_end(cmd, rc == 0 ? 0 : -1);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("btnvr")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        const char *path = (ntok >= 2) ? tok[1] : "NVRAM/NVD_DATA/MP33_004";
+        uint32_t fsz = 0u, fnv = 0u, nz = 0u;
+        int rc = nor_ftl_read_file(path, NULL, 0u, &fsz, &fnv, &nz);
+        usb_printf("BTNVR rc=%d len=%u fnv=%08X nz=%u\n", rc,
+                   (unsigned)fsz, (unsigned)fnv, (unsigned)nz);
+        v2_end(cmd, rc == 0 ? 0 : -1);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("cam10")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        probe_camera_cam10();
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("panel")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        usb_printf("PANEL id=%04X gpio47=%u dma_to=%u\n",
+                   (unsigned)lcd_read_id(), (unsigned)lcd_read_gpio47(),
+                   (unsigned)lcd_dma_timeouts());
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
     if (V2_IS("aud")) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         V2_NEED(3);
@@ -1688,6 +1926,22 @@ static int usb_handle_line_v2(char *line) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         audio_mute();
         v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("audafe")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        V2_NEED(2);
+        if (!v2_parse_dec(tok[1], tlen[1], &a) || a > 1u) { v2_err(cmd, "BADARG"); return 1; }
+        int rc = audio_afe_enable((int)a);
+        uint16_t r[8];
+        audio_afe_diag(r);
+        usb_printf("AUDAFE en=%u mcu=%04X/%04X amcu=%04X/%04X vmcu=%04X/%04X r1c=%04X dac=%04X\n",
+                   (unsigned)a, (unsigned)r[0], (unsigned)r[1], (unsigned)r[2], (unsigned)r[3],
+                   (unsigned)r[4], (unsigned)r[5], (unsigned)r[6], (unsigned)r[7]);
+        v2_end(cmd, rc == 0 ? 0 : -1);
 #else
         v2_err(cmd, "UNAVAIL");
 #endif
@@ -1856,6 +2110,10 @@ static void usb_handle_line(char *line) {
         probe_i2c_scan();
     } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && line[3] == '9') {
         probe_camera_hw4();
+#if defined(FLASH_BUILD)
+    } else if (line[0] == 'c' && line[1] == 'a' && line[2] == 'm' && line[3] == '1' && line[4] == '0' && line[5] == '\0') {
+        probe_camera_cam10();
+#endif
     } else if (line[0] == 'v' && line[1] == 'b') {
         uint16_t *vibr = (uint16_t *)(PMU_BASE + 0x01B0u);
         if (line[2] == '1') {

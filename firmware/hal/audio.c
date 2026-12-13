@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include "hal/audio.h"
 #include "hal/mt6261.h"
 #include "services/log.h"
@@ -204,4 +205,45 @@ void audio_selftest(void) {
                (uint32_t)AFE_MCU_CON0, (uint32_t)AFE_AMCU_CON0,
                (uint32_t)AFE_VMCU_CON0, (uint32_t)AFE_DAC_CON0);
     audio_mute();
+}
+
+int audio_afe_enable(int on) {
+    /* Stock AFE digital/DAC path from secmain (0xf0302fc0, 0xf02e1d1c, 0xf035ee00):
+     * 0x82C00020 audio clock gates, ADIE 0xA0720060 bit1, AFE +0x00/+0x0C/+0x18/+0x1C/+0x24. */
+    audio_init();
+    if (on) {
+        AUDIO_CG_CLR0 = 0x8342u;
+        AUDIO_CG_CLR2 = 0x0320u;
+        AUDIO_CG_CLR4 = 0x0320u;
+        REG16(0x82C00018u) = 0x0100u;
+        REG16(0xA0720060u) |= 0x0002u;
+        GPIO_DOUT_SET(GPIO_AUDIO_PA_PIN) = (1u << GPIO_AUDIO_PA_PIN);
+        PMU_SPK_CON0 = (uint16_t)((PMU_SPK_CON0 & (uint16_t)~SPK_VOL_MASK) |
+                                  SPK_CON0_EN | (uint16_t)((spk_vol & 3u) << 4));
+        PMU_SPK_CON7 |= 0x0100u;
+        REG16(AFE_BASE + 0x001Cu) = 0x1021u;
+        REG16(AFE_BASE + 0x0018u) |= 0x002Au;    /* VMCU/DSP route (0x22 | 0x08) */
+        REG16(AFE_BASE + 0x0024u) |= 0x003Cu;    /* DAC output enable bits */
+        AFE_AMCU_CON1 &= (uint16_t)~0x0200u;     /* unmute AFE */
+        AFE_MCU_CON0 |= 0x0001u;
+        return 0;
+    }
+    AFE_AMCU_CON1 |= 0x0200u;                    /* mute AFE */
+    REG16(AFE_BASE + 0x0018u) &= (uint16_t)~0x006Au;
+    REG16(AFE_BASE + 0x0024u) &= (uint16_t)~0x000Cu;
+    AFE_MCU_CON0 &= (uint16_t)~0x0001u;
+    audio_mute();
+    return 0;
+}
+
+void audio_afe_diag(uint16_t regs[8]) {
+    if (regs == NULL) return;
+    regs[0] = REG16(AFE_BASE + 0x0000u);
+    regs[1] = REG16(AFE_BASE + 0x0004u);
+    regs[2] = REG16(AFE_BASE + 0x0008u);
+    regs[3] = REG16(AFE_BASE + 0x000Cu);
+    regs[4] = REG16(AFE_BASE + 0x0010u);
+    regs[5] = REG16(AFE_BASE + 0x0018u);
+    regs[6] = REG16(AFE_BASE + 0x001Cu);
+    regs[7] = REG16(AFE_BASE + 0x0024u);
 }

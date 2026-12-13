@@ -15,8 +15,9 @@ uint16_t fspi_read(uint8_t reg);
 int fspi_read_ex(uint8_t reg, uint16_t *out);
 int fspi_write(uint8_t reg, uint16_t val);   /* 0 ok, -1 spin timeout */
 
-/* Full power-on: FSPI reset, clock-gate bit14 clear, init table.
+/* Full power-on: PMU analog/FM enable, clock-gate bit14 clear, FSPI reset, init table.
  * Returns 1 if both table POLL entries succeeded, else 0. */
 int fm_init(void);
+void fm_power_off(void);
 
 #endif /* HAL_FM_H */

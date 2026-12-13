@@ -36,6 +36,7 @@ extern sd_info_t g_sd;
 
 int sd_init(void);
 int sd_read_sector(uint32_t lba, uint8_t *buf512);
+int sd_read_sector_dma_ex(uint32_t lba, uint8_t *buf512, uint8_t chan, uint32_t ctrl);
 int sd_read_file_head(uint8_t file_idx, uint8_t *buf512);
 
 #endif /* SD_H */

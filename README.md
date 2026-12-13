@@ -1,74 +1,131 @@
-# Lava A3 (`MT6261`) Bare-Metal Reverse Engineering & Custom Firmware
+# Lava A3 (`MT6261`) Bare-Metal Firmware & Reverse Engineering
 
-Experimental bare-metal firmware, flash/RAM tooling, and hardware reverse-engineering documentation for the **Lava A3** feature phone (`MediaTek MT6261`).
+Experimental bare-metal OS (`BareOS`), FreeRTOS port, HAL drivers, USB debug tooling, host simulator, and reverse-engineering documentation for the **Lava A3** feature phone (`MediaTek MT6261`).
 
-> **Warning:** Flashing modified images carries brick/bootloop risk. **Never** overwrite stock bootloaders (`0x000000–0x00A000`) or NVRAM/IMEI/calibration (`0x2B5000–0x300000`), always keep a verified 4 MB backup (`dump.bin`), and test changes in SRAM via `fw_ram.bin` (`[2]` in `lava_flasher.py`) before touching SPI NOR flash.
+> **Warning:** Flashing modified images carries brick/bootloop risk. **Never** overwrite stock bootloaders (`0x000000–0x00A000`) or FTL/NVRAM/calibration (`0x2B5000–0x300000`), always keep a verified 4 MB backup (`dump.bin`), and test SRAM builds (`fw_ram.bin` via `[2]` in `lava_flasher.py`) before touching SPI NOR flash.
 
-## Hardware & Stock Firmware Identified
+---
+
+## Hardware & Memory Map Summary
 
 | Property | Observed Value |
 |---|---|
 | SoC | MediaTek `MT6261` (`HW = 6261:8000`, `SW = CB01:0001`, BROM `0x05`) |
-| CPU | ARM7EJ-S (`-march=armv5te`) |
-| USB BROM ID | `0e8d:0003` (hold `0` or `*` while plugging powered-off phone) |
-| SPI NOR Flash | Winbond `0xef7016` (4 MB / 32 Mbit, `sr1=0x94`, `sr2=0x03`, `sr3=0x60`) |
-| Stock Firmware Build | `ZB1803_INDIA_PCB01_gsm_MT6261_S00.LAVA_A3_032_024_V3_0_M017_20191107_ENG_IN.bin` |
-| Stock HW Tag | `LAVA61M_2432_11C_HW` (`2019/11/07 15:07`, `11CW1352MP`) |
-| LCD Controllers | `ST7735S` / `GC9106` (128x160 RGB565, serial interface at `0xA0450000`) |
-| Custom XIP Slot | `0x00A000–0x2B5000` (unsigned `sig=0` GFH MAUI slot; `EXT_BOOTLOADER` jumps to `0x1000A5B0`) |
+| CPU / Clocks | ARM7EJ-S (`-march=armv5te`), 26 MHz XTAL, MPLL `o0..o4` (~260 MHz max) |
+| USB BROM ID | `0E8D:0003` (hold `0` or `*` while plugging powered-off phone) |
+| SPI NOR Flash | Winbond `0xEF7016` (4 MB / 32 Mbit, XIP at `0x10000000`) |
+| Display | `ST7735S` (`0x89F0`) / `GC9106` (`0x9108`) 128×160 RGB565, SIF `0xA0450F80/0F90`, ISINK0–2 backlight |
+| Custom XIP Slot | `0x00A000–0x2B5000` (unsigned `sig=0` GFH slot; `EXT_BOOTLOADER` jumps to `0x1000A5B0` with no hash check) |
+| SRAM / PSRAM | SYSRAM `0x70000000–0x7000B000` (`52 KB` ceiling); 4 MB PSRAM at `0x00000000` when `EMI_REMAP=3` |
+| Stock Firmware Build | `ZB1803_INDIA_PCB01_GSM_MT6261_S00.LAVA_A3_032_024_V3.0_M017_20191107_ENG_IN.BIN` |
+| Stock HW Tag | `LAVA61M_2432_11C_HW` (`2019/11/07`) |
+
+---
+
+## Build, Verify & Flash Workflow
+
+All firmware builds run cleanly under `arm-none-eabi-gcc` (`-Wall -Wextra -flto`) with zero code warnings and strict boundary enforcement (`boot/hal/kernel/services/apps`):
+
+```sh
+# 1. Layer boundary check + default firmware targets (fw_ram.bin + fw_flash_gfh.bin)
+make -C firmware clean all
+
+# 2. All optional firmware variants
+make -C firmware build/fw_ram_sched.bin build/fw_superloop_gfh.bin build/fw_dump_gfh.bin
+
+# 3. Host UI simulator (compiles UI C sources + renders 79 PNG screenshots & contact sheet)
+make -C simulator clean run
+
+# 4. Interactive flasher TUI (SRAM test boot, NOR backup, XIP slot flash/restore)
+python3 lava_flasher.py
+
+# 5. Live USB v2 debug console (after booting custom firmware)
+python3 lava_dbg.py diag
+```
+
+| Build Artifact | Target / Purpose |
+|---|---|
+| `firmware/build/fw_flash_gfh.bin` | **Main XIP image** (`FreeRTOS` scheduler ON + UI shell + all HAL & v2 probes) |
+| `firmware/build/fw_superloop_gfh.bin` | Pre-scheduler superloop XIP fallback (`!ENABLE_SCHEDULER`) |
+| `firmware/build/fw_ram.bin` | 10 KB SYSRAM bring-up image (`0x70008800`) for risk-free SRAM testing |
+| `firmware/build/fw_ram_sched.bin` | 10 KB SYSRAM FreeRTOS scheduler test image (`RAM_SCHED_TEST`) |
+| `firmware/build/fw_dump_gfh.bin` | Legacy one-shot PSRAM dump payload |
+
+---
+
+## What Is Fixed & Working
+
+### Boot, Linker & Fault Handling (`firmware/boot/`)
+- **Disjoint ARM mode stacks & headroom assertions:** Separated `IRQ`, `ABT`, `UND`, and `SVC` stacks cleanly in both `ram.ld` and `flash.ld`, discarded `.ARM.exidx*`/`.ARM.extab*`, fixed unsigned-underflow `ASSERT` math, and switched SVC stack initialization and watermark bounds to `_stack_svc_top`.
+- **Safe fault capture & boot diagnostics:** Reserved stack space before pushing fault frames in `fault_entry`, classified fault types via `CPSR` instead of `SPSR`, expanded flash slot limit (`0x2A6000` in `mk_gfh.py` / `0x002A5A50` in `flash.ld`), and exited USBDL mode in `dump_main.c`.
+- **Cold battery boot:** Full MT6261 PMU/RTC power-hold tail (`26 MHz` clock un-gate, `BBPU |= 0x430C` + `WRTGR`, `RTC_PDN1[3:1]` clear, `POWERKEY1/2`, `OSC32CON`, `STRUP_CON0/CON2`, `PMIC_CTRL9`) verified on hardware; USB boot wait no longer stalls repeatedly on dumb wall chargers.
+
+### FreeRTOS Kernel & Port (`firmware/kernel/`)
+- **Interrupt & critical-section safety:** Fixed `portENTER_CRITICAL()` to mask IRQ before inspecting `ulCriticalNesting`, fixed ARM `portClearInterruptMask()` / `hal_irq_restore()` to touch only CPSR bit 7 (`I`), bumped heap to `4608` bytes with overflow guards, ascending coalescing in `vPortFree()`, and 32-bit aligned `memcpy`/`memset` in `mem.S`.
+- **Deterministic scheduler & sync primitives:** Aligned initial task stacks to 8 bytes (16 words), enforced FIFO wait-list order and higher-priority wake signaling (`sem_wake_one()`), eliminated semaphore/queue sleep TOCTOU races (`sem_block_current_locked()`), added overdue yield in `vTaskDelayUntil()`, initialized `last_wake` across all tasks, fed `wdt_kick()` in `vHeartbeatTask`, and validated watchdog `.noinit` magic.
+
+### HAL Drivers (`firmware/hal/`)
+- **USB CDC (`usb_serial.c`):** Monotonic 32-bit wrapping `gpt4_now_ms()`, RX ring buffer with line reset recovery, ZLP termination on exact 64-byte IN transfers, EP0 `SENTSTALL`/`SENDSTALL`/ZLP fixes, and GPT4 timeouts under IRQ locks.
+- **IRQ controller (`irq.c`):** Fixed `swi_handler` return, masked unhandled IRQ sources to prevent level-triggered storms, acknowledged `LCD_INTSTAT`, removed blocking USB waits from `usb_isr()`, locked event queues, and decoupled `hal/irq.c` from FreeRTOS headers.
+- **Display & UI (`lcd.c`, `ui_core.c`, `ui_input.c`, `ui_power.c`, `ui_shell.c`):** `ST7735S`/`GC9106` panel init, `lcd_read_reg()` CS pacing, ISINK0–2 backlight clamping (`0..7`), band-by-band `lcd_set_window()` flush, aligned `lcd_dma_blit()` with `0x1001CA60` + `CLKGATE_CTL1_DMA` un-gate. Hybrid UI validated across 79 simulator shots: separated off-charge vs. low-battery shutdown, restored display/activity timer on off-charge exit, fixed T9 digits/`Abc`/repeat keys, lock-screen key forwarding, Home/Launcher/Settings/Tools/Hex Inspector glitches.
+- **SD / MSDC0 (`sd.c`):** Verified PIO FAT32 mount & sector reads (`div=32`, 4-slot MBR parsing, SDHC `CMD16` skip, unaligned `buf512`, GPT4 timeouts); fixed missing `CLKGATE_CTL1_DMA` un-gate and SDHC handling in `sd_read_sector_dma_ex()` (`sddma` verification command).
+- **Bluetooth (`btif.c`):** Added `btif_rx_pump()`, cumulative `rxtot` counter, per-chunk ACK wait in `bt_patch_download()`, erased-flash guard (`0xFFFFFFFF`), extracted stock 47-byte `LID79 (MP33_004)` defaults from `secmain.bin @ 0xF03697D0` (`bt_lid79_build_params()`), and exposed `btpatch [pump|down|seq]`.
+- **FM Radio (`fm.c`):** Transcribed the `ALICE_2` PMU `0xA0700A00/04/10/24/30` domain power-on/off sequence (`fm_power_enable()` / `fm_power_off()`), GPT4-timed FSPI ops, and exposed `fmprobe`.
+- **Camera / HW I²C (`i2c.c`, `main.c`):** Fixed clock gate/GPT4 timeouts in `i2c_hw_*`, added `i2c_hw_probe_txrx()` and `cam10` (`probe_camera_cam10()`) with back-to-back `+0x0C` waveform sampling across slave `0x80`/`0x82`/`no_start` controls, and restored GPIO43/44 after scans so `LSRSTB` stays intact.
+- **Audio & FTL (`audio.c`, `nor.c`, `lapdm.c`, `log.c`):** Fixed PMU speaker amp EN-before-CON7 ordering and beep durations; transcribed `secmain.bin` AFE digital/DAC registers (`0x82CD0000` + `0xA0720060`) into `audio_afe_enable()` (`audafe`); built a read-only FTL + FAT12 reader (`nor_ftl_read_file()`, verified host-side against `dump.bin`, exposed via privacy-safe `btnvr`); fixed LAPDm `REJ`/`DISC`/`UA`/`DM` handling and IRQ-safe `os_log`.
+
+### RE Milestones & Corrections Consolidated
+- **Sec-main & ALICE_2 fully decompressed statically:** `secmain.bin` (`1,470,428 B`) and `alice2_decomp_translated.bin` (`1,571,040 B`) plus `DCMGBODY` (5/5), `Island A` (15/15), and `Island B` (60/60) were reconstructed offline (the `ALICE_2` translated image at `0x1024C800` is the sec-main preset dict, superseding the old PSRAM HW capture path).
+- **GPRS/TCP/IP & Vibrator closed:** Only 41/108 MAUI tasks exist in stock (`GPRS`/`TCPIP`/`WAP`/`PPP` are uninstantiated; `COMP128`/AES live on the SIM); hardware testing confirmed **no vibrator motor is populated** (VIBR LDO works electrically only) and **headset detect uses GPIO52** (`DIN1` bit 20).
+
+---
+
+## What Is Left for the Device
+
+### 1. Pending On-Device Hardware Probes (`fw_flash_gfh.bin` Ready)
+Flash `fw_flash_gfh.bin` and run these diagnostic commands one at a time via `python3 lava_dbg.py`:
+- **`cam10`:** Determine `I2C_STA0C` bit 15 busy/done waveform polarity and confirm `GC6133` (`0xBA`) / `GC6153` (`0x61:0x53`) presence vs. stuck-low SDA.
+- **`fmprobe`:** Confirm whether the new `0xA0700Axx` PMU power sequence wakes FM FSPI registers `0x60`/`0x64`/`0x84` and produces non-zero readbacks (with headset inserted as antenna).
+- **`btpatch down` / `btpatch` / `btnvr`:** Confirm whether BT RX emits Command Complete / script events after patch download, check whether `BTIF_CTRL=1` (RXIE) or DMA ch15/16 is required, and check if `MP33_004` exists in device FTL.
+- **`audafe 1`:** Verify AFE digital/DAC power-up (`0x82CD0000`) on real hardware.
+- **`sddma` / `panel`:** Confirm SD GDMA channel/control matching against PIO (`match=1`) and record the unit's physical panel ID (`0x89F0` vs `0x9108`) + GPIO47 strap.
+
+### 2. Unimplemented Firmware Subsystems
+- **SPI NOR Erase / Program (`hal/nor.c`):** `nor_sector_erase()` and `nor_program()` intentionally stay disabled (`-1`), so settings/theme/date persistence in `ui_power.c` is RAM-only until an SRAM-resident `.ramfunc` SFI erase/program driver is written and proven on hardware.
+- **Bluetooth Host Stack & Patch Storage:** `bt_patch_download()` reads the 29 KB patch from stock XIP `0x1007C9E6` (needs bundling or streaming if that flash range is erased), and L2CAP/RFCOMM/HFP/A2DP/pairing/`@BT` persistence are not implemented.
+- **FM Tuning & Audio Routing:** Frequency tuning, RSSI seek, stereo/mono, and AFE/headset routing still need implementation on top of `fm_init()`.
+- **Camera Sensor Driver (`hal/camera.c`):** GC6133/GC6153 register init tables, CAM DMA capture, and viewfinder scene depend on `cam10` passing.
+- **PCM / Codec Playback:** Real WAV/MP3/AMR audio streaming via AFE + DSP DPRAM (`0x82200000`) is not implemented yet (currently tone/click synthesis only).
+- **Cellular / GSM / SIM Stack (Largest Gap):**
+  - No SIM ATR/APDU driver (`SIM`/`SIM_2`).
+  - No L1/TDMA/DSP modem radio bring-up (`L1`/`L1_2`), no RR/MM/CC/SMS state machines (`lapdm.c` implements L2 framing/state standalone with no L1 air transport yet).
+  - Voice calls, SMS, SIM contacts, and cell registration are unimplemented.
+
+---
 
 ## Repository Layout
 
-```
+```text
 .
 ├── firmware/
-│   ├── Makefile                  # fw_ram.bin (SRAM) + fw_flash_gfh.bin (XIP); layer checker gate
-│   ├── boot/                     # start.S, flash.ld, ram.ld, mk_gfh.py (GFH packer)
-│   ├── hal/                      # mt6261.h (MMIO), lcd.c, usb_serial.c, keypad.c, sd.c, audio.c, irq.c/.h
-│   ├── services/                 # ui_core (render/themes/fonts), ui_input (T9), ui_power (battery/cfg), ui_shell (scenes), log.c, lapdm.c
-│   ├── kernel/                   # FreeRTOS port (port/port.c, tasks.c, queue.c, semaphore.c) — linked; scheduler default ON
-│   ├── tools/check_layers.py     # four-layer include checker (make check-layers)
-│   └── main.c                    # composition root: boot, diag screen, superloop, USB console
-├── lava_flasher.py               # Interactive curses TUI (build, RAM boot, backup, flash, restore)
-├── serial_mon.py                 # libusb-1.0 USB bulk console client
-├── simulator/                    # PC host simulator: renders the real UI to PNG screenshots (make -C simulator run)
-└── docs/
-    ├── FLASH_MAP.md              # Address space, 4 MB SPI NOR, SYSRAM, PSRAM remap
-    ├── HARDWARE_NOTES.md         # MMIO registers, LCD SIF, PMU/RTC battery-hold findings
-    └── BUILD_AND_FLASH.md        # Toolchain setup, udev rules, safe RAM test & flash workflow
+│   ├── Makefile                  # fw_ram.bin, fw_flash_gfh.bin, fw_ram_sched.bin, fw_superloop_gfh.bin, fw_dump_gfh.bin
+│   ├── boot/                     # start.S, flash.ld, ram.ld, mk_gfh.py
+│   ├── hal/                      # mt6261.h, usb_serial, lcd, sd, i2c, fm, btif, audio, nor, keypad, headset, torch, irq
+│   ├── services/                 # ui_core, ui_input, ui_power, ui_shell, log, lapdm
+│   ├── kernel/                   # FreeRTOS ARM7EJ-S port (port.c, port_arm.S, mem.S, tasks.c, queue.c, semaphore.c)
+│   ├── tools/                    # check_layers.py, psram_capture.py
+│   └── main.c                    # Composition root: boot sequence, FreeRTOS tasks / superloop, USB v2 + legacy consoles
+├── simulator/                    # Host C99 + SDL/PPM simulator rendering the real UI (make -C simulator clean run)
+├── docs/                         # STOCK_RE.md, FLASH_MAP.md, HARDWARE_NOTES.md, DESIGN.md, SCHEDULER.md, BUILD_AND_FLASH.md, ...
+├── mediatek_flash/               # Vendored MTK BROM flash/DA tool
+├── lava_flasher.py               # Interactive curses TUI (SRAM boot, NOR backup, flash, restore)
+├── lava_dbg.py                   # Host USB console v2 client
+└── serial_mon.py                 # libusb-1.0 bulk serial console monitor
 ```
 
 ## Dependencies & Tracked Binaries
 
-The stock flash and BROM dumps (`dump.bin`, `brom.bin`) are **tracked in this repository** so that a fresh clone can build `fw_flash_gfh.bin`, restore stock, and validate images without a separate download. `dump.bin` contains the device-unique NVRAM (`NVD_IMEI`, `CALIBRAT`) — treat this repository as **private** and do not publish it.
+- `dump.bin` (4 MB stock flash dump) and `brom.bin` (64 KB BootROM dump) are tracked in this repository for offline analysis, `mk_gfh.py` header packing, and stock restore. Keep the repository **private** — `dump.bin` contains device-unique NVRAM (`NVD_IMEI`, `CALIBRAT`).
+- **References** (`refs/`, ignored by git): [`ilyakurdyukov/mediatek_flash`](https://github.com/ilyakurdyukov/mediatek_flash) (vendored in `mediatek_flash/`), [`xobs/fernly`](https://github.com/xobs/fernly), and [`thepanoc95/GFP-105A-jailbreak`](https://github.com/thepanoc95/GFP-105A-jailbreak).
 
-- **Flash / BROM tool:** [`ilyakurdyukov/mediatek_flash`](https://github.com/ilyakurdyukov/mediatek_flash) is vendored under `mediatek_flash/` (`mtk_dump` + `payload/payload.bin` built with `EXTRA_CFLAGS="-fno-jump-tables"`)
-- **Reference codebases** (ignored via `refs/`, clone separately):
-  - [`xobs/fernly`](https://github.com/xobs/fernly) — MT6260/MT6261 register map, USB EP1 serial console, PMIC keep-alive (`PMIC_CTRL9/10`), and ISINK backlight bank layout
-  - [`thepanoc95/GFP-105A-jailbreak`](https://github.com/thepanoc95/GFP-105A-jailbreak) — GFH packing reference (`tools/firm-switch/main.c`; note `tools/openphone/arch/arm/mt6261/mt6261.h` uses legacy `0x80xxxxxx` bases that do not match MT6261 `0xA0xxxxxx`)
-
-See [docs/BUILD_AND_FLASH.md](docs/BUILD_AND_FLASH.md) for step-by-step setup instructions.
-
-## Current Status & Open Bring-Up Items
-
-- [x] Full 4 MB flash (`dump.bin`) and 64 KB BROM (`brom.bin`) dumped and analyzed
-- [x] Verified byte-for-byte flash/restore workflow in [lava_flasher.py](lava_flasher.py)
-- [x] Identified LCD interface (`0xA0450F80`/`0xA0450F90`), `ST7735S`/`GC9106` init sequences, stock GPIO config struct (`0x10083c14`, MODE words at `0x10083c3c`), PMU ISINK banks, and unsigned GFH boot flow
-- [x] Fixed `GPIO_DIN` offset (`0x0400`), removed blocking `LCD_STA & 0x01` SIF stall, added PMIC keep-alive (`PMIC_CTRL9/10`), added bare-metal USB EP1 debug console, and corrected SYSRAM stack ceiling from `0x7000C000` to `0x7000B000` (matching `brom.bin` `0x0034`/`0x81ec`)
-- [x] Applied the stock board pin table (keypad pinmux + GPIO 47 pull-down strap), switched the WDT disable to the BootROM's 32-bit read-modify-write, calibrated `delay_ms()` for the ~260 MHz core, and made aborts trigger a WDT software reset
-- [x] Verified SRAM boot with the fixed `0x7000B000` stack ceiling (`[2]` + `serial_mon.py`): firmware stays online, and the USB console and keypad matrix work
-- [x] Brought up the LCD backlight: stock drives three ISINK channels `0xC00/0xC10/0xC20`, and the missing `0xC00` (ISINK0) was the LCD channel
-- [x] Fix the white panel: `CLK_CONDH[6:4] = 5` (26 MHz XTAL for LCD SIF when MPLL is off) and `GPIO 45` mode 1 in `lcd_hw_reset()` (`0x10034d70`) bring up the display cleanly with working `LAVA A3 BAREOS` UI, colors, and keypad
-- [x] Add `RTC_BBPU` / `RTC_WRTGR` (`0xA0710000` / `0xA0710074`) battery power latch, disable BL1 AHB cache (`0xA0530000`) and re-enable it for SPI NOR only, pace `LCD_SIF` via `GPT4` at `260 MHz` (`132 MHz` MPLL SIF), and verify cold battery boot from SPI NOR (`fw_flash_gfh.bin`)
-- [x] Overclock the core: MPLL multiplier 8 (`o4`) validated on hardware and now applied at boot (measured against the stock multiplier, with automatic stock/XTAL fallback); live `o0..o4` switching (`o0` = 26 MHz XTAL, `o2` = stock BL1 clock, `o4` = max)
-- [x] Four-layer restructure (`boot/` + `hal/` + `services/` + `main.c`, `make check-layers`); hybrid UI implemented 2026-12-08/09 (old designs' look, new engine): PSRAM backbuffer + dirty/diff-flush renderer (`ui_core`), input FSM + T9 (`ui_input`), battery gauge + power states + sequenced sleep/wake + single-owner KPLED (`ui_power`), scene shell with old-style Home/drawer + Settings/Files+Hex/Signal/Stopwatch/About + overlays + boot splash (`ui_shell`) — **HW-verified working on device** (2026-12-09; slow-UI freeze fixed via UI stack 224→384w + diff flush + cached audio init), 75 simulator shots in `simulator/` (incl. Calculator/Calendar/Countdown/Reader/Monitor/Input Lab/Torch Tools/Snake/Simon from `docs/NEW_APPS.md`). Settings persistence is RAM-only until the HAL NOR-write path is HW-proven (save reports failure honestly). See `docs/DESIGN.md`
-- [x] Premium motion pass: boot splash (~1.1 s, skippable), staggered home entrance, 80 ms ease-out pill glides, press physics, modal entrances, smooth sequenced screen on/off (fade completes before panel off), KPLED AUTO (3 s activity hold)/ON/OFF
-- [x] Battery/charger sensing in superloop: AUXADC `VBAT` with origin scaling + EMA filter, `PMU_CHRDET` edge logging, `kpd_poll()` key events over USB
-- [x] **Battery-only cold boot verified**: PMU 26 MHz ungate before RTC latch, `BBPU |= 0x430C` + `WRTGR` commit, stock tail (clear `RTC_PDN1` bits[3:1], write `POWERKEY1/2` keys `0xA357/0x67D2`, default `OSC32CON`), leave USBDL (`STRUP_CON0` EN clear + `CHR_CON10` RST), `STRUP_CON2` flag `0x010D`, `PMIC_CTRL9` watchdog timeout `0x37`. Symptom of the missing tail: device runs while PWRKEY is held and dies immediately on release despite `BBPU` reading `0x000D`
-- [x] USB console (flash + RAM builds): EP0 enumeration wait when a host/charger is present; line commands `i` (diag + USB counters), `v` (VBAT + all AUXADC), `k` (keypad regs), `l` (KPLED), `log` (OS log), `p<hex>` (MMIO read). RAM boot (`[2]`) logs over EP1 even when flash-boot enumeration fails, because BROM/simple_da enumerates first
-- [x] FreeRTOS kernel: linked and **default ON** in the flash build (SWI frame-rotation freeze fixed + HW-verified 2026-12-08, see `docs/SCHEDULER.md`); `fw_superloop_gfh.bin` remains the fallback
-- [x] SD card (`MSDC0` @ `0xA0130000`, PIO): CMD0-7/16/17 verified — FAT32 mount + sector readback, automatic clock-divider trial (div=32 chosen by signature verify), console `sd`/`sdsec`; DMA path parked (stock GDMA layout in STOCK_RE §13.3)
-- [x] USB debug console v2 (`lava_dbg.py` host client): tokenized commands with END framing — memory/register dumps, task/heap/crash introspection, per-driver probes, write denylist (see `docs/DESIGN.md` + `lava_dbg.py --help`)
-- [ ] Bluetooth: BTIF TX proven (`btcmd` HCI_Reset sent), RX event path silent — likely needs patch download first (not yet exposed); script params (NVRAM LID79) still unsourced
-- [ ] Camera: SCCB pins have no latchable internal pullup and idle low (cam9 A/B identical garbage) — not viable without board-level pulls
-- [ ] GSM baseband: LAPDm core implemented, blocked on L1/DSP patch (absent from `dump.bin`)
+See [docs/BUILD_AND_FLASH.md](docs/BUILD_AND_FLASH.md) for toolchain installation, udev rules, and flashing instructions.

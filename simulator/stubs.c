@@ -210,6 +210,8 @@ void audio_chime(void) { sim_beep_count++; }
 void audio_set_volume(uint8_t vol) { audio_vol = (uint8_t)(vol > 3u ? 3u : vol); }
 uint8_t audio_get_volume(void) { return audio_vol; }
 void audio_selftest(void) { }
+int audio_afe_enable(int on) { (void)on; return 0; }
+void audio_afe_diag(uint16_t regs[8]) { if (regs) memset(regs, 0, 8u * sizeof(uint16_t)); }
 
 void torch_set(uint8_t on) { torch_state = on ? 1u : 0u; }
 uint8_t torch_get(void) { return torch_state; }

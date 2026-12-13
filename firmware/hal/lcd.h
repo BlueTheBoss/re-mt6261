@@ -26,7 +26,7 @@ void lcd_clear_pio(uint16_t rgb565);
 void lcd_refresh_bus(void);
 void lcd_set_dma(uint8_t enable);
 uint8_t lcd_dma_enabled(void);
-#ifdef LCD_DMA_DIAG
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
 int  lcd_probe_dma(uint32_t src_addr);
 #endif
 uint32_t lcd_dma_timeouts(void);

@@ -21,6 +21,11 @@
 #define BTIF_POLL_LOOPS 2000000u
 
 static uint32_t btif_rx_drained_cnt = 0u;
+static uint32_t btif_rx_total_cnt = 0u;
+static uint32_t bt_patch_chunks_done = 0u;
+static uint32_t bt_patch_bytes_done = 0u;
+static uint32_t bt_patch_acks_done = 0u;
+static int bt_patch_rc_last = 0;
 static uint8_t btif_last_hdr[3] = {0u, 0u, 0u};
 
 uint32_t btif_last_header(void) {
@@ -31,6 +36,21 @@ uint32_t btif_last_header(void) {
 
 uint32_t btif_rx_drained_count(void) {
     return btif_rx_drained_cnt;
+}
+
+uint32_t btif_rx_total_count(void) {
+    return btif_rx_total_cnt;
+}
+
+uint32_t btif_rx_pump(uint8_t *cap, uint32_t caplen) {
+    uint32_t n = 0u;
+    while ((BTIF_STA14 & BTIF_RX_AVAIL) != 0u && n < 4096u) {
+        uint8_t b = (uint8_t)BTIF_DATA;
+        if (cap != NULL && n < caplen) cap[n] = b;
+        n++;
+        btif_rx_total_cnt++;
+    }
+    return n;
 }
 
 void btif_init(void) {
@@ -46,14 +66,7 @@ void btif_init(void) {
     BTIF_R4C = 3u;
     /* Drain stale POR/BROM FIFO garbage so the first "event" is real
      * (audit round 3: hdr!=0x04 bail otherwise desyncs permanently). */
-    {
-        uint32_t n = 0u;
-        while ((BTIF_STA14 & BTIF_RX_AVAIL) != 0u && n < 4096u) {
-            (void)BTIF_DATA;
-            n++;
-        }
-        btif_rx_drained_cnt = n;
-    }
+    btif_rx_drained_cnt = btif_rx_pump(NULL, 0u);
     /* IRQ left off: transport is polled (stock ends with [+4]=1
      * RXIE because its drain is interrupt-driven). */
 }
@@ -92,6 +105,7 @@ int btif_recv(uint8_t *buf, uint32_t len, uint32_t timeout_loops) {
     while (got < len) {
         if (btif_rx_avail()) {
             buf[got++] = (uint8_t)BTIF_DATA;
+            btif_rx_total_cnt++;
         } else if ((uint32_t)(GPT4_DAT - t0) >= ticks) {
             break;
         }
@@ -143,10 +157,14 @@ int bt_hci_script_run(const uint8_t *params47) {
 #define BT_PATCH_CHUNK  240u
 
 int bt_patch_download(void) {
-    static uint8_t chunk_buf[BT_PATCH_CHUNK + 16u];   /* hdr(9)+240 data */
+    static uint8_t chunk_buf[BT_PATCH_CHUNK + 16u] __attribute__((section(".psram_bss")));   /* hdr(9)+240 data */
     const uint8_t *src = (const uint8_t *)(uintptr_t)BT_PATCH_BASE;
+    bt_patch_chunks_done = 0u;
+    bt_patch_bytes_done = 0u;
+    bt_patch_acks_done = 0u;
     /* Guard against missing patch in custom-flash image (erased/unrelated flash). */
     if (*(const uint32_t *)(uintptr_t)BT_PATCH_BASE == 0xFFFFFFFFu) {
+        bt_patch_rc_last = -10;
         return -10;
     }
     uint32_t offset = 0u;
@@ -174,16 +192,51 @@ int bt_patch_download(void) {
             chunk_buf[12] = 0u;
         }
         int rc = btif_send(chunk_buf, n + 9u);
+        bt_patch_rc_last = rc;
         if (rc != 0) return rc;
+        bt_patch_chunks_done++;
+        bt_patch_bytes_done += n;
         /* Flow control: wait for HCI Command Complete / event between chunks. */
         uint8_t ev = 0u, ev_buf[16];
         uint32_t ev_len = 0u;
         rc = hci_recv_event(&ev, ev_buf, sizeof(ev_buf), &ev_len);
+        bt_patch_rc_last = rc;
         if (rc != 0) return rc;
+        bt_patch_acks_done++;
         offset += n;
         type = 1u;
     }
     return 0;
+}
+
+uint32_t bt_patch_last_chunks(void) { return bt_patch_chunks_done; }
+uint32_t bt_patch_last_bytes(void) { return bt_patch_bytes_done; }
+uint32_t bt_patch_last_acks(void) { return bt_patch_acks_done; }
+int bt_patch_last_rc(void) { return bt_patch_rc_last; }
+
+/* Exact stock NVRAM LID79 (MP33_004) default bytes @ secmain 0xF03697D0. */
+static const uint8_t bt_lid79_default[47] = {
+    0x00u, 0x66u, 0x00u, 0x00u, 0x00u, 0x00u, 0xFFu, 0x01u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x02u, 0x10u, 0x00u, 0x60u, 0x00u, 0x23u, 0x07u,
+    0x80u, 0x00u, 0x06u, 0x03u, 0x07u, 0x03u, 0x40u, 0x1Fu,
+    0x40u, 0x1Fu, 0x00u, 0x04u, 0x80u, 0x00u, 0x00u,
+};
+
+void bt_lid79_build_params(uint8_t params47[47], const uint8_t *nv_rec47,
+                           uint32_t tick_word) {
+    if (params47 == NULL) return;
+    const uint8_t *src = (nv_rec47 != NULL) ? nv_rec47 : bt_lid79_default;
+    for (uint32_t i = 0u; i < 47u; i++) params47[i] = src[i];
+    /* Stock Fn@0x103054D8 patches [0..1]=0x6261 LE and [2..5]=tick (~0 if 0). */
+    params47[0] = 0x61u;
+    params47[1] = 0x62u;
+    uint32_t tw = (tick_word != 0u) ? tick_word : 0xFFFFFFFFu;
+    params47[2] = (uint8_t)(tw & 0xFFu);
+    params47[3] = (uint8_t)((tw >> 8) & 0xFFu);
+    params47[4] = (uint8_t)((tw >> 16) & 0xFFu);
+    params47[5] = (uint8_t)((tw >> 24) & 0xFFu);
 }
 
 static void btif_drain_all(void) {

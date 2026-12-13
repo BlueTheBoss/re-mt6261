@@ -13,4 +13,8 @@ void audio_set_volume(uint8_t vol);
 uint8_t audio_get_volume(void);
 void audio_selftest(void);
 
+/* Experimental AFE PCM/DAC control (transcribed from secmain @ 0x82CD0000). */
+int audio_afe_enable(int on);
+void audio_afe_diag(uint16_t regs[8]);
+
 #endif /* AUDIO_H */

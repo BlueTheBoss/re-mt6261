@@ -408,14 +408,23 @@ void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1) {
 }
 
 static int lcd_dma_blit(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint32_t src_addr) {
-    /* Stock LCD_START DMA transfer (verified against 0x1001ca60 and 0x10029368) */
+    /* Stock LCD_START ROI DMA sequence (verified against dump.bin @ 0x1001ca60). */
+    CLKGATE_CTL1_CLR = CLKGATE_CTL1_DMA;
     LCD_START = 1u;
     LCD_START = 0u;
     LCD_INTEN = 0u;
     LCD_TEARING = 0u;
     LCD_GMC_CTRL = 0u;
     LCD_FREERUN_CTRL = 0u;
-    LCD_ROI_CTRL = 0x80000011u; /* EN0 | RGB565 | BGR(0x11) */
+    LCD_ROI_CTRL = (LCD_ROI_CTRL & 0xFDFFFF00u) | 0x11u;
+    LCD_ROI_CMD_ADDR = LCD_BASE + 0x0F80u;
+    LCD_ROI_DATA_ADDR = LCD_BASE + 0x0F90u;
+
+    lcd_set_window(x0, y0, (uint16_t)(x0 + w - 1u), (uint16_t)(y0 + h - 1u));
+
+    LCD_START = 1u;
+    LCD_START = 0u;
+    LCD_ROI_CTRL = (LCD_ROI_CTRL & 0xFDFFFF00u) | 0x80000011u; /* EN0 | RGB565 | BGR */
     LCD_ROI_CMD_ADDR = LCD_BASE + 0x0F80u;
     LCD_ROI_DATA_ADDR = LCD_BASE + 0x0F90u;
     LCD_ROI_OFFSET = 0x04000400u;
@@ -426,8 +435,6 @@ static int lcd_dma_blit(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint32
     LCD_LAYER0_SRC = src_addr;
     LCD_LAYER0_SIZE = ((uint32_t)h << 16) | w;
     LCD_LAYER0_PITCH = (uint16_t)(w * 2u);
-
-    lcd_set_window(x0, y0, (uint16_t)(x0 + w - 1u), (uint16_t)(y0 + h - 1u));
 
     LCD_INTEN |= 1u;
     (void)LCD_INTSTAT;
@@ -467,10 +474,7 @@ static int lcd_dma_blit(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint32
     return 0;
 }
 
-#ifdef LCD_DMA_DIAG
-/* Quarantined (bug hunt F4): the probe wedged boot when wired at panel
- * init, and lcd_dma_blit completion polling can false-succeed. Diag-only
- * until STA assert-then-clear + INTSTAT verification lands. */
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
 int lcd_probe_dma(uint32_t src_addr) {
     dma_dead = 0u;
     for (uint16_t i = 0; i < 16u; i++) {
@@ -478,7 +482,7 @@ int lcd_probe_dma(uint32_t src_addr) {
     }
     return lcd_dma_blit(0u, 0u, 4u, 4u, src_addr ? src_addr : (uint32_t)dma_buf);
 }
-#endif /* LCD_DMA_DIAG */
+#endif /* FLASH_BUILD && !RAM_SCHED_TEST */
 
 uint32_t lcd_dma_timeouts(void) {
     return dma_timeout_cnt;

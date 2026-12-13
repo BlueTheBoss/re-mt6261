@@ -16,6 +16,8 @@
 
 void btif_init(void);
 uint32_t btif_rx_drained_count(void);   /* stale RX bytes drained at init */
+uint32_t btif_rx_total_count(void);     /* cumulative RX bytes consumed */
+uint32_t btif_rx_pump(uint8_t *cap, uint32_t caplen);
 uint32_t btif_last_header(void);          /* last event hdr, packed 24-bit */
 int btif_tx_ready(void);
 int btif_rx_avail(void);
@@ -39,5 +41,11 @@ int bt_hci_script_run(const uint8_t *params47);
  * type 0 first (first 4 data bytes zeroed), 1 middle, 2 last).
  * Returns 0 on success. */
 int bt_patch_download(void);
+uint32_t bt_patch_last_chunks(void);
+uint32_t bt_patch_last_bytes(void);
+uint32_t bt_patch_last_acks(void);
+int bt_patch_last_rc(void);
+void bt_lid79_build_params(uint8_t params47[47], const uint8_t *nv_rec47,
+                           uint32_t tick_word);
 
 #endif /* HAL_BTIF_H */

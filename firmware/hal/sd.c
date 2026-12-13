@@ -153,28 +153,32 @@ static int sd_read_sector_pio(uint32_t lba, uint8_t *buf512) {
     return 0;
 }
 
-__attribute__((unused)) static int sd_read_sector_dma(uint32_t lba, uint8_t *buf512) {
-    /* Stock sequence (0x1000EC0C read path, subagent excavation):
-     * BLKLEN=512, DMAEN, GDMA armed, ARG, CMD 0x891, CMDSTA wait,
-     * GDMA done, DATSTA wait, DMAEN off, SDC_STA bit4 clear. */
+int sd_read_sector_dma_ex(uint32_t lba, uint8_t *buf512, uint8_t chan, uint32_t ctrl) {
+    /* Stock sequence (0x10039DA4 / 0x1000EC0C): ungate GDMA, BLKLEN=512,
+     * clear FIFO, arm GDMA channel, DMAEN, CMD17 (CMD16 on SDSC only),
+     * wait GDMA + DATSTA, restore clean PIO state on exit/error. */
+    if (buf512 == NULL) return -1;
+    if (!g_sd.present) return -1;
+    if (chan == 0u || chan > 16u) chan = SD_GDMA_CHAN;
+    if (ctrl == 0u) ctrl = 0x16u;
+
+    CLKGATE_CTL1_CLR = CLKGATE_CTL1_DMA;
     uint32_t addr = g_sd.sdhc ? lba : (lba << 9);
-    volatile uint32_t *gd = (volatile uint32_t *)(GDMA_BASE +
-                                                  SD_GDMA_CHAN * 0x100u);
+    volatile uint32_t *gd = (volatile uint32_t *)(uintptr_t)(GDMA_BASE +
+                                                   (uint32_t)chan * 0x100u);
     SDC_CFG = (SDC_CFG & ~0xFFFu) | 512u;              /* BLKLEN */
     MSDC_CFG = (MSDC_CFG & ~(0xFu << 24)) | (1u << 24);
-    msdc_clear_fifo();   /* BEFORE arming GDMA (stock never clears
-                            FIFO between GDMA program and CMD) */
+    msdc_clear_fifo();
     gd[0x18u / 4u] = 0u;                                /* chan reset */
-    gd[0x20u / 4u] = 0x8000u;
-    gd[0x2Cu / 4u] = (uint32_t)buf512;                  /* dest buffer */
+    gd[0x20u / 4u] = 0x8000u;                           /* ack */
+    gd[0x2Cu / 4u] = (uint32_t)(uintptr_t)buf512;       /* dest buffer */
     gd[0x10u / 4u] = 128u;                              /* word count */
-    gd[0x14u / 4u] = 0x16u;                             /* CON (word mode) */
-    gd[0x18u / 4u] = 0x8000u;                           /* IRQ enable */
+    gd[0x14u / 4u] = ctrl;                              /* CON */
+    gd[0x18u / 4u] = 0x8000u;                           /* start */
     MSDC_CFG |= (1u << 17);                             /* DMAEN */
-    /* Stock reader issues CMD16 (template 0x90, arg=512) + BLKLEN
-     * before transfers (0x10012446 → 0x100126C8). Harmless on SDHC,
-     * required parity for non-HC; try before blaming GDMA. */
-    (void)sdc_cmd(16u, 512u, 1u, 0u, 0u);
+    if (!g_sd.sdhc) {
+        (void)sdc_cmd(16u, 512u, 1u, 0u, 0u);
+    }
     if (sdc_cmd(17u, addr, 1u, 512u, 1u) != 0) {
         os_log("SDDMA", "c17 fail sta=%08X gdma=%08X", SDC_STA, REG32(GDMA_BASE));
         MSDC_CFG &= ~(1u << 17);
@@ -183,9 +187,8 @@ __attribute__((unused)) static int sd_read_sector_dma(uint32_t lba, uint8_t *buf
         msdc_clear_fifo();
         return -2;
     }
-    /* GDMA done: status bit ((chan-1)*2) clears when finished. */
     uint32_t t0 = GPT4_DAT;
-    uint32_t gdma_mask = 1u << ((SD_GDMA_CHAN - 1u) * 2u);
+    uint32_t gdma_mask = 1u << ((uint32_t)(chan - 1u) * 2u);
     while ((REG32(GDMA_BASE) & gdma_mask) != 0u &&
            (uint32_t)(GPT4_DAT - t0) < 50u * GPT4_TICKS_MS) {
     }
@@ -196,7 +199,6 @@ __attribute__((unused)) static int sd_read_sector_dma(uint32_t lba, uint8_t *buf
         msdc_clear_fifo();
         return -7;
     }
-    /* Data done: DATSTA low16 nonzero. */
     uint32_t dsta = 0u;
     while (((dsta = SDC_DATSTA) & 0xFFFFu) == 0u &&
            (uint32_t)(GPT4_DAT - t0) < 50u * GPT4_TICKS_MS) {
@@ -206,10 +208,10 @@ __attribute__((unused)) static int sd_read_sector_dma(uint32_t lba, uint8_t *buf
     if (dsta & 0x02u) { msdc_clear_fifo(); return -9; }
     if (dsta & 0xFCFCu) { msdc_clear_fifo(); return -10; }
     if ((dsta & 0x01u) == 0u) { msdc_clear_fifo(); return -12; }
-    /* Post-read: SDC_STA bit4 clear. */
     while ((SDC_STA & 0x10u) != 0u &&
            (uint32_t)(GPT4_DAT - t0) < 50u * GPT4_TICKS_MS) {
     }
+    msdc_clear_fifo();
     return 0;
 }
 

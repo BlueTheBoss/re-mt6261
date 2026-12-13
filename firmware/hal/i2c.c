@@ -132,3 +132,67 @@ int i2c_hw_read_regs(uint8_t slave_byte, uint8_t reg, uint8_t *buf,
     if (rc != 0) return rc;
     return i2c_hw_read(slave_byte, buf, len);
 }
+
+int i2c_hw_probe_txrx(uint8_t slave_byte, int is_read, uint8_t reg_val,
+                      uint8_t *rx_out, int no_start,
+                      uint16_t *sta_samples, uint16_t *dt_us_samples,
+                      uint32_t max_samples, uint32_t *total_polls_out,
+                      int32_t *first_clr_out, int32_t *first_set_out,
+                      uint16_t *final_sta_out) {
+    i2c_common_setup();
+    if (is_read) {
+        I2C_RXCFG48 = (uint16_t)((I2C_RXCFG48 & (uint16_t)~0x7701u) |
+                                 (7u << 12) | 1u);
+        I2C_CTRL10 = (uint16_t)(I2C_CTRL10 | 0x0002u);
+        I2C_CTRL10 = (uint16_t)(I2C_CTRL10 & (uint16_t)~0x0014u);
+        I2C_SLAVE = (uint16_t)((I2C_SLAVE & 0xFF00u) | (slave_byte | 1u));
+        I2C_LEN14 = 1u;
+    } else {
+        I2C_RXCFG48 = (uint16_t)(I2C_RXCFG48 & (uint16_t)~0x0001u);
+        I2C_CTRL10 = (uint16_t)(I2C_CTRL10 & (uint16_t)~0x0002u);
+        I2C_CTRL10 = (uint16_t)(I2C_CTRL10 & (uint16_t)~0x0014u);
+        I2C_SLAVE = (uint16_t)((I2C_SLAVE & 0xFF00u) | (slave_byte & (uint8_t)~1u));
+        I2C_LEN14 = 1u;
+        I2C_DATA = reg_val;
+    }
+
+    uint32_t t0 = GPT4_DAT;
+    if (!no_start) {
+        I2C_START24 = 1u;
+    }
+
+    int32_t first_clr = -1, first_set = -1;
+    uint32_t polls = 0u;
+    uint16_t sta = I2C_STA0C;
+    uint32_t timeout_ticks = 20u * GPT4_TICKS_MS;
+    while (polls < 800000u) {
+        sta = I2C_STA0C;
+        uint32_t dt_ticks = (uint32_t)(GPT4_DAT - t0);
+        if (polls < max_samples) {
+            if (sta_samples != NULL) sta_samples[polls] = sta;
+            if (dt_us_samples != NULL) {
+                uint32_t us = dt_ticks / 26u;
+                dt_us_samples[polls] = (uint16_t)(us > 0xFFFFu ? 0xFFFFu : us);
+            }
+        }
+        if (first_clr < 0 && (sta & 0x8000u) == 0u) {
+            first_clr = (int32_t)polls;
+        }
+        if (first_clr >= 0 && first_set < 0 && (sta & 0x8000u) != 0u) {
+            first_set = (int32_t)polls;
+            polls++;
+            break;
+        }
+        polls++;
+        if (dt_ticks >= timeout_ticks) break;
+    }
+
+    if (is_read && rx_out != NULL) {
+        *rx_out = (uint8_t)I2C_DATA;
+    }
+    if (total_polls_out != NULL) *total_polls_out = polls;
+    if (first_clr_out != NULL) *first_clr_out = first_clr;
+    if (first_set_out != NULL) *first_set_out = first_set;
+    if (final_sta_out != NULL) *final_sta_out = sta;
+    return (first_set >= 0) ? 0 : (first_clr >= 0 ? -1 : -2);
+}
