@@ -36,6 +36,7 @@ void *memset(void *dst, int v, size_t n);
 #include "hal/audio.h"
 #include "hal/audio_pcm.h"
 #include "services/audio_wav.h"
+#include "services/img_dec.h"
 #include "services/log.h"
 #include "hal/torch.h"
 #include "hal/headset.h"
@@ -168,6 +169,7 @@ enum {
     SCENE_HEX, SCENE_SIGNAL, SCENE_STOPWATCH, SCENE_ABOUT, SCENE_TEXT,
     SCENE_CALC, SCENE_COUNTDOWN, SCENE_CALENDAR, SCENE_READER, SCENE_MONITOR,
     SCENE_LAB, SCENE_TORCHTOOLS, SCENE_SNAKE, SCENE_SIMON, SCENE_MUSIC,
+    SCENE_IMAGE,
     SCENE_COUNT
 };
 
@@ -783,7 +785,8 @@ extern const uint8_t ICON_TORCHTOOLS[32];
 extern const uint8_t ICON_SNAKE[32];
 extern const uint8_t ICON_SIMON[32];
 
-static const app_def_t APPS[15] = {
+#define APP_COUNT 16u
+static const app_def_t APPS[APP_COUNT] = {
     { "Files",     "FILES",   SCENE_FILES,     ICON_FILES },
     { "Signal",    "SIG",     SCENE_SIGNAL,    ICON_SIGNAL }, /* <=5 chars: old deck label box is 32px */
     { "Settings",  "SETUP",   SCENE_SETTINGS,  ICON_SETTINGS },
@@ -799,8 +802,8 @@ static const app_def_t APPS[15] = {
     { "Snake",     "SNAKE",   SCENE_SNAKE,     ICON_SNAKE },
     { "Simon",     "SIMON",   SCENE_SIMON,     ICON_SIMON },
     { "Music",     "MUSIC",   SCENE_MUSIC,     ICON_MUSIC },
+    { "Photos",    "PHOTO",   SCENE_IMAGE,     ICON_READER },
 };
-#define APP_COUNT 15u
 
 /* ------------------------------------------------------------------ */
 /* RTC helpers (rtc_field adapted from the retired ui_app.c: BCD      */
@@ -2338,6 +2341,11 @@ static void files_activate(uint32_t now)
         scat(g_files_path[g_depth], 24u, "/");
         scat(g_files_path[g_depth], 24u, e->name);
         scene_push(SCENE_FILES, e->first_clus, now);
+        return;
+    }
+    if (img_is_supported_ext(e->name)) {
+        extern void image_open_from_files(const sd_file_t *ent, uint32_t now);
+        image_open_from_files(e, now);
         return;
     }
     scopy(g_hex_name, (uint8_t)sizeof(g_hex_name), e->name);
@@ -4099,8 +4107,10 @@ static void draw_reader_text(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     scopy(foot, (uint8_t)sizeof(foot), "WIN ");
     pos = slen(foot);
     pos = (uint8_t)(pos + fmt_u32(foot + pos, (uint8_t)(sizeof(foot) - pos), page));
-    foot[pos++] = '/';
-    pos = (uint8_t)(pos + fmt_u32(foot + pos, (uint8_t)(sizeof(foot) - pos), pages));
+    if ((uint32_t)pos + 1u < sizeof(foot)) {
+        foot[pos++] = '/';
+        pos = (uint8_t)(pos + fmt_u32(foot + pos, (uint8_t)(sizeof(foot) - pos), pages));
+    }
     foot[pos] = '\0';
     scat(foot, (uint8_t)sizeof(foot), " - ");
     scat(foot, (uint8_t)sizeof(foot), sz);
@@ -4828,6 +4838,194 @@ static void key_music(ui_key_t key, ui_key_ev_t ev, uint32_t now)
     else return;
     if (nc < 0) nc = 0;
     if (nc >= (int32_t)g_music_cnt) nc = (int32_t)g_music_cnt - 1;
+    if ((uint8_t)nc != s->cursor) {
+        s->cursor = (uint8_t)nc;
+        ui_feedback(FB_NAV);
+        g_redraw = 1u;
+    } else if (ev == EV_PRESS) {
+        ui_feedback(FB_BUMP);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Photos / Image Viewer (BMP, WBMP, PNG, GIF, JPEG)                  */
+/* ------------------------------------------------------------------ */
+#define IMG_MAX_ITEMS 24u
+static sd_file_t g_img_items[IMG_MAX_ITEMS] __attribute__((section(".psram_bss"), aligned(4)));
+static uint8_t   g_img_cnt = 0u;
+static uint8_t   g_img_from_photos = 0u;
+static uint8_t   g_img_view_mode = 0u;  /* 0=list, 1=viewer */
+static uint8_t   g_img_hud = 1u;
+static uint8_t   g_img_ok = 0u;
+static uint8_t   g_img_single_file = 0u;
+static char      g_img_cur_name[64] __attribute__((section(".psram_bss"), aligned(4)));
+static uint32_t  g_img_anim_ms = 0u;
+
+void image_open_from_files(const sd_file_t *ent, uint32_t now)
+{
+    if (ent == NULL) return;
+    g_img_single_file = 1u;
+    g_img_view_mode = 1u;
+    g_img_hud = 1u;
+    scopy(g_img_cur_name, (uint8_t)sizeof(g_img_cur_name), ent->name);
+    g_img_ok = (img_dec_open_clus(ent->first_clus, ent->size, th_cur()->bg) == 0) ? 1u : 0u;
+    g_img_anim_ms = now;
+    scene_push(SCENE_IMAGE, 1u, now);
+}
+
+static void image_open_idx(uint8_t idx, uint32_t now)
+{
+    if (idx >= g_img_cnt) return;
+    g_img_single_file = 0u;
+    g_img_view_mode = 1u;
+    g_img_hud = 1u;
+    scopy(g_img_cur_name, (uint8_t)sizeof(g_img_cur_name), g_img_items[idx].name);
+    g_img_ok = (img_dec_open_clus(g_img_items[idx].first_clus,
+                                  g_img_items[idx].size, th_cur()->bg) == 0) ? 1u : 0u;
+    g_img_anim_ms = now;
+}
+
+static void image_enter(uint32_t arg)
+{
+    if (arg == 1u && g_img_single_file) {
+        g_img_view_mode = 1u;
+        return;
+    }
+    g_img_single_file = 0u;
+    g_img_view_mode = 0u;
+    g_img_cnt = 0u;
+    g_img_from_photos = 0u;
+    if (g_sd.mounted) {
+        int n = img_scan_dir(g_img_items, IMG_MAX_ITEMS, &g_img_from_photos);
+        if (n > 0) g_img_cnt = (uint8_t)n;
+    }
+}
+
+static void draw_image(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
+{
+    stack_slot_t *s = top_slot();
+    (void)now;
+    (void)cfg;
+
+    if (g_img_view_mode) {
+        if (!g_img_ok) {
+            ui_draw_card_nb(8, 52, 112, 44, th->surface, false);
+            txt_cx(64, 62, FONT_BODY, "DECODE ERR", th->err, 100);
+            txt_cx(64, 78, FONT_MICRO, g_img_cur_name, th->muted, 100);
+            return;
+        }
+        memcpy(ui_backbuffer(), img_dec_fb(), (size_t)IMG_FB_W * IMG_FB_H * 2u);
+        ui_mark_all_dirty();
+        if (g_img_hud) {
+            const img_info_t *inf = img_dec_info();
+            char meta[28];
+            scopy(meta, (uint8_t)sizeof(meta), img_fmt_name(inf->fmt));
+            scat(meta, (uint8_t)sizeof(meta), " ");
+            fmt_u32(meta + slen(meta), (uint8_t)(sizeof(meta) - slen(meta)), inf->orig_w);
+            scat(meta, (uint8_t)sizeof(meta), "x");
+            fmt_u32(meta + slen(meta), (uint8_t)(sizeof(meta) - slen(meta)), inf->orig_h);
+            if (inf->is_animated) {
+                scat(meta, (uint8_t)sizeof(meta), " #");
+                fmt_u32(meta + slen(meta), (uint8_t)(sizeof(meta) - slen(meta)),
+                        (uint32_t)inf->frame_idx + 1u);
+            }
+            ui_draw_card_nb(4, 120, 120, 22, th->surface, false);
+            txt(8, 123, FONT_MICRO, g_img_cur_name, th->fg, 112);
+            txt(8, 132, FONT_MICRO, meta, th->accent2, 112);
+        }
+        return;
+    }
+
+    char hdr[16];
+    ui_draw_card_nb(4, 16, 120, 14, th->accent, false);
+    txt(10, 19, FONT_MICRO, g_img_from_photos ? "/PHOTOS" : "/SD", th->accent_fg, 52);
+    fmt_u32(hdr, (uint8_t)sizeof(hdr), g_img_cnt);
+    scat(hdr, (uint8_t)sizeof(hdr), " IMG");
+    txt_right(120, 19, FONT_MICRO, hdr, th->accent_fg, 48);
+
+    if (!g_sd.mounted) {
+        txt_cx(64, 62, FONT_BODY, "NO SD CARD", th->fg, 100);
+        txt_cx(64, 78, FONT_MICRO, "INSERT CARD", th->muted, 90);
+        return;
+    }
+    if (g_img_cnt == 0u) {
+        txt_cx(64, 58, FONT_BODY, "NO IMAGES", th->fg, 100);
+        txt_cx(64, 74, FONT_MICRO, "BMP PNG GIF JPG", th->muted, 112);
+        return;
+    }
+
+    if (s->cursor >= g_img_cnt) s->cursor = (uint8_t)(g_img_cnt - 1u);
+    if (s->cursor < s->scroll) s->scroll = s->cursor;
+    if ((uint16_t)s->cursor >= (uint16_t)(s->scroll + 6u)) {
+        s->scroll = (uint16_t)(s->cursor - 5u);
+    }
+    for (uint8_t i = 0u; i < g_img_cnt; i++) {
+        if (i < s->scroll || i >= (uint8_t)(s->scroll + 6u)) continue;
+        int16_t ry = (int16_t)(32 + ((int16_t)i - (int16_t)s->scroll) * 16);
+        bool sel = (i == s->cursor);
+        if (sel) ui_draw_card_nb(4, ry, 116, 15, th->accent, false);
+        uint16_t col = sel ? th->accent_fg : th->fg;
+        txt(8, (int16_t)(ry + 4), FONT_MICRO, g_img_items[i].name, col, 78);
+        char sz[12];
+        fmt_u32(sz, (uint8_t)sizeof(sz), (g_img_items[i].size + 1023u) / 1024u);
+        scat(sz, (uint8_t)sizeof(sz), "K");
+        txt_right(116, (int16_t)(ry + 4), FONT_MICRO, sz, col, 30);
+    }
+    draw_scrollbar(s->scroll, (uint16_t)g_img_cnt, 6u);
+}
+
+static void key_image(ui_key_t key, ui_key_ev_t ev, uint32_t now)
+{
+    stack_slot_t *s = top_slot();
+    if (ev != EV_PRESS && ev != EV_REPEAT) return;
+
+    if (g_img_view_mode) {
+        if (key == KEY_OK && ev == EV_PRESS) {
+            g_img_hud = g_img_hud ? 0u : 1u;
+            ui_feedback(FB_CLICK);
+            g_redraw = 1u;
+            return;
+        }
+        if (key == KEY_LSK && ev == EV_PRESS && !g_img_single_file) {
+            g_img_view_mode = 0u;
+            ui_feedback(FB_NAV);
+            g_redraw = 1u;
+            return;
+        }
+        if (!g_img_single_file && g_img_cnt > 1u &&
+            (key == KEY_LEFT || key == KEY_RIGHT)) {
+            if (key == KEY_LEFT) {
+                s->cursor = (s->cursor == 0u) ? (uint8_t)(g_img_cnt - 1u) : (uint8_t)(s->cursor - 1u);
+            } else {
+                s->cursor = (uint8_t)((s->cursor + 1u) % g_img_cnt);
+            }
+            image_open_idx(s->cursor, now);
+            ui_feedback(FB_NAV);
+            g_redraw = 1u;
+            return;
+        }
+        return;
+    }
+
+    if (key == KEY_LSK && ev == EV_PRESS) {
+        image_enter(0u);
+        ui_feedback(FB_CLICK);
+        g_redraw = 1u;
+        return;
+    }
+    if (key == KEY_OK && ev == EV_PRESS && g_img_cnt > 0u) {
+        image_open_idx(s->cursor, now);
+        ui_feedback(FB_CLICK);
+        g_redraw = 1u;
+        return;
+    }
+    if (g_img_cnt == 0u) return;
+    int32_t nc = s->cursor;
+    if (key == KEY_UP) nc--;
+    else if (key == KEY_DOWN) nc++;
+    else return;
+    if (nc < 0) nc = 0;
+    if (nc >= (int32_t)g_img_cnt) nc = (int32_t)g_img_cnt - 1;
     if ((uint8_t)nc != s->cursor) {
         s->cursor = (uint8_t)nc;
         ui_feedback(FB_NAV);
@@ -6436,6 +6634,9 @@ static void on_scene_enter(uint8_t id, uint32_t arg, uint32_t now)
     case SCENE_MUSIC:
         music_enter();
         break;
+    case SCENE_IMAGE:
+        image_enter(arg);
+        break;
     default:
         break;
     }
@@ -6469,6 +6670,7 @@ static void draw_scene(uint32_t now)
     case SCENE_SNAKE: draw_snake(now, th, cfg); break;
     case SCENE_SIMON: draw_simon(now, th, cfg); break;
     case SCENE_MUSIC: draw_music(now, th, cfg); break;
+    case SCENE_IMAGE: draw_image(now, th, cfg); break;
     default: draw_home(now, th, cfg); break;
     }
 }
@@ -7326,6 +7528,8 @@ static const char *soft_left(void)
         const audio_wav_info_t *wi = audio_wav_info();
         return (wi->state == AUDIO_WAV_PLAYING || wi->state == AUDIO_WAV_PAUSED) ? "STOP" : "SCAN";
     }
+    case SCENE_IMAGE:
+        return g_img_view_mode ? (g_img_single_file ? "" : "LIST") : "SCAN";
     default: return "";
     }
 }
@@ -7357,6 +7561,8 @@ static const char *soft_center(void)
         const audio_wav_info_t *wi = audio_wav_info();
         return (wi->state == AUDIO_WAV_PLAYING) ? "PAUSE" : "PLAY";
     }
+    case SCENE_IMAGE:
+        return g_img_view_mode ? (g_img_hud ? "HIDE" : "INFO") : "VIEW";
     default: return "";
     }
 }
@@ -7749,6 +7955,7 @@ static void dispatch_scene_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
     case SCENE_SNAKE: key_snake(key, ev, now); break;
     case SCENE_SIMON: key_simon(key, ev, now); break;
     case SCENE_MUSIC: key_music(key, ev, now); break;
+    case SCENE_IMAGE: key_image(key, ev, now); break;
     default: break;
     }
 }
@@ -8403,6 +8610,17 @@ static void tick_periodic(uint32_t now)
             g_redraw = 1u;
         }
     }
+    /* Animated GIF tick in Photos viewer */
+    if (top_id() == SCENE_IMAGE && g_img_view_mode && g_img_ok) {
+        const img_info_t *inf = img_dec_info();
+        if (inf->is_animated &&
+            (uint32_t)(now - g_img_anim_ms) >= (uint32_t)inf->frame_delay_ms) {
+            g_img_anim_ms = now;
+            if (img_dec_next_frame(th_cur()->bg) == 0) {
+                g_redraw = 1u;
+            }
+        }
+    }
     /* Snake service (the one owned tick block): steps the game only
      * while SCENE_SNAKE is top; frozen (state preserved) otherwise. */
     sn_tick(now);
@@ -8782,9 +9000,10 @@ void ui_app_init(void)
     ui_power_init(); /* loads cfg, applies theme/anim/backlight */
     apply_cfg();
 
-    /* main.c never inits SD at boot (console `sd` command only),
-     * so try exactly once here when no card state exists yet. */
-    if (!g_sd.present && !g_sd_tried) {
+    /* g_sd lives in NOLOAD .psram_bss: zero it explicitly on boot before
+     * checking g_sd.present, then attempt SD mount once at startup. */
+    if (!g_sd_tried) {
+        sd_boot_reset();
         g_sd_tried = 1u;
         (void)sd_init();
     }

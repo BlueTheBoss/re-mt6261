@@ -6,12 +6,14 @@
 #include "hal/lcd.h"
 #include "hal/mt6261.h"
 #include "hal/nor.h"
+#include "hal/pmu.h"
 
 /* Battery inputs owned by main.c (its battery task applies
- * auxadc_vbat_mv() scaling and derives g_charger from the PMU
- * charger-detect bit every 2 s). Same names ui_app.c externs. */
+ * auxadc_vbat_mv() scaling and derives g_charger / g_chg_hw_done
+ * from PMU status every 2 s). Same names ui_app.c externs. */
 extern uint32_t g_vbat_mv;
 extern uint8_t  g_charger;
+extern uint8_t  g_chg_hw_done;
 
 #define SYS_CFG_SLOT_SIZE   0x1000u /* one 4 KB pool sector per slot */
 #define BAT_SAMPLE_MS       2000u
@@ -266,8 +268,8 @@ static void sample_battery(uint32_t now_ms)
     uint8_t  prev;
     bool     was_valid;
 
-    s_bat.charging     = (g_charger != 0u);
     s_bat.vbus_present = (g_charger != 0u);
+    s_bat.charging     = (g_charger != 0u && g_chg_hw_done == 0u);
     if (raw == 0u) {
         return; /* main.c has no usable reading yet */
     }
@@ -281,9 +283,11 @@ static void sample_battery(uint32_t now_ms)
     }
     s_bat.vbat_filt_mv = (uint16_t)filt;
 
-    /* Charge-done proxy with 50 mV hysteresis (set >= 4150 mV, clear < 4100 mV). */
-    if (!s_bat.charging) {
+    /* Hardware taper termination (g_chg_hw_done) or proxy >= 4150 mV (50 mV hyst). */
+    if (!s_bat.vbus_present) {
         s_bat.charge_done = false;
+    } else if (g_chg_hw_done != 0u) {
+        s_bat.charge_done = true;
     } else if (filt >= BAT_DONE_PROXY_MV) {
         s_bat.charge_done = true;
     } else if (filt < (BAT_DONE_PROXY_MV - 50u)) {
@@ -535,8 +539,8 @@ void ui_power_tick(uint32_t now_ms)
 
     /* Charger presence is cheap and live; refresh it every tick
      * so off-charge state tracks plug/unplug between samples. */
-    s_bat.charging     = (g_charger != 0u);
     s_bat.vbus_present = (g_charger != 0u);
+    s_bat.charging     = (g_charger != 0u && g_chg_hw_done == 0u);
 
     /* (a) battery: sample g_vbat_mv every 2 s (retry immediately if still 0) */
     if (!s_filt_valid && g_vbat_mv != 0u) {
@@ -569,8 +573,8 @@ void ui_power_tick(uint32_t now_ms)
             s_kpd_flags &= (uint8_t)~KPD_F_PANEL_OFF;
             wake_display(now_ms);
         } else {
-            s_state       = s_bat.charging ? PWR_OFF_CHARGING
-                                           : PWR_NO_POWER_TRICKLE;
+            s_state       = s_bat.vbus_present ? PWR_OFF_CHARGING
+                                               : PWR_NO_POWER_TRICKLE;
             skip_timeouts = true;
         }
     }
@@ -699,14 +703,14 @@ void ui_power_set_offcharge(bool on)
 {
     s_offcharge_enabled = on;
     if (on) {
-        s_bat.charging     = (g_charger != 0u);
         s_bat.vbus_present = (g_charger != 0u);
+        s_bat.charging     = (g_charger != 0u && g_chg_hw_done == 0u);
         if (!(s_filt_valid && s_bat.vbat_filt_mv >= OFFCHARGE_EXIT_MV)) {
             lcd_display_on();
             s_kpd_flags &= (uint8_t)~KPD_F_PANEL_OFF;
             ui_backlight_fade_to(s_cfg.brightness, (uint16_t)WAKE_FADE_MS);
-            s_state = s_bat.charging ? PWR_OFF_CHARGING
-                                     : PWR_NO_POWER_TRICKLE;
+            s_state = s_bat.vbus_present ? PWR_OFF_CHARGING
+                                         : PWR_NO_POWER_TRICKLE;
             s_swallow_active = false;
         }
     } else if (s_state == PWR_OFF_CHARGING ||
@@ -794,6 +798,7 @@ void ui_power_clean_shutdown(void)
      * both are already down; make certain of it in this order
      * (backlight 0, then display off, then KPLED off), then drop
      * the RTC power latch (inverse of main.c rtc_latch_power()). */
+    pmu_charger_stop();
     lcd_backlight_set(0u);
     lcd_display_off();
     s_kpd_flags |= KPD_F_PANEL_OFF;
@@ -801,7 +806,7 @@ void ui_power_clean_shutdown(void)
     s_kpd_flags = (uint8_t)((s_kpd_flags | KPD_F_HW_VALID) &
                             ~KPD_F_HW_ON);
 
-    RTC_BBPU = (uint16_t)(((RTC_BBPU & 0x00FFu) & (uint16_t)~0x000Cu) | 0x4300u);
+    RTC_BBPU = (uint16_t)((RTC_BBPU & (uint16_t)~0x000Cu) | 0x4300u);
     RTC_WRTGR = 1u;
     guard = 100000u;
     while ((RTC_BBPU & 0x0040u) && guard-- > 0u) {

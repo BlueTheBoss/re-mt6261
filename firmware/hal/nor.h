@@ -18,9 +18,10 @@
 
 /* Read via XIP mapping. off is a flash offset (0-based). */
 int nor_read(uint32_t off, void *buf, uint32_t len);
-/* JEDEC id (0 until SFI probe lands). */
+/* JEDEC id via SFI (EF7016 expected); 0 when NOR_WRITE_ENABLE=0. */
 uint32_t nor_jedec(void);
-/* Disabled until HW-proven: return -1. Range-checked to pool. */
+/* Erase/program (pool range-checked). Return -1 in default builds until
+ * NOR_WRITE=1 is HW-proven (see `nortest` probe in main.c). */
 int nor_sector_erase(uint32_t off);
 int nor_program(uint32_t off, const void *buf, uint32_t len);
 

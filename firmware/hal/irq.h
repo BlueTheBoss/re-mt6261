@@ -46,6 +46,10 @@ typedef struct {
 void irq_init(void);                    /* Install vector table @ 0x0, init CIRQ */
 void irq_enable(void);                  /* CPSR I-bit clear */
 void irq_disable(void);                 /* CPSR I-bit set */
+/* Map PSRAM (EMI_REMAP=3) and copy .psram_text from flash once.
+ * Idempotent; called by irq_init() and by ui_core_init() (which runs
+ * earlier in main). */
+void psram_code_load(void);
 
 void irq_register_gpt(void (*fn)(void));
 void irq_register_usb(void (*fn)(void));

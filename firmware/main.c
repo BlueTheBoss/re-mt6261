@@ -19,6 +19,7 @@
 #include "hal/nor.h"
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
 #include "hal/headset.h"
+#include "hal/pmu.h"
 #endif
 #include "services/log.h"
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
@@ -127,8 +128,10 @@ struct {
 #endif
 } crash_rec __attribute__((section(".noinit"), used));
 
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
 /* Stack high-water mark, retained across warm resets too. */
 static uint32_t stack_low_water __attribute__((section(".noinit"), used));
+#endif
 
 /* Hardware watchdog (stock MAUI sequence: LENGTH=(code<<5)|8,
  * MODE key 0x2200 + enable bit0, kick = 0x1971 to RESTART; register
@@ -172,53 +175,51 @@ static void backlight_set(uint8_t level) {
 
 
 
+__attribute__((noinline))
+static void rtc_wait_cbusy(void) {
+    uint32_t guard = 50000u;
+    while ((RTC_BBPU & 0x0040u) && guard--) {
+    }
+}
+
 static void rtc_latch_power(void) {
-    /* Latch battery power hold (BL1 0x100065f8 / ROM 0x100264c4): write
-     * 0x4300 key + BBPU latch bits (0x0C), trigger RTC_WRTGR, wait CBUSY. */
     for (uint32_t t = 0; t < 16u; t++) {
-        RTC_BBPU = (uint16_t)((RTC_BBPU & 0x00FFu) | 0x430Cu);
+        RTC_BBPU = (uint16_t)(RTC_BBPU | 0x430Cu);
         RTC_WRTGR = 1u;
-        uint32_t guard = 50000u;
-        while ((RTC_BBPU & 0x0040u) && guard--) {
-        }
+        rtc_wait_cbusy();
         if (RTC_BBPU & 0x0004u) {
             break;
         }
     }
-    /* Stock latch tail: clear RTC_PDN1 bits[3:1], then commit again.
-     * Without this the PMU drops battery power when PWRKEY is released
-     * even though BBPU bit2 reads set (live PDN1 was 0x9B67). */
-    REG16(RTC_BASE + 0x0058u) &= (uint16_t)~0x000Eu;   /* RTC_PDN1 */
+    RTC_PDN1 &= (uint16_t)~0x000Eu;
+#ifndef RAM_SCHED_TEST
+    RTC_AL_DOW = (uint16_t)((RTC_AL_DOW & 0xFF00u) | (RTC_TC_DOW & 0x00FFu));
+#endif
     RTC_WRTGR = 1u;
-    {
-        uint32_t guard = 50000u;
-        while ((RTC_BBPU & 0x0040u) && guard--) {
-        }
-    }
-    /* Stock RTC_SetPowerkey + OSC32CON default (DZ09 rtc.c): write the
-     * PWRKEY1/2 unlock keys and the default OSC32CON value, committing
-     * each with WRTGR. */
-    REG16(RTC_BASE + 0x0050u) = 0xA357u;   /* RTC_POWERKEY1 */
+    rtc_wait_cbusy();
+
+    RTC_POWERKEY1 = 0xA357u;
+    RTC_POWERKEY2 = 0x67D2u;
     RTC_WRTGR = 1u;
+    rtc_wait_cbusy();
+
+#ifndef RAM_SCHED_TEST
+    /* Stock OSC32CON unlock (0x10028CC0 / 0x10024F48): direct unlock keys
+     * 0x1A57 -> 0x2B68 -> target (not WRTGR-shadowed). */
     {
-        uint32_t guard = 50000u;
-        while ((RTC_BBPU & 0x0040u) && guard--) {
-        }
+        uint16_t osc_target = (RTC_OSC32CON & (1u << 5)) ? 0x040Fu : 0x0407u;
+        RTC_OSC32CON = 0x1A57u;
+        rtc_wait_cbusy();
+        RTC_OSC32CON = 0x2B68u;
+        rtc_wait_cbusy();
+        RTC_OSC32CON = osc_target;
+        rtc_wait_cbusy();
     }
-    REG16(RTC_BASE + 0x0054u) = 0x67D2u;   /* RTC_POWERKEY2 */
+#else
+    RTC_OSC32CON = 0x040Fu;
     RTC_WRTGR = 1u;
-    {
-        uint32_t guard = 50000u;
-        while ((RTC_BBPU & 0x0040u) && guard--) {
-        }
-    }
-    REG16(RTC_BASE + 0x004Cu) = 0x040Fu;   /* RTC_OSC32CON: RSV | EMB0 | XOSCCALI(0x0F) */
-    RTC_WRTGR = 1u;
-    {
-        uint32_t guard = 50000u;
-        while ((RTC_BBPU & 0x0040u) && guard--) {
-        }
-    }
+    rtc_wait_cbusy();
+#endif
 }
 
 /* ---- Battery monitoring (AUXADC VBAT) ----
@@ -258,9 +259,28 @@ uint16_t auxadc_read(uint8_t ch) {
     while ((AUXADC_CON3 & 1u) && guard--) {
     }
     uint16_t val = AUXADC_DAT(ch) & 0x0FFFu;
-    PMIC_CTRL10 = (uint16_t)(prev_ctrl10 & ~PMIC_CTRL10_ADC_EN);
+    /* Restore previous mux bits cleanly without clearing active charger sense. */
+    PMIC_CTRL10 = prev_ctrl10;
     return val;
 }
+
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+/* 5-sample trimmed average (drop min and max) to suppress LCD/SD ADC ripple. */
+static uint16_t auxadc_read_trimmed(uint8_t ch) {
+    uint32_t sum = 0u;
+    uint16_t lo = 0xFFFFu;
+    uint16_t hi = 0u;
+    for (uint8_t i = 0u; i < 5u; i++) {
+        uint16_t s = auxadc_read(ch);
+        sum += s;
+        if (s < lo) lo = s;
+        if (s > hi) hi = s;
+    }
+    return (uint16_t)((sum - lo - hi) / 3u);
+}
+#else
+#define auxadc_read_trimmed(ch) auxadc_read(ch)
+#endif
 
 /* Convert raw AUXADC reading to millivolts using stock calibration */
 uint32_t auxadc_vbat_mv(uint16_t raw) {
@@ -313,7 +333,73 @@ uint32_t g_vbat_mv = 0u;   /* extern: services/ui_power.c + ui_shell.c */
 #ifndef RAM_SCHED_TEST
 static uint8_t  g_batt_valid = 0u;
 #endif
-uint8_t g_charger = 0u;   /* extern: services/ui_power.c + ui_shell.c */
+uint8_t g_charger = 0u;       /* extern: services/ui_power.c + ui_shell.c */
+#ifndef RAM_SCHED_TEST
+uint8_t g_chg_hw_done = 0u;   /* extern: services/ui_power.c */
+#endif
+
+#ifndef RAM_SCHED_TEST
+static void battery_poll_step(uint8_t log_edges) {
+    static uint8_t last_chg = 0xFFu;
+#if defined(FLASH_BUILD)
+    static uint8_t last_hs = 0xFFu;
+    static uint8_t last_pmu_st = 0xFFu;
+    static uint8_t last_pmu_flt = 0xFFu;
+#endif
+
+    uint16_t raw = auxadc_read_trimmed(AUXADC_CH_VBAT);
+    uint32_t mv = auxadc_vbat_mv(raw);
+    if (mv != 0u) {
+        g_vbat_mv = mv;
+        g_batt_valid = 1u;
+    }
+
+#if defined(FLASH_BUILD)
+    uint16_t raw_i = auxadc_read_trimmed(AUXADC_CH_ISENSE);
+    uint32_t isense_mv = auxadc_vbat_mv(raw_i);
+    pmu_chg_info_t info;
+    pmu_charger_poll(mv, isense_mv);
+    pmu_get_info(&info);
+    uint8_t chg = info.vbus_present;
+    g_charger = chg;
+    g_chg_hw_done = info.charge_done;
+
+    if (log_edges) {
+        if ((uint8_t)info.state != last_pmu_st || info.fault_flags != last_pmu_flt) {
+            if (last_pmu_st != 0xFFu) {
+                usb_printf("!PMU st=%s vbat=%u ma=%u flt=%02X\n",
+                           pmu_state_name(info.state), (unsigned)info.vbat_mv,
+                           (unsigned)info.charge_ma, (unsigned)info.fault_flags);
+                os_log("PMU", "%s vbat=%u ma=%u flt=%02X",
+                       pmu_state_name(info.state), (unsigned)info.vbat_mv,
+                       (unsigned)info.charge_ma, (unsigned)info.fault_flags);
+            }
+            last_pmu_st = (uint8_t)info.state;
+            last_pmu_flt = info.fault_flags;
+        }
+        uint8_t hs = (uint8_t)headset_present();
+        if (hs != last_hs) {
+            if (last_hs != 0xFFu) usb_printf("!HS=%u\n", (uint32_t)hs);
+            last_hs = hs;
+        }
+    } else {
+        last_pmu_st = (uint8_t)info.state;
+        last_pmu_flt = info.fault_flags;
+    }
+#else
+    uint8_t chg = PMU_CHRDET() ? 1u : 0u;
+    g_charger = chg;
+    g_chg_hw_done = 0u;
+#endif
+
+    if (log_edges) {
+        if (chg != last_chg && last_chg != 0xFFu) {
+            usb_printf("!CHG=%u\n", (uint32_t)chg);
+        }
+    }
+    last_chg = chg;
+}
+#endif
 
 /* ---- Persistent boot diagnostics (.noinit, survives WDT reset) ----
  * dbg_stage: last boot checkpoint reached.  dbg_run_mask: bit0=heartbeat,
@@ -656,15 +742,17 @@ static void probe_camera_cam10(void) {
     uint32_t saved_dir0  = GPIO_DIR(0u);
     uint32_t saved_dout0 = GPIO_DOUT(0u);
 
-    /* Proven cam9 PowerOn prefix */
+    /* RE2 fmcam REPORT §B7 exact sequence */
     REG16(PMU_BASE + 0x0130u) |= 0x0801u;
     delay_ms(5u);
+    usb_printf("CAM10 vcama=%04X/%04X\n",
+               (unsigned)REG16(PMU_BASE + 0x0130u), (unsigned)REG16(PMU_BASE + 0x0134u));
     *mode3 = (*mode3 & ~(0xFu << 8)) | (1u << 8);
     GPIO_DIR_SET(26u) = (1u << 26);
     GPIO_DOUT_SET(26u) = (1u << 26);
     delay_ms(5u);
     REG32(0xA0420000u) |= (1u << 29);
-    delay_ms(5u);
+    delay_ms(40u);                              /* stock 40 ms */
     GPIO_DOUT_CLR(26u) = (1u << 26);
     delay_ms(2u);
     GPIO_DOUT_SET(26u) = (1u << 26);
@@ -676,9 +764,8 @@ static void probe_camera_cam10(void) {
     delay_ms(20u);
     REG32(CONFIG_BASE + 0x0324u) = (1u << 6);
 
-    /* Group A: pins 43/44 I2C mode1, 27/28/30 GPIO, 29 MCLK kept */
+    /* Group A: pins 43/44 mode1 AND 27..30 mode1 kept (stock §B6.4) */
     REG32(GPIO_BASE + 0x0C50u) |= (1u << 12) | (1u << 16);
-    *mode3 = (*mode3 & ~((0xFu << 12) | (0xFu << 16) | (0xFu << 24))) | (1u << 20);
     cam10_case("A", "W80", 0x80u, 0, 0xF0u, 0);
     cam10_case("A", "R80_F0", 0x80u, 1, 0xF0u, 0);
     cam10_case("A", "W80_F1", 0x80u, 0, 0xF1u, 0);
@@ -698,6 +785,17 @@ static void probe_camera_cam10(void) {
     cam10_case("B", "W82", 0x82u, 0, 0xF0u, 0);
     cam10_case("B", "R82", 0x82u, 1, 0xF0u, 0);
     cam10_case("B", "NOSTART", 0x80u, 1, 0xF0u, 1);
+
+    {
+        uint8_t f0 = 0xFFu, f1 = 0xFFu;
+        uint8_t r0 = 0xF0u, r1 = 0xF1u;
+        int rc0 = i2c_hw_write(0x80u, &r0, 1u) || i2c_hw_read(0x80u, &f0, 1u);
+        int rc1 = i2c_hw_write(0x80u, &r1, 1u) || i2c_hw_read(0x80u, &f1, 1u);
+        const char *verdict = (f0 == 0xBAu) ? "GC6133" :
+                              ((f0 == 0x61u && f1 == 0x53u) ? "GC6153" : "NO-ID");
+        usb_printf("CAM10 ID rc0=%d rc1=%d f0=%02X f1=%02X -> %s\n",
+                   rc0, rc1, (unsigned)f0, (unsigned)f1, verdict);
+    }
 
     /* Restore pinmux so LCD reset (GPIO43) stays intact */
     *mode3 = saved_mode3;
@@ -1042,10 +1140,11 @@ static int usb_handle_line_v2(char *line) {
         return 1;
     }
     if (V2_IS("state")) {
-        usb_printf("STATE torch=%u bl=%u kpled=%u chg=%u vbat=%u lcdid=%04X\n",
+        usb_printf("STATE torch=%u bl=%u kpled=%u chg=%u done=%u vbat=%u lcdid=%04X\n",
                    (unsigned)torch_get(), (unsigned)lcd_backlight_get(),
                    (unsigned)kpd_led_diag(), (unsigned)g_charger,
-                   (unsigned)g_vbat_mv, (unsigned)lcd_read_id());
+                   (unsigned)g_chg_hw_done, (unsigned)g_vbat_mv,
+                   (unsigned)lcd_read_id());
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         usb_printf("STATE2 hs=%u sd=%u/%u audvol=%u\n",
                    (unsigned)headset_present(), (unsigned)g_sd.present,
@@ -1054,6 +1153,25 @@ static int usb_handle_line_v2(char *line) {
         v2_end(cmd, 0);
         return 1;
     }
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+    if (V2_IS("pmu")) {
+        pmu_chg_info_t info;
+        pmu_get_info(&info);
+        usb_printf("PMU st=%s vbus=%u chg=%u done=%u cv=%u flt=%02X vbat=%u isen=%u ma=%u tgt=%u\n",
+                   pmu_state_name(info.state), (unsigned)info.vbus_present,
+                   (unsigned)info.charging, (unsigned)info.charge_done,
+                   (unsigned)info.cv_det, (unsigned)info.fault_flags,
+                   (unsigned)info.vbat_mv, (unsigned)info.isense_mv,
+                   (unsigned)info.charge_ma, (unsigned)info.target_ma);
+        usb_printf("PMUREG c0=%04X c1=%04X c2=%04X c5=%04X c9=%04X c10=%04X c12=%04X\n",
+                   (unsigned)info.chr_con0, (unsigned)info.chr_con1,
+                   (unsigned)info.chr_con2, (unsigned)info.chr_con5,
+                   (unsigned)info.chr_con9, (unsigned)info.chr_con10,
+                   (unsigned)info.chr_con12);
+        v2_end(cmd, 0);
+        return 1;
+    }
+#endif
     if (V2_IS("tasks")) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         static kernel_task_info_t infos[5] __attribute__((section(".psram_bss")));
@@ -1304,8 +1422,13 @@ static int usb_handle_line_v2(char *line) {
             { GPIO_BASE + 0x0C60u, 4, "MODE6" },
         };
         static const struct reg_ent tbl_pmu[] = {
-            { PMU_BASE + 0x0A00u, 2, "CHR_CON0" }, { PMU_BASE + 0x0A24u, 2, "PMIC_CTRL9" },
-            { PMU_BASE + 0x0A28u, 2, "PMIC_CTRL10" }, { PMU_BASE + 0x0094u, 2, "AUXADC_CON" },
+            { PMU_BASE + 0x0024u, 2, "ABIST_CON1" },
+            { PMU_BASE + 0x0A00u, 2, "CHR_CON0" }, { PMU_BASE + 0x0A04u, 2, "CHR_CON1" },
+            { PMU_BASE + 0x0A08u, 2, "CHR_CON2" }, { PMU_BASE + 0x0A14u, 2, "CHR_CON5" },
+            { PMU_BASE + 0x0A24u, 2, "CHR_CON9" }, { PMU_BASE + 0x0A28u, 2, "CHR_CON10" },
+            { PMU_BASE + 0x0A30u, 2, "CHR_CON12" },
+            { PMU_BASE + 0x0A80u, 2, "STRUP_CON0" }, { PMU_BASE + 0x0A84u, 2, "STRUP_CON1" },
+            { PMU_BASE + 0x0A88u, 2, "STRUP_CON2" }, { PMU_BASE + 0x0094u, 2, "AUXADC_CON" },
             { PMU_BASE + 0x0C00u, 2, "ISINK0_C0" }, { PMU_BASE + 0x0C04u, 2, "ISINK0_C1" },
             { PMU_BASE + 0x0C10u, 2, "ISINK1_C0" }, { PMU_BASE + 0x0C20u, 2, "ISINK2_C0" },
             { PMU_BASE + 0x0C80u, 2, "KPLED_CON0" }, { PMU_BASE + 0x01B0u, 2, "VIBR_CON0" },
@@ -1475,7 +1598,7 @@ static int usb_handle_line_v2(char *line) {
     }
     if (V2_IS("sdls")) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
-        for (uint32_t i = 0u; i < g_sd.file_cnt; i++) {
+        for (uint32_t i = 0u; i < g_sd.file_cnt && i < SD_MAX_ROOT_FILES; i++) {
             usb_printf("FILE idx=%u name=%s size=%u clus=%u dir=%u\n",
                        (unsigned)i, g_sd.files[i].name,
                        (unsigned)g_sd.files[i].size,
@@ -1510,7 +1633,7 @@ static int usb_handle_line_v2(char *line) {
         static uint8_t dma_buf[512] __attribute__((section(".psram_bss")));
         static uint8_t pio_buf[512] __attribute__((section(".psram_bss")));
         V2_NEED(2);
-        uint32_t chan = 1u, ctrl = 0x16u;   /* RE2: try (1,0x16) first */
+        uint32_t chan = 1u, ctrl = 0x0004001Au;   /* stock Case 1: MAS=4 MSDC0 + DREQ + DINC + 32b */
         if (!v2_parse_hex(tok[1], tlen[1], &a)) { v2_err(cmd, "BADARG"); return 1; }
         if (ntok >= 3 && !v2_parse_dec(tok[2], tlen[2], &chan)) { v2_err(cmd, "BADARG"); return 1; }
         if (ntok >= 4 && !v2_parse_hex(tok[3], tlen[3], &ctrl)) { v2_err(cmd, "BADARG"); return 1; }
@@ -1990,18 +2113,69 @@ static int usb_handle_line_v2(char *line) {
 #endif
         return 1;
     }
+    if (V2_IS("nortest")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        /* NOR write-path probe (NOR_WRITE=1 builds): JEDEC, erase the
+         * unused pool sector 0x2B3000, program a pattern, readback-verify,
+         * then restore the sector's original contents. */
+        static uint8_t bak[4096] __attribute__((section(".psram_bss"), aligned(4)));
+        static uint8_t pat[1024] __attribute__((section(".psram_bss"), aligned(4)));
+        static uint8_t rdbuf[1024] __attribute__((section(".psram_bss"), aligned(4)));
+        const uint32_t scratch = NOR_POOL_OFF + 0x3000u;
+        uint32_t jedec = nor_jedec();
+        int rc_erase = -99, rc_prog = -99, rc_restore = -99;
+        uint32_t nonff = 0xFFFFu, rdiff = 0xFFFFu, match = 0u;
+        if (nor_read(scratch, bak, sizeof(bak)) == 0) {
+            rc_erase = nor_sector_erase(scratch);
+            if (nor_read(scratch, rdbuf, sizeof(rdbuf)) == 0) {
+                nonff = 0u;
+                for (uint32_t i = 0u; i < sizeof(rdbuf); i++) {
+                    if (rdbuf[i] != 0xFFu) nonff++;
+                }
+            }
+            for (uint32_t i = 0u; i < sizeof(pat); i++) pat[i] = (uint8_t)(i * 7u + 3u);
+            rc_prog = nor_program(scratch, pat, sizeof(pat));
+            if (nor_read(scratch, rdbuf, sizeof(rdbuf)) == 0) {
+                rdiff = 0u;
+                for (uint32_t i = 0u; i < sizeof(rdbuf); i++) {
+                    if (rdbuf[i] != pat[i]) rdiff++;
+                }
+            }
+            if (rc_prog == 0 && nor_sector_erase(scratch) == 0) {
+                rc_restore = nor_program(scratch, bak, sizeof(bak));
+            }
+        }
+        match = (rc_prog == 0 && rdiff == 0u) ? 1u : 0u;
+        usb_printf("NORTEST jedec=%06X erase=%d nonff=%u prog=%d rdiff=%u restore=%d match=%u\n",
+                   (unsigned)jedec, rc_erase, (unsigned)nonff, rc_prog,
+                   (unsigned)rdiff, rc_restore, (unsigned)match);
+        v2_end(cmd, match ? 0 : -1);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
     if (V2_IS("auddsp")) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         int rc = 0;
         if (ntok >= 2) {
-            uint32_t mode = 0u;
-            if (!v2_parse_dec(tok[1], tlen[1], &mode) || mode > 30u) { v2_err(cmd, "BADARG"); return 1; }
-            rc = audio_pcm_dsp_boot_handshake((uint16_t)mode);
+            if (tok[1][0] == 'b') {
+                rc = audio_pcm_dsp_cold_boot();
+            } else {
+                uint32_t mode = 0u;
+                if (!v2_parse_dec(tok[1], tlen[1], &mode) || mode > 30u) { v2_err(cmd, "BADARG"); return 1; }
+                if (!audio_pcm_dsp_is_booted()) (void)audio_pcm_dsp_cold_boot();
+                rc = audio_pcm_dsp_boot_handshake((uint16_t)mode);
+            }
+        } else if (!audio_pcm_dsp_is_booted()) {
+            rc = audio_pcm_dsp_cold_boot();
         }
         uint16_t p[10];
         audio_pcm_dsp_probe(p);
-        usb_printf("AUDDSP rc=%d off=%04X len=%04X bnk=%04X cur=%04X c58=%04X c5a=%04X dca=%04X ack=%04X ctl=%04X tdma=%04X\n",
-                   rc, (unsigned)p[0], (unsigned)p[1], (unsigned)p[2], (unsigned)p[3],
+        usb_printf("AUDDSP rc=%d boot=%d d74=%04X/%04X off=%04X len=%04X bnk=%04X cur=%04X c58=%04X c5a=%04X dca=%04X ack=%04X ctl=%04X tdma=%04X\n",
+                   rc, audio_pcm_dsp_is_booted(),
+                   (unsigned)REG16(0x82207400u), (unsigned)REG16(0x82207402u),
+                   (unsigned)p[0], (unsigned)p[1], (unsigned)p[2], (unsigned)p[3],
                    (unsigned)p[4], (unsigned)p[5], (unsigned)p[6], (unsigned)p[7],
                    (unsigned)p[8], (unsigned)p[9]);
         v2_end(cmd, rc == 0 ? 0 : -1);
@@ -2177,8 +2351,20 @@ static void usb_handle_line(char *line) {
         usb_print_diag();
 #ifndef RAM_SCHED_TEST
     } else if (line[0] == 'v' && line[1] == '\0') {
-        usb_printf("VBAT raw=%03X mv=%u chg=%u\n", auxadc_read(AUXADC_CH_VBAT),
+        uint16_t raw = auxadc_read_trimmed(AUXADC_CH_VBAT);
+#if defined(FLASH_BUILD)
+        uint16_t isen = auxadc_read_trimmed(AUXADC_CH_ISENSE);
+        pmu_chg_info_t info;
+        pmu_get_info(&info);
+        usb_printf("VBAT raw=%03X mv=%u isen=%u ma=%u chg=%u st=%s done=%u\n",
+                   (uint32_t)raw, (uint32_t)g_vbat_mv,
+                   (uint32_t)auxadc_vbat_mv(isen), (uint32_t)info.charge_ma,
+                   (uint32_t)g_charger, pmu_state_name(info.state),
+                   (uint32_t)g_chg_hw_done);
+#else
+        usb_printf("VBAT raw=%03X mv=%u chg=%u\n", (uint32_t)raw,
                    (uint32_t)g_vbat_mv, (uint32_t)g_charger);
+#endif
         for (uint8_t ch = 0u; ch < 16u; ch++) {
             usb_printf(" AUX%u=%03X", (uint32_t)ch, auxadc_read(ch));
             if ((ch & 3u) == 3u) usb_puts("\n");
@@ -2316,8 +2502,13 @@ static void usb_handle_line(char *line) {
     }
 }
 
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+#define USB_CMD_LINE_MAX 128u
+#else
+#define USB_CMD_LINE_MAX 64u
+#endif
 static void handle_usb_cmd(void) {
-    static char line[64];
+    static char line[USB_CMD_LINE_MAX];
     static uint8_t len = 0u;
     static uint8_t overflow = 0u;
     if (usb_rx_take_reset()) {
@@ -2394,7 +2585,7 @@ int main(void) {
     dbg_run_mask = 0u;
     dbg_create_mask = 0u;
 
-#if defined(FLASH_BUILD)
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
     /* SVC main-stack watermark: pattern-fill the free region below
      * the current SP (main's frame is already allocated above it).
      * `stack` reports the first non-pattern word from _noinit_end.
@@ -2428,19 +2619,18 @@ int main(void) {
 
     rtc_latch_power();
 
-    /* Leave USBDL download mode (DZ09 PMU_DisableUSBDLMode): clear
-     * STRUP USBDL_EN, then CHR_CON10 RST=1/SET=0.  Entering USBDL on
-     * battery power makes the PMU drop battery hold on PWRKEY release. */
-    REG16(PMU_BASE + 0x0A80u) &= (uint16_t)~(1u << 4);   /* STRUP_CON0 RG_USBDL_EN */
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+    /* Full PMU / charger / STRUP / ABIST init (stock 0x1000F800 + 0x10028240).
+     * Fixes ABIST_CON1 (0xA0700024)=0x37 vs CHR_CON9 (0xA0700A24), hands
+     * BC1.1 D+/D- to USB PHY, and keeps CHR WDT off until charging starts. */
+    pmu_init();
+#else
+    PMU_STRUP_CON0 &= (uint16_t)~(1u << 4);
     PMIC_CTRL10 = (uint16_t)((PMIC_CTRL10 & ~(1u << 15)) | (1u << 14));
-    /* Stock PMU helper writes CHR_CON9 low byte 0x37 (watchdog timeout
-     * 1024 s + WR bit); preserve high byte. */
-    PMIC_CTRL9 = (uint16_t)((PMIC_CTRL9 & 0xFF00u) | 0x0037u);
-    /* STRUP_CON2: flag select 0x0D + flag enable (stock MAUI PMU init
-     * at dump 0x100281a4/0x10028240 sets these; without the STRUP flag
-     * the PMU drops power when PWRKEY is released despite BBPU latch). */
-    REG16(PMU_BASE + 0x0A88u) =
-        (uint16_t)((REG16(PMU_BASE + 0x0A88u) & 0xFF00u) | 0x010Du);
+    PMU_ABIST_CON1 = (uint16_t)((PMU_ABIST_CON1 & 0xFF00u) | 0x0037u);
+    PMIC_CTRL9 = (uint16_t)((PMIC_CTRL9 & ~0x0010u) | 0x0220u);
+    PMU_STRUP_CON2 = (uint16_t)((PMU_STRUP_CON2 & 0xFF00u) | 0x010Du);
+#endif
 
     /* Un-gate only required clocks (LCD, SLCD, DMA, USB, PWM, GPT) */
     CLKGATE_CTL0_CLR = CLKGATE_CTL0_LCD | CLKGATE_CTL0_SLCD;
@@ -2459,14 +2649,22 @@ int main(void) {
 
     usb_serial_init();
 
-    /* Let the host enumerate EP0 before proceeding (only when a host or
-     * charger can actually be present; battery-only boot skips the wait). */
+    /* Let full CDC enumeration + cdc_acm probe finish before lcd_init()/ui_app_init()
+     * (only when VBUS/USB is attached; battery-only boot skips wait). */
     if (USB_CTRL_FADDR != 0u || PMU_CHRDET()) {
         uint32_t t_usb0 = gpt4_now();
-        while (USB_CTRL_FADDR == 0u &&
-               (uint32_t)(gpt4_now() - t_usb0) < 500u * GPT4_TICKS_MS) {
+        while (!usb_is_configured() &&
+               (uint32_t)(gpt4_now() - t_usb0) < 800u * GPT4_TICKS_MS) {
             usb_service();
         }
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        if (usb_is_configured()) {
+            uint32_t t_probe = gpt4_now();
+            while ((uint32_t)(gpt4_now() - t_probe) < 100u * GPT4_TICKS_MS) {
+                usb_service();
+            }
+        }
+#endif
     }
     os_log_init();
     os_log("BOOT", "usb enumerated");
@@ -2484,7 +2682,7 @@ int main(void) {
 #endif
     /* Stock ROM: delay_ms(16) after display_on before enabling ISINK backlight */
     delay_ms(16u);
-#if defined(FLASH_BUILD)
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
     /* stack_low_water: retained min in .noinit, established by the
      * entry fill above - do NOT reset here (would erase history). */
 
@@ -2496,9 +2694,7 @@ int main(void) {
     }
     /* KPLED already lit by the early boot write above; ui_power
      * applies its resolved state from ui_power_init() on. */
-#ifndef RAM_SCHED_TEST
     kpd_init();
-#endif
 #else
     backlight_set(4u);
 #endif
@@ -2511,21 +2707,18 @@ int main(void) {
     (void)panel;
 
 #ifndef RAM_SCHED_TEST
-    /* Initialize AUXADC and capture initial battery/charger reading
-     * BEFORE ui_app_init() so off-charge boot decisions see live VBAT/CHG. */
+    /* Initialize AUXADC and capture initial battery/charger reading + arm
+     * HW charger BEFORE ui_app_init() so off-charge boot sees live VBAT/CHG. */
     auxadc_init();
-    {
-        uint16_t raw = auxadc_read(AUXADC_CH_VBAT);
-        g_vbat_mv = auxadc_vbat_mv(raw);
-        if (g_vbat_mv != 0u) g_batt_valid = 1u;
-        g_charger = PMU_CHRDET() ? 1u : 0u;
-    }
+    battery_poll_step(0u);
+    usb_service();
 #endif
 
     /* Boot splash, then homescreen (ui_app_init) */
 #if defined(FLASH_BUILD)
 #ifndef RAM_SCHED_TEST
     ui_app_init();
+    usb_service();
 #endif
     dbg_stage = 3u;
     boot_usb_log("homescreen");
@@ -2557,7 +2750,7 @@ int main(void) {
         if (xTaskCreate(vBatteryTask,   "BAT", SCHED_STACK_BAT, NULL, 1, NULL) == pdPASS) cmask |= 2u;
         if (xTaskCreate(vUITask,        "UI",  SCHED_STACK_UI,  NULL, 3, NULL) == pdPASS) cmask |= 4u;
 #endif
-        if (xTaskCreate(vUSBTask,       "USB", SCHED_STACK_USB, NULL, 2, NULL) == pdPASS) cmask |= 8u;
+        if (xTaskCreate(vUSBTask,       "USB", SCHED_STACK_USB, NULL, 4, NULL) == pdPASS) cmask |= 8u;
         dbg_create_mask = cmask;
         /* Loop budgets (GPT4 ticks): generous vs diagnostics paths
          * (`sd`/`cam9` in USB task), tight enough to catch wedges. */
@@ -2593,19 +2786,11 @@ int main(void) {
     {
         uint32_t last_hb = gpt4_now();
         uint32_t last_bat = gpt4_now();
-        uint8_t last_chg = 0xFFu;
-#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
-        uint8_t last_hs = 0xFFu;
+#ifndef RAM_SCHED_TEST
+        /* Initial battery/charger sample so USB `i`/`pmu` shows live state. */
+        battery_poll_step(0u);
+        dbg_run_mask |= 2u;
 #endif
-        /* Initial battery/charger sample so USB `i` diag shows a real value. */
-        {
-            uint16_t raw = auxadc_read(AUXADC_CH_VBAT);
-            g_vbat_mv = auxadc_vbat_mv(raw);
-            if (g_vbat_mv != 0u) g_batt_valid = 1u;
-            g_charger = PMU_CHRDET() ? 1u : 0u;
-            last_chg = g_charger;
-            dbg_run_mask |= 2u;
-        }
         for (;;) {
             uint32_t now;
             wdt_kick();
@@ -2644,34 +2829,11 @@ int main(void) {
 #endif
             }
             if ((uint32_t)(now - last_bat) >= 2000u * GPT4_TICKS_MS) {
-                uint8_t chg;
-                uint16_t raw;
                 last_bat = now;
                 dbg_run_mask |= 2u;
-                chg = PMU_CHRDET() ? 1u : 0u;
-                if (chg != last_chg) {
-                    usb_printf("!CHG=%u\n", (uint32_t)chg);
-                    last_chg = chg;
-                    g_charger = chg;
-                }
-#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
-                {
-                    uint8_t hs = (uint8_t)headset_present();
-                    if (hs != last_hs) {
-                        if (last_hs != 0xFFu) usb_printf("!HS=%u\n", (uint32_t)hs);
-                        last_hs = hs;
-                    }
-                }
+#ifndef RAM_SCHED_TEST
+                battery_poll_step(1u);
 #endif
-                raw = auxadc_read(AUXADC_CH_VBAT);
-                {
-                    uint32_t mv = auxadc_vbat_mv(raw);
-                    /* Store raw mV; ui_power owns the single EMA filter. */
-                    if (mv != 0u) {
-                        g_vbat_mv = mv;
-                        g_batt_valid = 1u;
-                    }
-                }
             }
         }
     }
@@ -2711,41 +2873,15 @@ static void vHeartbeatTask(void *pvParameters) {
 }
 
 #ifndef RAM_SCHED_TEST
-/* Battery: charger-edge log + VBAT sample every 2 s (ui_power owns EMA). */
+/* Battery: PMU charger control, VBAT/ISENSE sampling, charger/HS edge log. */
 static void vBatteryTask(void *pvParameters) {
     (void)pvParameters;
-    static uint8_t last_chg = 0xFFu;
     TickType_t last_wake = xTaskGetTickCount();
     for (;;) {
         TASK_LOOP_BEGIN();
-        uint8_t chg;
-        uint16_t raw;
-        uint32_t mv;
         dbg_run_mask |= 2u;
         g_run_bat++;
-        chg = PMU_CHRDET() ? 1u : 0u;
-        if (chg != last_chg) {
-            if (last_chg != 0xFFu) {
-                usb_printf("!CHG=%u\n", (uint32_t)chg);
-            }
-            last_chg = chg;
-            g_charger = chg;
-        }
-        raw = auxadc_read(AUXADC_CH_VBAT);
-        mv = auxadc_vbat_mv(raw);
-        if (mv != 0u) {
-            g_vbat_mv = mv;
-            g_batt_valid = 1u;
-        }
-        /* Headset edge */
-        {
-            static uint8_t last_hs = 0xFFu;
-            uint8_t hs = (uint8_t)headset_present();
-            if (hs != last_hs) {
-                if (last_hs != 0xFFu) usb_printf("!HS=%u\n", (uint32_t)hs);
-                last_hs = hs;
-            }
-        }
+        battery_poll_step(1u);
         TASK_LOOP_END();
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(2000u));
     }
@@ -2772,7 +2908,13 @@ static void vUITask(void *pvParameters) {
         }
         ui_app_tick();   /* single LCD writer: UI-task context (stage 2) */
         TASK_LOOP_END();
-        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(10u));   /* 10 ms poll: 50 ms could miss fast taps */
+        /* Always yield >= 1 tick if ui_app_tick() overran 10 ms so HB/BAT never starve. */
+        if ((int32_t)((last_wake + pdMS_TO_TICKS(10u)) - xTaskGetTickCount()) <= 0) {
+            vTaskDelay(1u);
+            last_wake = xTaskGetTickCount();
+        } else {
+            vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(10u));
+        }
     }
 }
 #endif /* !RAM_SCHED_TEST */

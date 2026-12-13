@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include "hal/btif.h"
 #include "hal/mt6261.h"
+#include "hal/bt_patch_blob.h"
 
 /* BTIF @ 0xA00B0000 (see hal/btif.h). All registers u16.
  * DMA channels 15/16 + ring descriptors (stock §3.4) are not used
@@ -152,21 +153,15 @@ int bt_hci_script_run(const uint8_t *params47) {
     return 0;
 }
 
-#define BT_PATCH_BASE   0x1007C9E6u
-#define BT_PATCH_LEN    0x7228u
+#define BT_PATCH_LEN    ((uint32_t)sizeof(bt_patch_blob))
 #define BT_PATCH_CHUNK  240u
 
 int bt_patch_download(void) {
     static uint8_t chunk_buf[BT_PATCH_CHUNK + 16u] __attribute__((section(".psram_bss")));   /* hdr(9)+240 data */
-    const uint8_t *src = (const uint8_t *)(uintptr_t)BT_PATCH_BASE;
+    const uint8_t *src = bt_patch_blob;
     bt_patch_chunks_done = 0u;
     bt_patch_bytes_done = 0u;
     bt_patch_acks_done = 0u;
-    /* Guard against missing patch in custom-flash image (erased/unrelated flash). */
-    if (*(const uint32_t *)(uintptr_t)BT_PATCH_BASE == 0xFFFFFFFFu) {
-        bt_patch_rc_last = -10;
-        return -10;
-    }
     uint32_t offset = 0u;
     uint8_t type = 0u;
     while (offset < BT_PATCH_LEN) {

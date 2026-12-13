@@ -129,9 +129,21 @@
 #define PMIC_CTRL10_ADC_EN 0x0070u /* bits[6:4]=7 enables PMU AUXADC mux (dump.bin @ 0x10004040) */
 #define GPIO_AUDIO_PA_PIN  2u      /* GPIO 2 (avoid colliding with torch on GPIO 1) */
 #define GPIO_TORCH_PIN     1u      /* GPIO 1 (verified rear torch LED on hardware) */
+#define PMU_ABIST_CON1     REG16(PMU_BASE + 0x0024u)
 #define PMU_CHR_CON0       REG16(PMU_BASE + 0x0A00u)
 #define PMU_CHR_CON1       REG16(PMU_BASE + 0x0A04u)
+#define PMU_CHR_CON2       REG16(PMU_BASE + 0x0A08u)
+#define PMU_CHR_CON4       REG16(PMU_BASE + 0x0A10u)
 #define PMU_CHR_CON5       REG16(PMU_BASE + 0x0A14u)
+#define PMU_CHR_CON9       REG16(PMU_BASE + 0x0A24u)
+#define PMU_CHR_CON10      REG16(PMU_BASE + 0x0A28u)
+#define PMU_CHR_CON11      REG16(PMU_BASE + 0x0A2Cu)
+#define PMU_CHR_CON12      REG16(PMU_BASE + 0x0A30u)
+#define PMU_CHR_CON15      REG16(PMU_BASE + 0x0A3Cu)
+#define PMU_STRUP_CON0     REG16(PMU_BASE + 0x0A80u)
+#define PMU_STRUP_CON1     REG16(PMU_BASE + 0x0A84u)
+#define PMU_STRUP_CON2     REG16(PMU_BASE + 0x0A88u)
+#define PMU_TEST_CON0      REG16(PMU_BASE + 0x0F00u)
 #define PMU_CHRDET_BIT     (1u << 5) /* RGS_CHRDET in PMU_CHR_CON0 (dump.bin @ 0x10004c48) */
 #define PMU_CHRDET()       ((PMU_CHR_CON0 & PMU_CHRDET_BIT) ? 1u : 0u)
 #define PMU_AUXADC_CON     REG16(PMU_BASE + 0x0094u)
@@ -147,6 +159,8 @@
 #define AUXADC_CON3        REG16(AUXADC_BASE + 0x000Cu)
 #define AUXADC_DAT(ch)     REG16(AUXADC_BASE + 0x0010u + (((uint32_t)(ch) & 0x0Fu) << 2))
 #define AUXADC_CH_VBAT     0u
+#define AUXADC_CH_ISENSE   1u
+#define AUXADC_CH_VCHR     2u
 #define EFUSE_AUXADC_CAL   REG32(0xA01C0200u)
 uint16_t auxadc_read(uint8_t ch);
 uint32_t auxadc_vbat_mv(uint16_t raw);
@@ -160,7 +174,13 @@ uint32_t auxadc_vbat_mv(uint16_t raw);
 #define RTC_TC_DOW      REG16(RTC_BASE + 0x0024u)
 #define RTC_TC_MTH      REG16(RTC_BASE + 0x0028u)
 #define RTC_TC_YEA      REG16(RTC_BASE + 0x002Cu)
+#define RTC_AL_DOW      REG16(RTC_BASE + 0x0040u)
+#define RTC_OSC32CON    REG16(RTC_BASE + 0x004Cu)
+#define RTC_POWERKEY1   REG16(RTC_BASE + 0x0050u)
+#define RTC_POWERKEY2   REG16(RTC_BASE + 0x0054u)
+#define RTC_PDN1        REG16(RTC_BASE + 0x0058u)
 #define RTC_WRTGR       REG16(RTC_BASE + 0x0074u)
+#define RTC_CON         REG16(RTC_BASE + 0x0078u)
 
 /* USB 2.0 OTG / CDC Controller (MT6261, matching fernvale-usb.h) */
 #define USB_CTRL_FADDR          REG8(USB_BASE + 0x00u)
@@ -189,10 +209,15 @@ uint32_t auxadc_vbat_mv(uint16_t raw);
 
 #define USB_EP_INCSR1_INPKTRDY     (1u << 0)
 #define USB_EP_INCSR1_FLUSHFIFO    (1u << 3)
+#define USB_EP_INCSR1_SENDSTALL    (1u << 4)
+#define USB_EP_INCSR1_SENTSTALL    (1u << 5)
 #define USB_EP_INCSR1_CLRDATATOG   (1u << 6)
+#define USB_EP_INCSR1_ABORTPKTEN   (1u << 7)
 #define USB_EP_INCSR2_MODE         (1u << 5)
 #define USB_EP_OUTCSR1_RXPKTRDY    (1u << 0)
 #define USB_EP_OUTCSR1_FLUSHFIFO   (1u << 4)
+#define USB_EP_OUTCSR1_SENDSTALL   (1u << 5)
+#define USB_EP_OUTCSR1_SENTSTALL   (1u << 6)
 #define USB_EP_OUTCSR1_CLRDATATOG  (1u << 7)
 #define USB_EP0_CSR_OUTPKTRDY      (1u << 0)
 #define USB_EP0_CSR_INPKTRDY       (1u << 1)

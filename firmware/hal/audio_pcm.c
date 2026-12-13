@@ -100,6 +100,170 @@ static uint32_t g_last_slot_tick = 0u;
 static uint16_t g_last_dsp_cursor = 0u;
 static uint8_t  g_cursor_moving = 0u;
 static uint8_t  g_custom_window = 0u;
+static uint8_t  g_dsp_booted = 0u;
+
+/* MT6261 DSP ROM-remap / patch table from dump.bin @ 0x1006584C..0x100658DC
+ * (first 2 entries go to 0x82CC0000..0x82CC001C; entries 2..6 to 0x82207704). */
+static const struct {
+    uint16_t page;
+    uint16_t addr;
+    uint16_t lo;
+    uint16_t hi;
+} dsp_patch_slots[7] = {
+    { 2u, 0x2DBEu, 0xA531u, 0x0050u },
+    { 2u, 0x352Bu, 0xA531u, 0x0051u },
+    { 0u, 0x063Cu, 0xA539u, 0x0050u },
+    { 2u, 0x36D5u, 0xA539u, 0x0051u },
+    { 0u, 0x084Bu, 0xA431u, 0x0050u },
+    { 6u, 0x1812u, 0xA431u, 0x0051u },
+    { 6u, 0x0773u, 0xA439u, 0x0050u },
+};
+
+/* Transcribed verbatim from secmain @ 0xF036CE20 + 0xF036D1A8
+ * (offsets within DSP DPRAM 0x82200000). */
+static const struct {
+    uint16_t off;
+    uint16_t val;
+} dsp_cold_init_tbl[] = {
+    { 0x744Au, 0x0001u }, { 0x744Cu, 0x0C0Cu }, { 0x744Eu, 0x2000u }, { 0x7450u, 0x00C0u },
+    { 0x7452u, 0x1A1Fu }, { 0x7454u, 0x19E6u }, { 0x7456u, 0x251Fu }, { 0x746Cu, 0x0300u },
+    { 0x743Au, 0x0000u }, { 0x7C6Au, 0x0000u }, { 0x7C78u, 0x0008u }, { 0x7C7Au, 0x5FFFu },
+    { 0x7474u, 0x01F0u }, { 0x748Au, 0x1000u }, { 0x748Cu, 0x8333u }, { 0x748Eu, 0x0280u },
+    { 0x7490u, 0x0A8Eu }, { 0x7446u, 0x009Cu }, { 0x75F2u, 0x000Au }, { 0x75CCu, 0x0000u },
+    { 0x7ADEu, 0x4200u }, { 0x75DAu, 0x0000u }, { 0x7424u, 0x0000u }, { 0x7426u, 0x0000u },
+    { 0x7428u, 0x0000u }, { 0x742Au, 0x0000u }, { 0x742Cu, 0x0000u }, { 0x742Eu, 0x0000u },
+    { 0x7AD8u, 0x0000u }, { 0x7AE4u, 0x0000u }, { 0x75CEu, 0x0000u }, { 0x75DCu, 0x9999u },
+    { 0x760Eu, 0x000Eu }, { 0x78C0u, 0x0000u }, { 0x78C2u, 0x0000u }, { 0x78C4u, 0x0000u },
+    { 0x78C6u, 0x0000u }, { 0x78D4u, 0x0000u }, { 0x78D6u, 0x0000u }, { 0x78D8u, 0x0000u },
+    { 0x78DAu, 0x0000u }, { 0x75E0u, 0x7F03u }, { 0x7402u, 0x6666u }, { 0x746Eu, 0x0040u },
+    { 0x75E6u, 0x000Fu }, { 0x75EEu, 0x0000u }, { 0x7408u, 0x0001u }, { 0x747Eu, 0x000Fu },
+    { 0x7480u, 0xFF9Du }, { 0x747Cu, 0x0114u }, { 0x7494u, 0x099Au }, { 0x7492u, 0x0300u },
+    { 0x7498u, 0x2445u }, { 0x7496u, 0x0280u }, { 0x747Au, 0x0100u }, { 0x75F8u, 0x0303u },
+    { 0x7482u, 0xFFA1u }, { 0x7484u, 0x0073u }, { 0x7478u, 0x0555u }, { 0x7476u, 0x4B00u },
+    { 0x75E4u, 0x0003u }, { 0x75F6u, 0x0008u }, { 0x7444u, 0x0706u }, { 0x749Au, 0x0000u },
+    { 0x749Cu, 0x7FFFu }, { 0x749Eu, 0x00C8u }, { 0x74A0u, 0x01ECu }, { 0x74A2u, 0x01ECu },
+    { 0x74A4u, 0x01E9u }, { 0x74A6u, 0xF423u }, { 0x74A8u, 0x7777u }, { 0x74AAu, 0x0707u },
+    { 0x74ACu, 0x8020u }, { 0x74AEu, 0x0028u }, { 0x74B0u, 0x0014u }, { 0x74B2u, 0x5050u },
+    { 0x74B4u, 0x0080u }, { 0x74B6u, 0xC353u }, { 0x74B8u, 0xC353u }, { 0x74BAu, 0x2D18u },
+    { 0x74BCu, 0x03EBu }, { 0x74BEu, 0x01C7u }, { 0x74C0u, 0x7333u }, { 0x74C2u, 0x0010u },
+    { 0x74C4u, 0xC353u }, { 0x74CCu, 0x0A99u }, { 0x74D2u, 0x008Cu }, { 0x74D4u, 0x357Fu },
+    { 0x74D6u, 0x046Au }, { 0x74D8u, 0x000Cu }, { 0x74DAu, 0x0010u }, { 0x74DCu, 0x0400u },
+    { 0x74DEu, 0x0005u }, { 0x74E0u, 0x0400u }, { 0x74E2u, 0x0007u }, { 0x74E4u, 0x0400u },
+    { 0x74E6u, 0x0804u }, { 0x74E8u, 0x5555u }, { 0x76A2u, 0x0480u }, { 0x76A0u, 0xFF8Du },
+    { 0x74C6u, 0x3F00u }, { 0x74C8u, 0x4700u }, { 0x74CAu, 0x00ECu }, { 0x74CEu, 0x2AABu },
+    { 0x74D0u, 0x1249u }, { 0x74FEu, 0x0000u }, { 0x76A6u, 0x0003u }, { 0x75DEu, 0xFFFFu },
+    /* secmain @ 0xF036D1A8 */
+    { 0x74EAu, 0x0001u }, { 0x74ECu, 0x000Eu }, { 0x74EEu, 0x1A00u }, { 0x74F0u, 0x0267u },
+    { 0x74F2u, 0x1680u }, { 0x74F4u, 0xC252u }, { 0x74F6u, 0x6404u }, { 0x74F8u, 0x0008u },
+    { 0x74FAu, 0x0303u }, { 0x74FCu, 0x2000u }, { 0x7500u, 0x0A1Fu }, { 0x750Au, 0x00AAu },
+    { 0x750Cu, 0x00D7u }, { 0x750Eu, 0xFFECu }, { 0x7510u, 0xFFE2u }, { 0x7512u, 0x012Cu },
+    { 0x7514u, 0x0168u }, { 0x7516u, 0x003Cu }, { 0x7518u, 0x0050u }, { 0x751Au, 0x0190u },
+    { 0x751Cu, 0x01E0u }, { 0x751Eu, 0x00CDu }, { 0x7520u, 0x00A0u }, { 0x7522u, 0x01F4u },
+    { 0x7524u, 0x0226u }, { 0x7526u, 0x012Cu }, { 0x7528u, 0x01F4u }, { 0x752Au, 0x157Cu },
+    { 0x752Cu, 0x0000u }, { 0x752Eu, 0x1BBCu }, { 0x7530u, 0x0000u }, { 0x7532u, 0x206Cu },
+    { 0x7534u, 0x0000u }, { 0x7536u, 0x23FFu }, { 0x7538u, 0x0014u }, { 0x753Au, 0x2572u },
+    { 0x753Cu, 0x000Au }, { 0x753Eu, 0x2727u }, { 0x7540u, 0x0004u }, { 0x7542u, 0x28ACu },
+    { 0x7544u, 0x0006u }, { 0x7546u, 0x2A02u }, { 0x7548u, 0x0008u }, { 0x754Au, 0x2AADu },
+    { 0x754Cu, 0x000Au }, { 0x754Eu, 0x2B2Bu }, { 0x7550u, 0x000Cu }, { 0x7552u, 0x2B2Bu },
+    { 0x7554u, 0x000Eu }, { 0x7556u, 0x2B2Bu }, { 0x7558u, 0x0011u }, { 0x755Au, 0x2B2Bu },
+    { 0x755Cu, 0x0014u }, { 0x755Eu, 0x1450u }, { 0x7560u, 0x0000u }, { 0x7562u, 0x16DAu },
+    { 0x7564u, 0x0000u }, { 0x7566u, 0x177Au }, { 0x7568u, 0x0000u }, { 0x756Au, 0x189Cu },
+    { 0x756Cu, 0x0000u }, { 0x756Eu, 0x1900u }, { 0x7570u, 0x0002u }, { 0x7572u, 0x19C8u },
+    { 0x7574u, 0x0004u }, { 0x7576u, 0x1AC2u }, { 0x7578u, 0x0006u }, { 0x757Au, 0x1C02u },
+    { 0x757Cu, 0x0008u }, { 0x757Eu, 0x1C70u }, { 0x7580u, 0x000Cu }, { 0x7582u, 0x1CD4u },
+    { 0x7584u, 0x0010u }, { 0x7586u, 0x1CD4u }, { 0x7588u, 0x0015u }, { 0x758Au, 0x1CD4u },
+    { 0x758Cu, 0x0019u }, { 0x758Eu, 0x1CD4u }, { 0x7590u, 0x001Fu },
+};
+
+int audio_pcm_dsp_is_booted(void) {
+    return (int)g_dsp_booted;
+}
+
+static int dsp_wait_eq16(uint32_t addr, uint16_t want, uint32_t timeout_ms) {
+#ifdef AUDIO_PCM_HOST_SIM
+    pcm_write16(addr, want);
+#endif
+    uint32_t t0 = pcm_now_ticks();
+    uint32_t ticks = timeout_ms * (GPT4_TICKS_SEC / 1000u);
+    uint32_t guard = 800000u;
+    while (pcm_read16(addr) != want) {
+        if ((uint32_t)(pcm_now_ticks() - t0) >= ticks || guard-- == 0u) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* Replicates MT6261 DSP cold-boot reset & DPRAM handshake
+ * (secmain @ 0xF027D720 -> 0xF028D164 -> 0xF028CFD6). */
+int audio_pcm_dsp_cold_boot(void) {
+    audio_pcm_afe_clock_mode(AFE_CLK_MODE_AUDIO);
+#ifndef AUDIO_PCM_HOST_SIM
+    REG32(0x83010800u) = (REG32(0x83010800u) & ~0x1F00u) | 0x0100u;
+    REG32(0x83010800u) &= ~0x2000u;
+#endif
+    /* 0xF028D164: DSP clock gate readback + hardware ROM patch slots 0..1 */
+    pcm_write16(0x82C00040u, pcm_read16(0x82C00040u));
+    pcm_write16(0x82CC0100u, 0u);
+    for (uint32_t i = 0u; i < 2u; i++) {
+        uint32_t base = 0x82CC0000u + (i << 4);
+        pcm_write16(base + 0x0u, dsp_patch_slots[i].page);
+        pcm_write16(base + 0x4u, dsp_patch_slots[i].addr);
+        pcm_write16(base + 0x8u, dsp_patch_slots[i].lo);
+        pcm_write16(base + 0xCu, dsp_patch_slots[i].hi);
+    }
+    pcm_write16(0x82CC0100u, 3u);
+
+    /* Hold DSP in reset, enable DSP 0x40 CG CLR, release reset 6->7 */
+    pcm_write16(0x83030000u, 6u);
+    pcm_write16(0x82C00020u, 0x0040u);
+    pcm_delay_ms(1u);
+    pcm_write16(0x83030000u, 7u);
+
+    /* 0xF02C6E70 DPRAM sanity probe + start handshake */
+    pcm_write16(0x82207E92u, 0x5555u);
+    pcm_write16(0x82207E94u, 0x6666u);
+    if (pcm_read16(0x82207E92u) != 0x5555u || pcm_read16(0x82207E94u) != 0x6666u) {
+        return -3;
+    }
+    pcm_write16(0x82207E92u, 0xAAAAu);
+#ifndef AUDIO_PCM_HOST_SIM
+    (void)REG32(0x8200F000u);
+#endif
+    pcm_write16(0x82207400u, 0u);
+    pcm_write16(0x82207406u, 0u);
+    pcm_write16(0x82CA0074u, 2u);
+
+    /* 0xF028CFD6 handshake phase 1: wait DSP 0x5555 */
+    if (dsp_wait_eq16(0x82207400u, 0x5555u, 100u) != 0) {
+        return -1;
+    }
+    pcm_write16(0x82207400u, 0u);
+
+    /* Write SW patch table slots 2..6 at 0x82207704 (0xF02FDFAC(0)) */
+    for (uint32_t i = 0u; i < 5u; i++) {
+        uint32_t dst = 0x82207704u + (i * 8u);
+        uint16_t hi = (uint16_t)(0xA500u | dsp_patch_slots[2u + i].page);
+        pcm_write16(dst + 0u, hi);
+        pcm_write16(dst + 2u, dsp_patch_slots[2u + i].addr);
+        pcm_write16(dst + 4u, dsp_patch_slots[2u + i].lo);
+        pcm_write16(dst + 6u, dsp_patch_slots[2u + i].hi);
+    }
+    pcm_write16(0x82207402u, 0x6666u);
+
+    /* Phase 2: wait DSP second 0x5555 before writing DPRAM audio config */
+    if (dsp_wait_eq16(0x82207400u, 0x5555u, 100u) != 0) {
+        return -2;
+    }
+    pcm_write16(0x82CA000Cu, 0u);
+    pcm_write16(0x82CA004Cu, 0x0C46u);
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(dsp_cold_init_tbl) / sizeof(dsp_cold_init_tbl[0])); i++) {
+        pcm_write16(DSP_DPRAM_BASE + (uint32_t)dsp_cold_init_tbl[i].off, dsp_cold_init_tbl[i].val);
+    }
+    pcm_write16(0x82CA000Cu, (uint16_t)(pcm_read16(0x82CA000Cu) | 0x0080u));
+    g_dsp_booted = 1u;
+    return 0;
+}
 
 /* Transcribed verbatim from dump.bin @ 0x10033D88 / secmain @ 0xF036BAC0. */
 static const uint16_t afe_clk_tbl[6][2] = {
@@ -208,7 +372,14 @@ int audio_pcm_init(uint32_t sample_rate_hz) {
     uint8_t mode = (sample_rate_hz <= 8000u) ? AFE_CLK_MODE_VOICE : AFE_CLK_MODE_AUDIO;
 
     audio_init();
-    audio_pcm_afe_clock_mode(mode);
+    if (!g_dsp_booted) {
+        (void)audio_pcm_dsp_cold_boot();
+    } else {
+        audio_pcm_afe_clock_mode(mode);
+    }
+    if (mode != AFE_CLK_MODE_AUDIO) {
+        audio_pcm_afe_clock_mode(mode);
+    }
     audio_pcm_afe_route_apply(1, 1);
 
     /* Unmute & engage AMCU/MCU AFE path (secmain @ 0xF028CA2E / 0xF0306FC4). */
@@ -465,6 +636,7 @@ void audio_pcm_sim_reset(void) {
     g_last_slot_tick = 0u;
     g_last_dsp_cursor = 0u;
     g_cursor_moving = 0u;
+    g_dsp_booted = 0u;
 }
 
 const uint16_t *audio_pcm_sim_dpram_bank(uint16_t bank) {

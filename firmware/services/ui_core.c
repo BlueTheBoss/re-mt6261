@@ -2,6 +2,15 @@
 
 #include "ui_core.h"
 
+/* Primitives and flush run from PSRAM (fast on-disk RAM) instead of
+ * uncached XIP NOR. .psram_text is copied by psram_code_load(), called
+ * first in ui_core_init() before any annotated function can run. */
+#ifdef FLASH_BUILD
+#define UIC_CODE __attribute__((section(".psram_text")))
+#else
+#define UIC_CODE
+#endif
+
 /* The kernel port provides memcpy/memset (kernel/port/mem.S); this
  * toolchain ships no libc headers, so declare them directly. */
 void *memcpy(void *dst, const void *src, size_t n);
@@ -9,6 +18,7 @@ void *memset(void *dst, int v, size_t n);
 #include "hal/lcd.h"
 #include "hal/mt6261.h"
 #include "hal/audio.h"
+#include "hal/irq.h"   /* psram_code_load() */
 
 /* ------------------------------------------------------------------ */
 /* Precomputed LUTs (spec 2.3 / 2.4)                                   */
@@ -22,7 +32,7 @@ const uint8_t UI_GAMMA_PWM_LUT[11] = {
     0, 4, 8, 18, 34, 55, 83, 116, 156, 202, 255
 };
 
-uint8_t ui_ease_out_q8(uint8_t step)
+UIC_CODE uint8_t ui_ease_out_q8(uint8_t step)
 {
     if (step > 15u) {
         step = 15u;
@@ -30,7 +40,7 @@ uint8_t ui_ease_out_q8(uint8_t step)
     return UI_EASE_OUT_Q8[step];
 }
 
-int32_t ui_lerp_q8(int32_t a, int32_t b, uint8_t q8)
+UIC_CODE int32_t ui_lerp_q8(int32_t a, int32_t b, uint8_t q8)
 {
     int64_t diff;
     if (q8 == 0u) {
@@ -60,7 +70,7 @@ static const uint16_t ui_ease_inout_q8_tab[17] = {
 };
 
 /* Interpolate a 17-sample Q8 table at elapsed_ms / dur_ms. */
-static uint16_t interp_q8_tab17(uint32_t elapsed_ms, uint16_t dur_ms,
+UIC_CODE static uint16_t interp_q8_tab17(uint32_t elapsed_ms, uint16_t dur_ms,
                                 const uint16_t tab[17])
 {
     uint32_t scaled;
@@ -83,7 +93,7 @@ static uint16_t interp_q8_tab17(uint32_t elapsed_ms, uint16_t dur_ms,
     return (uint16_t)(lo + ((hi - lo) * (int32_t)rem) / (int32_t)dur_ms);
 }
 
-uint16_t ui_ease_out_q8_ms(uint32_t elapsed_ms, uint16_t dur_ms)
+UIC_CODE uint16_t ui_ease_out_q8_ms(uint32_t elapsed_ms, uint16_t dur_ms)
 {
     uint32_t scaled;
     uint32_t idx;
@@ -109,17 +119,17 @@ uint16_t ui_ease_out_q8_ms(uint32_t elapsed_ms, uint16_t dur_ms)
     return (uint16_t)(((uint32_t)v255 * 256u + 127u) / 255u);
 }
 
-uint16_t ui_ease_inout_q8_ms(uint32_t elapsed_ms, uint16_t dur_ms)
+UIC_CODE uint16_t ui_ease_inout_q8_ms(uint32_t elapsed_ms, uint16_t dur_ms)
 {
     return interp_q8_tab17(elapsed_ms, dur_ms, ui_ease_inout_q8_tab);
 }
 
-uint16_t ui_spring_q8_ms(uint32_t elapsed_ms, uint16_t dur_ms)
+UIC_CODE uint16_t ui_spring_q8_ms(uint32_t elapsed_ms, uint16_t dur_ms)
 {
     return interp_q8_tab17(elapsed_ms, dur_ms, UI_SPRING_Q8);
 }
 
-int32_t ui_lerp_i32_q8(int32_t a, int32_t b, uint16_t q8)
+UIC_CODE int32_t ui_lerp_i32_q8(int32_t a, int32_t b, uint16_t q8)
 {
     int64_t diff;
     if (q8 == 0u) {
@@ -191,7 +201,7 @@ static int cur_theme_idx = 0;
 static bool theme_ready = false;
 
 /* Per-channel 5/6/5 blend: bg + (fg-bg)*t/3, signed integer math. */
-static uint16_t blend_rgb565_step(uint16_t bg, uint16_t fg, int32_t t)
+UIC_CODE static uint16_t blend_rgb565_step(uint16_t bg, uint16_t fg, int32_t t)
 {
     int32_t rb = (int32_t)((bg >> 11) & 0x1Fu);
     int32_t gb = (int32_t)((bg >> 5) & 0x3Fu);
@@ -207,7 +217,7 @@ static uint16_t blend_rgb565_step(uint16_t bg, uint16_t fg, int32_t t)
                       (uint16_t)(b & 0x1F));
 }
 
-static void compute_aa_lut(uint16_t from, uint16_t to, uint16_t lut[4])
+UIC_CODE static void compute_aa_lut(uint16_t from, uint16_t to, uint16_t lut[4])
 {
     lut[0] = from;
     lut[1] = blend_rgb565_step(from, to, 1);
@@ -215,7 +225,7 @@ static void compute_aa_lut(uint16_t from, uint16_t to, uint16_t lut[4])
     lut[3] = to;
 }
 
-void ui_theme_set(int idx)
+UIC_CODE void ui_theme_set(int idx)
 {
     if (idx < 0) {
         idx = 0;
@@ -230,7 +240,7 @@ void ui_theme_set(int idx)
     theme_ready = true;
 }
 
-int ui_theme_index(void)
+UIC_CODE int ui_theme_index(void)
 {
     if (!theme_ready) {
         ui_theme_set(0);
@@ -238,7 +248,7 @@ int ui_theme_index(void)
     return cur_theme_idx;
 }
 
-const ui_theme_t *ui_theme_cur(void)
+UIC_CODE const ui_theme_t *ui_theme_cur(void)
 {
     if (!theme_ready) {
         ui_theme_set(0);
@@ -258,7 +268,7 @@ static uint16_t ui_fb[128 * 160] __attribute__((section(".psram_bss"), aligned(1
 static uint16_t ui_snapshot_buf[128 * 160] __attribute__((section(".psram_bss"), aligned(16)));
 static bool fb_ready = false;
 
-void ui_ensure_fb(void)
+UIC_CODE void ui_ensure_fb(void)
 {
     if (fb_ready) {
         return;
@@ -269,13 +279,13 @@ void ui_ensure_fb(void)
     fb_ready = true;
 }
 
-uint16_t *ui_backbuffer(void)
+UIC_CODE uint16_t *ui_backbuffer(void)
 {
     ui_ensure_fb();
     return ui_fb;
 }
 
-void ui_fb_clear(uint16_t col)
+UIC_CODE void ui_fb_clear(uint16_t col)
 {
     uint32_t i;
     ui_ensure_fb();
@@ -285,20 +295,20 @@ void ui_fb_clear(uint16_t col)
     ui_mark_all_dirty();
 }
 
-void ui_snapshot_save(void)
+UIC_CODE void ui_snapshot_save(void)
 {
     ui_ensure_fb();
     memcpy(ui_snapshot_buf, ui_fb, sizeof(ui_fb));
 }
 
-void ui_snapshot_restore(void)
+UIC_CODE void ui_snapshot_restore(void)
 {
     ui_ensure_fb();
     memcpy(ui_fb, ui_snapshot_buf, sizeof(ui_fb));
     ui_mark_all_dirty();
 }
 
-void ui_snapshot_blit_offset(int16_t dx, int16_t dy)
+UIC_CODE void ui_snapshot_blit_offset(int16_t dx, int16_t dy)
 {
     int32_t x0 = (int32_t)dx;
     int32_t y0 = (int32_t)dy;
@@ -333,7 +343,7 @@ void ui_snapshot_blit_offset(int16_t dx, int16_t dy)
 static ui_rect_t clip_stack[UI_CLIP_STACK_MAX];
 static uint8_t clip_count = 0;
 
-bool ui_clip_push(ui_rect_t r)
+UIC_CODE bool ui_clip_push(ui_rect_t r)
 {
     if (clip_count >= UI_CLIP_STACK_MAX) {
         return false;
@@ -343,14 +353,14 @@ bool ui_clip_push(ui_rect_t r)
     return true;
 }
 
-void ui_clip_pop(void)
+UIC_CODE void ui_clip_pop(void)
 {
     if (clip_count > 0u) {
         clip_count--;
     }
 }
 
-ui_rect_t ui_clip_top(void)
+UIC_CODE ui_rect_t ui_clip_top(void)
 {
     ui_rect_t full;
     if (clip_count == 0u) {
@@ -366,7 +376,7 @@ ui_rect_t ui_clip_top(void)
 static int16_t view_x = 0;
 static int16_t view_y = 0;
 
-void ui_set_view_offset(int16_t x, int16_t y)
+UIC_CODE void ui_set_view_offset(int16_t x, int16_t y)
 {
     view_x = x;
     view_y = y;
@@ -379,12 +389,12 @@ void ui_set_view_offset(int16_t x, int16_t y)
 static ui_rect_t dirty_rects[UI_MAX_DIRTY_RECTS];
 static uint8_t dirty_count = 0;
 
-static int32_t rect_area_i32(ui_rect_t r)
+UIC_CODE static int32_t rect_area_i32(ui_rect_t r)
 {
     return (int32_t)r.w * (int32_t)r.h;
 }
 
-static bool rects_overlap(ui_rect_t a, ui_rect_t b)
+UIC_CODE static bool rects_overlap(ui_rect_t a, ui_rect_t b)
 {
     return ((int32_t)a.x < (int32_t)b.x + (int32_t)b.w) &&
            ((int32_t)b.x < (int32_t)a.x + (int32_t)a.w) &&
@@ -392,7 +402,7 @@ static bool rects_overlap(ui_rect_t a, ui_rect_t b)
            ((int32_t)b.y < (int32_t)a.y + (int32_t)a.h);
 }
 
-static ui_rect_t rect_union(ui_rect_t a, ui_rect_t b)
+UIC_CODE static ui_rect_t rect_union(ui_rect_t a, ui_rect_t b)
 {
     ui_rect_t u;
     int32_t x0 = (a.x < b.x) ? (int32_t)a.x : (int32_t)b.x;
@@ -408,7 +418,7 @@ static ui_rect_t rect_union(ui_rect_t a, ui_rect_t b)
     return u;
 }
 
-void ui_mark_all_dirty(void)
+UIC_CODE void ui_mark_all_dirty(void)
 {
     dirty_rects[0].x = 0;
     dirty_rects[0].y = 0;
@@ -417,7 +427,7 @@ void ui_mark_all_dirty(void)
     dirty_count = 1u;
 }
 
-void ui_mark_dirty(int16_t x, int16_t y, int16_t w, int16_t h)
+UIC_CODE void ui_mark_dirty(int16_t x, int16_t y, int16_t w, int16_t h)
 {
     int32_t x0;
     int32_t y0;
@@ -582,7 +592,7 @@ void ui_mark_dirty(int16_t x, int16_t y, int16_t w, int16_t h)
  * 0x2C RAMWR stream remains open across ui_flush_yield_hook() yields. */
 __attribute__((weak)) void ui_flush_yield_hook(void) { }
 
-static void flush_rect_yielding(ui_rect_t r)
+UIC_CODE static void flush_rect_yielding(ui_rect_t r)
 {
     int32_t rows_done = 0;
     int32_t total_rows = (int32_t)r.h;
@@ -603,7 +613,7 @@ static void flush_rect_yielding(ui_rect_t r)
     }
 }
 
-void ui_flush_dirty(void)
+UIC_CODE void ui_flush_dirty(void)
 {
     uint8_t i;
     uint8_t j;
@@ -632,17 +642,29 @@ void ui_flush_dirty(void)
     dirty_count = 0u;
 }
 
-/* Banded flush of a row range, setting the window per band so yielding
- * between bands never leaves an open 0x2C RAMWR stream. */
-static void push_rows_yielding(int32_t y0, int32_t y1)
+/* Banded flush of a row range, narrowed to the changed column span
+ * [x0,x1]. One window per band, so yielding between bands never leaves
+ * an open 0x2C RAMWR stream; the panel image is unchanged, only fewer
+ * pixels cross the serial bus. Very wide spans fall back to the full
+ * row (window-command overhead is not worth it there). */
+UIC_CODE static void push_rows_span_yielding(int32_t y0, int32_t y1, int32_t x0, int32_t x1)
 {
     int32_t y = y0;
+    if (x0 < 0) x0 = 0;
+    if (x1 >= (int32_t)UI_W) x1 = (int32_t)UI_W - 1;
+    if (x1 < x0) return;
+    if (x1 - x0 + 1 > 96) {
+        x0 = 0;
+        x1 = (int32_t)UI_W - 1;
+    }
+    int32_t w = x1 - x0 + 1;
     while (y < y1) {
         int32_t band_end = y + 32;
         if (band_end > y1) band_end = y1;
-        lcd_set_window(0, (uint16_t)y, (uint16_t)(UI_W - 1), (uint16_t)(band_end - 1));
+        lcd_set_window((uint16_t)x0, (uint16_t)y, (uint16_t)x1,
+                       (uint16_t)(band_end - 1));
         for (; y < band_end; y++) {
-            lcd_push_pixels(&ui_fb[y * UI_W], (uint32_t)UI_W);
+            lcd_push_pixels(&ui_fb[y * UI_W + x0], (uint32_t)w);
         }
         if (y < y1) {
             ui_flush_yield_hook();
@@ -650,11 +672,25 @@ static void push_rows_yielding(int32_t y0, int32_t y1)
     }
 }
 
-uint32_t ui_flush_dirty_diff(uint16_t *onscreen)
+/* Push one changed row run and update the on-screen mirror. */
+UIC_CODE static uint32_t flush_diff_run(int32_t y0, int32_t y1, int32_t x0, int32_t x1,
+                               uint16_t *onscreen)
+{
+    int32_t w = x1 - x0 + 1;
+    if (w > 96) w = (int32_t)UI_W;
+    push_rows_span_yielding(y0, y1, x0, x1);
+    memcpy(&onscreen[y0 * UI_W], &ui_fb[y0 * UI_W],
+           (size_t)(y1 - y0) * UI_W * sizeof(uint16_t));
+    return (uint32_t)(y1 - y0) * (uint32_t)w;
+}
+
+UIC_CODE uint32_t ui_flush_dirty_diff(uint16_t *onscreen)
 {
     uint32_t pushed = 0u;
     int32_t y;
     int32_t run_start = -1;
+    int32_t run_x0 = 0;
+    int32_t run_x1 = 0;
     if (onscreen == NULL) {
         return 0u;
     }
@@ -662,32 +698,40 @@ uint32_t ui_flush_dirty_diff(uint16_t *onscreen)
     for (y = 0; y < UI_H; y++) {
         const uint16_t *a = &ui_fb[y * UI_W];
         const uint16_t *b = &onscreen[y * UI_W];
-        int32_t x;
-        bool diff = false;
-        for (x = 0; x < UI_W; x++) {
-            if (a[x] != b[x]) { diff = true; break; }
+        int32_t x, x0 = -1, x1 = -1;
+        for (x = 0; x < (int32_t)UI_W; x++) {
+            if (a[x] != b[x]) {
+                if (x0 < 0) x0 = x;
+                x1 = x;
+            }
         }
-        if (diff && run_start < 0) {
-            run_start = y;
-        } else if (!diff && run_start >= 0) {
-            push_rows_yielding(run_start, y);
-            memcpy(&onscreen[run_start * UI_W], &ui_fb[run_start * UI_W],
-                   (size_t)(y - run_start) * UI_W * sizeof(uint16_t));
-            pushed += (uint32_t)(y - run_start) * (uint32_t)UI_W;
+        if (x0 >= 0) {
+            if (run_start < 0) {
+                run_start = y;
+                run_x0 = x0;
+                run_x1 = x1;
+            } else {
+                if (x0 < run_x0) run_x0 = x0;
+                if (x1 > run_x1) run_x1 = x1;
+            }
+            /* Cap a run at one band so its column span stays tight. */
+            if (y - run_start >= 31) {
+                pushed += flush_diff_run(run_start, y + 1, run_x0, run_x1, onscreen);
+                run_start = -1;
+            }
+        } else if (run_start >= 0) {
+            pushed += flush_diff_run(run_start, y, run_x0, run_x1, onscreen);
             run_start = -1;
         }
     }
     if (run_start >= 0) {
-        push_rows_yielding(run_start, UI_H);
-        memcpy(&onscreen[run_start * UI_W], &ui_fb[run_start * UI_W],
-               (size_t)(UI_H - run_start) * UI_W * sizeof(uint16_t));
-        pushed += (uint32_t)(UI_H - run_start) * (uint32_t)UI_W;
+        pushed += flush_diff_run(run_start, UI_H, run_x0, run_x1, onscreen);
     }
     dirty_count = 0u;
     return pushed;
 }
 
-bool ui_dirty_bounds(ui_rect_t *out)
+UIC_CODE bool ui_dirty_bounds(ui_rect_t *out)
 {
     ui_rect_t acc;
     uint8_t i;
@@ -702,7 +746,7 @@ bool ui_dirty_bounds(ui_rect_t *out)
     return true;
 }
 
-void ui_flush_rect(ui_rect_t r)
+UIC_CODE void ui_flush_rect(ui_rect_t r)
 {
     if (r.w <= 0 || r.h <= 0) {
         return;
@@ -718,7 +762,7 @@ void ui_flush_rect(ui_rect_t r)
     flush_rect_yielding(r);
 }
 
-void ui_clear_dirty(void)
+UIC_CODE void ui_clear_dirty(void)
 {
     dirty_count = 0u;
 }
@@ -729,7 +773,7 @@ void ui_clear_dirty(void)
 
 /* Intersect (x,y,w,h) shifted by the view offset with the clip top
  * and the screen. Returns false when nothing is visible. */
-static bool clipped_dest(int16_t x, int16_t y, int16_t w, int16_t h,
+UIC_CODE static bool clipped_dest(int16_t x, int16_t y, int16_t w, int16_t h,
                          ui_rect_t *out)
 {
     int32_t x0;
@@ -765,7 +809,7 @@ static bool clipped_dest(int16_t x, int16_t y, int16_t w, int16_t h,
 }
 
 /* Visible pixel bounds (clip intersect screen) for per-pixel primitives. */
-static void visible_bounds(int32_t *bx0, int32_t *by0, int32_t *bx1, int32_t *by1)
+UIC_CODE static void visible_bounds(int32_t *bx0, int32_t *by0, int32_t *bx1, int32_t *by1)
 {
     ui_rect_t clip = ui_clip_top();
     *bx0 = clip.x;
@@ -780,7 +824,7 @@ static void visible_bounds(int32_t *bx0, int32_t *by0, int32_t *bx1, int32_t *by
     if (*by1 < *by0) *by1 = *by0;
 }
 
-static void raw_fill(ui_rect_t r, uint16_t col)
+UIC_CODE static void raw_fill(ui_rect_t r, uint16_t col)
 {
     int32_t yy;
     int32_t xx;
@@ -793,7 +837,7 @@ static void raw_fill(ui_rect_t r, uint16_t col)
 }
 
 /* 50% blend per 5/6/5 channel: (a + b) / 2. */
-static uint16_t blend_half_rgb565(uint16_t a, uint16_t b)
+UIC_CODE static uint16_t blend_half_rgb565(uint16_t a, uint16_t b)
 {
     int32_t r = (int32_t)(((a >> 11) & 0x1Fu) + ((b >> 11) & 0x1Fu)) / 2;
     int32_t g = (int32_t)(((a >> 5) & 0x3Fu) + ((b >> 5) & 0x3Fu)) / 2;
@@ -805,7 +849,7 @@ static uint16_t blend_half_rgb565(uint16_t a, uint16_t b)
 /* Primitives                                                          */
 /* ------------------------------------------------------------------ */
 
-void ui_fill_rect(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t col)
+UIC_CODE void ui_fill_rect(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t col)
 {
     ui_rect_t d;
     if (!clipped_dest(x, y, w, h, &d)) {
@@ -818,7 +862,7 @@ void ui_fill_rect(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t col)
 
 static int16_t nb_clamp16(int32_t v);
 
-void ui_draw_chamfer_box(int16_t x, int16_t y, int16_t w, int16_t h,
+UIC_CODE void ui_draw_chamfer_box(int16_t x, int16_t y, int16_t w, int16_t h,
                          uint16_t fill, uint16_t border, uint16_t rim, bool shadow)
 {
     ui_rect_t main_dst;
@@ -877,7 +921,7 @@ void ui_draw_chamfer_box(int16_t x, int16_t y, int16_t w, int16_t h,
 /* Neobrutalist primitives (2px ink border, exposed SE shadow strips) */
 /* ------------------------------------------------------------------ */
 
-static int16_t nb_clamp16(int32_t v)
+UIC_CODE static int16_t nb_clamp16(int32_t v)
 {
     if (v > 32767) {
         return 32767;
@@ -891,7 +935,7 @@ static int16_t nb_clamp16(int32_t v)
 /* Mark a logical (pre view-offset) rect dirty in screen coords. The
  * individual fills already mark their clipped pieces; this union
  * mark keeps shadow + face + cleared strips in one pending region. */
-static void nb_mark_union(int32_t x, int32_t y, int32_t w, int32_t h)
+UIC_CODE static void nb_mark_union(int32_t x, int32_t y, int32_t w, int32_t h)
 {
     int32_t sx = x + (int32_t)view_x;
     int32_t sy = y + (int32_t)view_y;
@@ -910,7 +954,7 @@ static void nb_mark_union(int32_t x, int32_t y, int32_t w, int32_t h)
     ui_mark_dirty((int16_t)sx, (int16_t)sy, (int16_t)w, (int16_t)h);
 }
 
-void ui_draw_box_border(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t col)
+UIC_CODE void ui_draw_box_border(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t col)
 {
     if (w <= 0 || h <= 0) {
         return;
@@ -929,7 +973,7 @@ void ui_draw_box_border(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t col
     }
 }
 
-void ui_draw_card_nb(int16_t x, int16_t y, int16_t w, int16_t h,
+UIC_CODE void ui_draw_card_nb(int16_t x, int16_t y, int16_t w, int16_t h,
                      uint16_t fill, bool shadow)
 {
     const ui_theme_t *th;
@@ -974,7 +1018,7 @@ void ui_draw_card_nb(int16_t x, int16_t y, int16_t w, int16_t h,
     nb_mark_union((int32_t)x, (int32_t)y, (int32_t)w, (int32_t)h);
 }
 
-void ui_draw_card_elev(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t fill)
+UIC_CODE void ui_draw_card_elev(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t fill)
 {
     if (w <= 0 || h <= 0) {
         return;
@@ -989,7 +1033,7 @@ void ui_draw_card_elev(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t fill
     }
 }
 
-void ui_draw_button_nb(int16_t x, int16_t y, int16_t w, int16_t h,
+UIC_CODE void ui_draw_button_nb(int16_t x, int16_t y, int16_t w, int16_t h,
                        const char *label, uint8_t font_id,
                        bool focused, bool pressed)
 {
@@ -1082,7 +1126,7 @@ void ui_draw_button_nb(int16_t x, int16_t y, int16_t w, int16_t h,
     nb_mark_union((int32_t)x, (int32_t)y, (int32_t)w, (int32_t)h);
 }
 
-void ui_draw_progress_bar(int16_t x, int16_t y, int16_t w, int16_t h,
+UIC_CODE void ui_draw_progress_bar(int16_t x, int16_t y, int16_t w, int16_t h,
                           uint16_t pct_times10, uint16_t fill,
                           uint16_t track, uint16_t border)
 {
@@ -1144,7 +1188,7 @@ void ui_draw_progress_bar(int16_t x, int16_t y, int16_t w, int16_t h,
     }
 }
 
-void ui_draw_seg_bar(int16_t x, int16_t y, int16_t w, int16_t h,
+UIC_CODE void ui_draw_seg_bar(int16_t x, int16_t y, int16_t w, int16_t h,
                      uint8_t filled, uint8_t total, uint16_t on, uint16_t off)
 {
     int32_t seg_w;
@@ -1182,7 +1226,7 @@ void ui_draw_seg_bar(int16_t x, int16_t y, int16_t w, int16_t h,
     }
 }
 
-void ui_dim_bayer2x2(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t mask_col)
+UIC_CODE void ui_dim_bayer2x2(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t mask_col)
 {
     ui_rect_t d;
     int32_t sx;
@@ -1205,7 +1249,7 @@ void ui_dim_bayer2x2(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t mask_c
     ui_mark_dirty(d.x, d.y, d.w, d.h);
 }
 
-void ui_blit_1bit(int16_t x, int16_t y, uint8_t w, uint8_t h,
+UIC_CODE void ui_blit_1bit(int16_t x, int16_t y, uint8_t w, uint8_t h,
                   const uint8_t *bmp, uint16_t fg)
 {
     int32_t bx0;
@@ -1253,7 +1297,7 @@ void ui_blit_1bit(int16_t x, int16_t y, uint8_t w, uint8_t h,
     }
 }
 
-void ui_blit_2bit_aa(int16_t x, int16_t y, uint8_t w, uint8_t h,
+UIC_CODE void ui_blit_2bit_aa(int16_t x, int16_t y, uint8_t w, uint8_t h,
                      const uint8_t *bmp, const uint16_t lut[4])
 {
     int32_t bx0;
@@ -1303,7 +1347,7 @@ void ui_blit_2bit_aa(int16_t x, int16_t y, uint8_t w, uint8_t h,
     }
 }
 
-void ui_blit_2bit_centered(int16_t cx, int16_t cy, uint8_t w, uint8_t h,
+UIC_CODE void ui_blit_2bit_centered(int16_t cx, int16_t cy, uint8_t w, uint8_t h,
                             const uint8_t *packed, const uint16_t lut[4])
 {
     if (packed == NULL || lut == NULL || w == 0u || h == 0u) {
@@ -1549,7 +1593,7 @@ static const uint16_t font_hero[17][11] = {
 
 /* Lowercase folds to uppercase for MICRO/BODY; anything outside
  * printable ASCII falls back to '?'. */
-static int font_index_95(char c)
+UIC_CODE static int font_index_95(char c)
 {
     if (c >= 'a' && c <= 'z') {
         c = (char)(c - 'a' + 'A');
@@ -1560,7 +1604,7 @@ static int font_index_95(char c)
     return (int)(c - ' ');
 }
 
-static int hero_index(char c)
+UIC_CODE static int hero_index(char c)
 {
     if (c >= '0' && c <= '9') {
         return (int)(c - '0');
@@ -1576,7 +1620,7 @@ static int hero_index(char c)
     }
 }
 
-static bool hero_src_on(int idx, int32_t col, int32_t row)
+UIC_CODE static bool hero_src_on(int idx, int32_t col, int32_t row)
 {
     if (idx < 0 || col < 0 || col > 6 || row < 0 || row > 10) {
         return false;
@@ -1584,7 +1628,7 @@ static bool hero_src_on(int idx, int32_t col, int32_t row)
     return ((font_hero[idx][row] >> (10 - col)) & 1u) != 0u;
 }
 
-uint16_t ui_text_width(uint8_t font, const char *s)
+UIC_CODE uint16_t ui_text_width(uint8_t font, const char *s)
 {
     uint16_t adv;
     uint32_t width = 0u;
@@ -1608,7 +1652,7 @@ uint16_t ui_text_width(uint8_t font, const char *s)
     return (uint16_t)width;
 }
 
-static void draw_text_at(int16_t x, int16_t y, uint8_t font_id, const char *str,
+UIC_CODE static void draw_text_at(int16_t x, int16_t y, uint8_t font_id, const char *str,
                          uint16_t col, int16_t max_w)
 {
     int32_t bx0;
@@ -1766,13 +1810,13 @@ static void draw_text_at(int16_t x, int16_t y, uint8_t font_id, const char *str,
     }
 }
 
-void ui_draw_text(int16_t x, int16_t y, uint8_t font_id, const char *str,
+UIC_CODE void ui_draw_text(int16_t x, int16_t y, uint8_t font_id, const char *str,
                   uint16_t col, int16_t max_w)
 {
     draw_text_at(x, y, font_id, str, col, max_w);
 }
 
-static int32_t box_font_advance(uint8_t font_id)
+UIC_CODE static int32_t box_font_advance(uint8_t font_id)
 {
     switch (font_id) {
         case FONT_MICRO: return UI_FONT_MICRO_ADV;
@@ -1782,7 +1826,7 @@ static int32_t box_font_advance(uint8_t font_id)
     }
 }
 
-static int32_t box_font_glyph_h(uint8_t font_id)
+UIC_CODE static int32_t box_font_glyph_h(uint8_t font_id)
 {
     switch (font_id) {
         case FONT_MICRO: return 7;
@@ -1792,7 +1836,7 @@ static int32_t box_font_glyph_h(uint8_t font_id)
     }
 }
 
-void ui_fill_string_box(int16_t x, int16_t y, int16_t w, int16_t h,
+UIC_CODE void ui_fill_string_box(int16_t x, int16_t y, int16_t w, int16_t h,
                         const char *s, uint8_t font_id, uint16_t fg,
                         uint16_t bg, ui_justify_t justify, bool fill_bg)
 {
@@ -1845,17 +1889,17 @@ void ui_fill_string_box(int16_t x, int16_t y, int16_t w, int16_t h,
 
 static uint8_t anim_mode = UI_ANIM_SMOOTH;
 
-void ui_set_anim_mode(uint8_t mode)
+UIC_CODE void ui_set_anim_mode(uint8_t mode)
 {
     anim_mode = (mode > UI_ANIM_OFF) ? UI_ANIM_OFF : mode;
 }
 
-uint8_t ui_anim_mode(void)
+UIC_CODE uint8_t ui_anim_mode(void)
 {
     return anim_mode;
 }
 
-uint16_t ui_anim_ms(uint16_t spec_ms)
+UIC_CODE uint16_t ui_anim_ms(uint16_t spec_ms)
 {
     if (anim_mode == UI_ANIM_OFF) {
         return 0u;
@@ -1873,13 +1917,13 @@ uint16_t ui_anim_ms(uint16_t spec_ms)
 static uint32_t boot_start_ms = 0u;
 static bool boot_started = false;
 
-void ui_boot_begin(uint32_t now_ms)
+UIC_CODE void ui_boot_begin(uint32_t now_ms)
 {
     boot_start_ms = now_ms;
     boot_started = true;
 }
 
-uint8_t ui_boot_active(uint32_t now_ms)
+UIC_CODE uint8_t ui_boot_active(uint32_t now_ms)
 {
     uint16_t total = ui_anim_ms(1100u);
     if (!boot_started || total == 0u) {
@@ -1888,7 +1932,7 @@ uint8_t ui_boot_active(uint32_t now_ms)
     return ((now_ms - boot_start_ms) < (uint32_t)total) ? 1u : 0u;
 }
 
-uint16_t ui_boot_progress_q8(uint32_t now_ms)
+UIC_CODE uint16_t ui_boot_progress_q8(uint32_t now_ms)
 {
     uint16_t total = ui_anim_ms(1100u);
     uint32_t elapsed;
@@ -1909,7 +1953,7 @@ uint16_t ui_boot_progress_q8(uint32_t now_ms)
 /* Focus glide & press depth                                           */
 /* ------------------------------------------------------------------ */
 
-void ui_glide_start(ui_glide_t *g, int16_t from_y, int16_t to_y, uint32_t now_ms)
+UIC_CODE void ui_glide_start(ui_glide_t *g, int16_t from_y, int16_t to_y, uint32_t now_ms)
 {
     if (g == NULL) {
         return;
@@ -1921,7 +1965,7 @@ void ui_glide_start(ui_glide_t *g, int16_t from_y, int16_t to_y, uint32_t now_ms
     g->active = (g->dur_ms > 0u && from_y != to_y) ? 1u : 0u;
 }
 
-int16_t ui_glide_y(const ui_glide_t *g, uint32_t now_ms)
+UIC_CODE int16_t ui_glide_y(const ui_glide_t *g, uint32_t now_ms)
 {
     uint32_t elapsed;
     uint16_t q8;
@@ -1939,7 +1983,7 @@ int16_t ui_glide_y(const ui_glide_t *g, uint32_t now_ms)
     return nb_clamp16(ui_lerp_i32_q8((int32_t)g->from_y, (int32_t)g->to_y, q8));
 }
 
-uint8_t ui_glide_done(const ui_glide_t *g, uint32_t now_ms)
+UIC_CODE uint8_t ui_glide_done(const ui_glide_t *g, uint32_t now_ms)
 {
     if (g == NULL) {
         return 1u;
@@ -1950,7 +1994,7 @@ uint8_t ui_glide_done(const ui_glide_t *g, uint32_t now_ms)
     return ((now_ms - g->start_ms) >= (uint32_t)g->dur_ms) ? 1u : 0u;
 }
 
-uint16_t ui_press_step(uint16_t cur_q8, bool held, uint32_t dt_ms)
+UIC_CODE uint16_t ui_press_step(uint16_t cur_q8, bool held, uint32_t dt_ms)
 {
     uint32_t dt;
     if (cur_q8 > 256u) {
@@ -2004,7 +2048,7 @@ static uint8_t bl_hw_cached = 0xFFu;
 static bool bl_tick_valid = false;
 static uint32_t bl_last_ms = 0u;
 
-static void backlight_apply_hw(void)
+UIC_CODE static void backlight_apply_hw(void)
 {
     uint32_t duty = (bl_cur_duty_q8 + 128u) >> 8;
     uint8_t hw;
@@ -2022,7 +2066,7 @@ static void backlight_apply_hw(void)
     }
 }
 
-void ui_backlight_fade_to(uint8_t level_0_to_10, uint16_t duration_ms)
+UIC_CODE void ui_backlight_fade_to(uint8_t level_0_to_10, uint16_t duration_ms)
 {
     if (level_0_to_10 > 10u) {
         level_0_to_10 = 10u;
@@ -2044,7 +2088,7 @@ void ui_backlight_fade_to(uint8_t level_0_to_10, uint16_t duration_ms)
     bl_fade_active = true;
 }
 
-uint8_t ui_backlight_level(void)
+UIC_CODE uint8_t ui_backlight_level(void)
 {
     uint32_t duty;
     uint8_t best = 0u;
@@ -2071,7 +2115,7 @@ uint8_t ui_backlight_level(void)
     return best;
 }
 
-static void backlight_tick(uint32_t now_ms)
+UIC_CODE static void backlight_tick(uint32_t now_ms)
 {
     uint32_t dt = 0u;
 
@@ -2130,7 +2174,7 @@ static uint32_t fb_vibe_end_ms = 0u;
 static bool fb_sound_on = true;
 static bool fb_vibe_on = true;
 
-static bool fb_enqueue(uint16_t freq, uint16_t dur_ms, uint16_t vibe_ms)
+UIC_CODE static bool fb_enqueue(uint16_t freq, uint16_t dur_ms, uint16_t vibe_ms)
 {
     if (fb_q_count >= 8u) {
         return false; /* queue full: newest step is dropped (coalesced) */
@@ -2143,7 +2187,7 @@ static bool fb_enqueue(uint16_t freq, uint16_t dur_ms, uint16_t vibe_ms)
     return true;
 }
 
-void ui_feedback(ui_fb_t fb)
+UIC_CODE void ui_feedback(ui_fb_t fb)
 {
     switch (fb) {
         case FB_NAV:
@@ -2182,12 +2226,12 @@ void ui_feedback(ui_fb_t fb)
     }
 }
 
-void ui_fb_set_sound(bool on)
+UIC_CODE void ui_fb_set_sound(bool on)
 {
     fb_sound_on = on;
 }
 
-void ui_fb_set_vibe(bool on)
+UIC_CODE void ui_fb_set_vibe(bool on)
 {
     fb_vibe_on = on;
     if (!on && fb_vibe_active) {
@@ -2204,7 +2248,7 @@ void ui_fb_set_vibe(bool on)
  * the steps are paced by their durations instead so vibe timing and
  * sequence gaps are still honored.
  */
-void ui_feedback_tick(uint32_t now_ms)
+UIC_CODE void ui_feedback_tick(uint32_t now_ms)
 {
     fb_step_t step;
 
@@ -2249,7 +2293,7 @@ void ui_feedback_tick(uint32_t now_ms)
 /* Tick & init                                                         */
 /* ------------------------------------------------------------------ */
 
-void ui_core_tick(uint32_t now_ms)
+UIC_CODE void ui_core_tick(uint32_t now_ms)
 {
     backlight_tick(now_ms);
     ui_feedback_tick(now_ms);
@@ -2257,6 +2301,9 @@ void ui_core_tick(uint32_t now_ms)
 
 void ui_core_init(void)
 {
+#if defined(FLASH_BUILD) && defined(__arm__) && !defined(RAM_SCHED_TEST)
+    psram_code_load(); /* make .psram_text live before any UI code below */
+#endif
     ui_ensure_fb();
     ui_theme_set(0);
     clip_count = 0u;

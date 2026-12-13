@@ -15,7 +15,7 @@ int  usb_available(void);
 int  usb_getc(void);
 int  usb_rx_take_reset(void);
 void usb_printf(const char *fmt, ...);
-#if defined(FLASH_BUILD)
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
 void usb_debug_dump(void);
 #endif
 

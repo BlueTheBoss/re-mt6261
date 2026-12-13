@@ -1,0 +1,85 @@
+<!doctype html><title>Lava A3 UI Overhaul Proposal</title>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{background:#050607;color:#F2EFE6;font-family:'JetBrains Mono',monospace;margin:0}
+header{border-bottom:3px solid #FF9E2C;padding:28px 20px}
+h1{margin:0;font-size:30px;letter-spacing:1px}
+h1 .a{color:#FF9E2C}
+.sub{color:#9BA3AF;margin-top:8px;max-width:900px;line-height:1.5}
+.wrap{max-width:1320px;margin:0 auto;padding:0 20px 40px}
+h2{border-left:6px solid #FF9E2C;padding-left:10px;margin:36px 0 14px;font-size:19px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:18px}
+.card{background:#16181D;border:2px solid #000;box-shadow:4px 4px 0 #000;padding:10px}
+.card img{width:100%;image-rendering:pixelated;display:block;background:#000}
+.card h3{margin:10px 0 4px;font-size:13px;color:#FF9E2C}
+.card p{margin:0;font-size:11.5px;line-height:1.5;color:#c8cdd4}
+.ba{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+@media(max-width:760px){.ba{grid-template-columns:1fr}}
+.sw{display:flex;gap:14px;flex-wrap:wrap}
+.swatch{width:110px}
+.chip{height:42px;border:2px solid #000;box-shadow:3px 3px 0 #000}
+.swatch span{display:block;font-size:10.5px;margin-top:6px;color:#c8cdd4}
+table{border-collapse:collapse;width:100%;font-size:12px}
+th,td{border:1px solid #2A2F38;padding:7px 9px;text-align:left}
+th{color:#FF9E2C;background:#101216}
+code{color:#35D6E8}
+.note{background:#101216;border:2px solid #000;box-shadow:4px 4px 0 #000;padding:12px 14px;line-height:1.6;font-size:12.5px}
+a{color:#FF9E2C}
+footer{color:#66707c;font-size:11px;padding:20px}
+</style>
+<header><div class="wrap" style="padding-bottom:0">
+<h1>LAVA A3 <span class="a">/</span> UI OVERHAUL PROPOSAL</h1>
+<div class="sub">Refined-brutalist redesign of the <b>shell screens only</b>. The renderer
+(diff-flush PSRAM backbuffer), input FSM and power state machine are kept. All 36 screens below are
+rendered at true device geometry (128x160) by <code>render.py</code> in this folder - nothing here is
+wired into firmware yet. This page is the decision artifact: pick what to adopt, reject, or adjust.</div>
+</div></header>
+<div class="wrap">
+<h2>v2 polish pass (creative additions)</h2>
+<div class="note">
+<b>Focus language:</b> HUD corner brackets on every focused element (works without colour),
+centre softkey always accent-filled (primary-action hierarchy), letterspaced section tags.<br>
+<b>Living details:</b> strip mascot reacts to state (sleepy <code>z</code> / focused / star-eyed torch),
+blinking clock colons + charging segment-chase + food pulse in firmware (statics here),
+live EQ bars in Music, phosphor-trail persistence in Signal scope.<br>
+<b>Texture:</b> dithered edge-fade over the Home peek tiles, dithered night sky + crescent on the
+lock screen, dot-grid plot backgrounds - all via the existing Bayer/dither primitives, no gradients.<br>
+<b>Files:</b> focused long names marquee-scroll (screen 35). <b>OSD:</b> transient centre card for
+volume-style keys (screen 36). <b>Calendar:</b> weekends dimmed. Shared-element launch (app icon
+grows from tile to header) is noted for the firmware phase - needs the snapshot path, not a static mock.
+</div>
+<h2>Before / after</h2><div class="grid ba"><div class="card"><h3>BEFORE</h3><img src="../simulator/out/01_home_deck.png"><h3 style="margin-top:12px">AFTER (proposal)</h3><img src="out/02_home.png"><p>Home: deck window + 16 dots -> peek rail + n/16</p></div><div class="card"><h3>BEFORE</h3><img src="../simulator/out/11_settings.png"><h3 style="margin-top:12px">AFTER (proposal)</h3><img src="out/08_settings_display.png"><p>Settings: squeezed value -> reserved value column, pill toggles</p></div><div class="card"><h3>BEFORE</h3><img src="../simulator/out/09_files.png"><h3 style="margin-top:12px">AFTER (proposal)</h3><img src="out/11_files.png"><p>Files: clipped names -> glyphs + ~ truncation with extension</p></div><div class="card"><h3>BEFORE</h3><img src="../simulator/out/18_lock.png"><h3 style="margin-top:12px">AFTER (proposal)</h3><img src="out/06_lock.png"><p>Lock: hero clock kept, + battery context and unlock progress</p></div></div>
+<h2>Design tokens (proposal)</h2>
+<div class="note">One perfected default theme first. <code>muted</code> is lifted vs today's
+0x7BCF for the small physical panel; <code>accent2</code> cyan is reserved for telemetry
+(BAT/SD labels, heap) instead of every label. Values shown sRGB; firmware quantizes to RGB565 -
+re-check contrast on both ST7735S and GC9106.</div>
+<div class="sw" style="margin-top:14px"><div class="swatch"><div class="chip" style="background:#050607"></div><span>bg<br>#050607</span></div><div class="swatch"><div class="chip" style="background:#16181D"></div><span>surface<br>#16181D</span></div><div class="swatch"><div class="chip" style="background:#20242C"></div><span>surface2<br>#20242C</span></div><div class="swatch"><div class="chip" style="background:#F2EFE6"></div><span>fg<br>#F2EFE6</span></div><div class="swatch"><div class="chip" style="background:#9BA3AF"></div><span>muted<br>#9BA3AF</span></div><div class="swatch"><div class="chip" style="background:#FF9E2C"></div><span>accent<br>#FF9E2C</span></div><div class="swatch"><div class="chip" style="background:#35D6E8"></div><span>accent2<br>#35D6E8</span></div><div class="swatch"><div class="chip" style="background:#3ED97E"></div><span>ok<br>#3ED97E</span></div><div class="swatch"><div class="chip" style="background:#FFC53D"></div><span>warn<br>#FFC53D</span></div><div class="swatch"><div class="chip" style="background:#FF5A5A"></div><span>err<br>#FF5A5A</span></div></div>
+<h2>Interaction grammar (codified)</h2>
+<table>
+<tr><th>Key</th><th>Meaning everywhere</th><th>Notes</th></tr>
+<tr><td><code>OK</code> (centre)</td><td>Primary verb of the screen (labelled)</td><td>On Home it launches on release (kept).</td></tr>
+<tr><td><code>LSK</code></td><td>More / options</td><td>APPS on Home/launcher; OPTS in Files. Hold = quick sheet.</td></tr>
+<tr><td><code>RSK</code></td><td>Back</td><td>Home exception (torch) moves to the quick sheet: MORE.</td></tr>
+<tr><td><code>END</code></td><td>Home</td><td>Hold 1.1s = power menu (documented on Controls screen).</td></tr>
+<tr><td><code>*</code> hold / <code>#</code> hold</td><td>Lock / mute</td><td>Unlock is hold-* on lock screen; documented in-product.</td></tr>
+</table>
+<h2>Type &amp; layout rules</h2>
+<div class="note">HERO (existing digit font, full-width layouts now fit it) for clock/time on
+Home/Stopwatch/Countdown/Lock. BODY for primary row labels and values; MICRO only for tags,
+hints and secondary data. Names truncate as <code>VERYLONGNA~.TXT</code> - tilde, extension kept.
+Directories never print a 0-byte size. Focused row value columns never move.</div>
+<h2>Core flow</h2><div class="grid"><div class="card"><img src="out/01_boot.png" alt="Boot splash"><h3>Boot splash</h3><p>Emblem + segmented progress. Any key skips; Anim-Off goes straight Home.</p></div><div class="card"><img src="out/02_home.png" alt="Home (peek rail)"><h3>Home (peek rail)</h3><p>Hero clock, glance strip, neighbours peek either side of the focused app. Replaces deck+dots.</p></div><div class="card"><img src="out/03_home_countdown.png" alt="Home - countdown running"><h3>Home - countdown running</h3><p>Background countdown owns the strip; progress is a thin bar, copy stays tiny.</p></div><div class="card"><img src="out/04_home_lowbat.png" alt="Home - low-battery banner"><h3>Home - low-battery banner</h3><p>Warn/err strip under the status bar; battery icon also turns err. No modal.</p></div><div class="card"><img src="out/05_launcher.png" alt="App drawer (list)"><h3>App drawer (list)</h3><p>List-first (keypad native). Full names, icon + label, count in header, real scrollbar.</p></div><div class="card"><img src="out/06_lock.png" alt="Lock screen"><h3>Lock screen</h3><p>Hero clock (kept - best screen today), battery context pill, hold-progress segments.</p></div><div class="card"><img src="out/07_charge.png" alt="Off-charge (dead pack)"><h3>Off-charge (dead pack)</h3><p>Big battery glyph, recovery state in words, quiet hints. Press peeks 5 s, END-hold boots at 3550 mV.</p></div></div><h2>Settings</h2><div class="grid"><div class="card"><img src="out/08_settings_display.png" alt="Settings - Display"><h3>Settings - Display</h3><p>Focused row gets steppers; value never moves (no edge collision). Dim is a pill, not text.</p></div><div class="card"><img src="out/09_settings_sound.png" alt="Settings - Sound"><h3>Settings - Sound</h3><p>Toggle pills: filled = ON, outline = OFF. State readable without reading words.</p></div><div class="card"><img src="out/10_settings_diag.png" alt="Settings - Diagnostics"><h3>Settings - Diagnostics</h3><p>New subscene: debug rows out of the consumer list (32 rows -> ~24).</p></div></div><h2>Files & viewers</h2><div class="grid"><div class="card"><img src="out/11_files.png" alt="Files (SD hub)"><h3>Files (SD hub)</h3><p>Type glyphs instead of BIN/DIR text, BODY names, ~ truncation keeps extensions, dirs show no 0B.</p></div><div class="card"><img src="out/12_files_sheet.png" alt="Files action sheet"><h3>Files action sheet</h3><p>Sheet slides in/out (no snap-close). Delete is err-coloured; focus is unmistakable.</p></div><div class="card"><img src="out/13_hex.png" alt="Hex inspector"><h3>Hex inspector</h3><p>Offset + hex + page readout. MGMT: page/38 always visible, hold-# paging hinted.</p></div><div class="card"><img src="out/14_reader_list.png" alt="Reader - list"><h3>Reader - list</h3><p>Filtered .TXT browser (unchanged role; new row style).</p></div><div class="card"><img src="out/15_reader_text.png" alt="Reader - text"><h3>Reader - text</h3><p>Wrapped text, file + % in header, progress bar not a thin strip.</p></div><div class="card"><img src="out/16_music.png" alt="Music (WAV)"><h3>Music (WAV)</h3><p>List + now-playing card: state word, times, progress and volume together.</p></div><div class="card"><img src="out/17_photos.png" alt="Photos - grid"><h3>Photos - grid</h3><p>3x2 thumbnail grid replaces list scan; focus ring is 2px accent. New in working tree.</p></div><div class="card"><img src="out/18_image.png" alt="Image viewer (single)"><h3>Image viewer (single)</h3><p>Full-bleed image, filename pill, minimal chrome. HUD hidden by default.</p></div><div class="card"><img src="out/35_files_marquee.png" alt="Files - marquee focus (v2)"><h3>Files - marquee focus (v2)</h3><p>Focused long filename scrolls horizontally (shown mid-scroll) instead of staying clipped.</p></div></div><h2>Apps</h2><div class="grid"><div class="card"><img src="out/19_signal.png" alt="Signal scope"><h3>Signal scope</h3><p>VBAT scope with grid, trace + threshold, raw/filt/range readouts.</p></div><div class="card"><img src="out/20_stopwatch.png" alt="Stopwatch"><h3>Stopwatch</h3><p>Hero time, running state word, lap rows over dividers.</p></div><div class="card"><img src="out/21_calc.png" alt="Calculator"><h3>Calculator</h3><p>Expression + result separated; = key is the focused key.</p></div><div class="card"><img src="out/22_countdown.png" alt="Countdown"><h3>Countdown</h3><p>Hero remaining, preset chips, finish behaviour stated in one line.</p></div><div class="card"><img src="out/23_calendar.png" alt="Calendar"><h3>Calendar</h3><p>Today is an accent block, not just bold text. Month nav in softkeys + #.</p></div><div class="card"><img src="out/24_monitor.png" alt="System Monitor"><h3>System Monitor</h3><p>Per-task bars with peak words; heap + scheduler states in accent2/ok.</p></div><div class="card"><img src="out/25_lab.png" alt="Input Lab"><h3>Input Lab</h3><p>Last event hero, history rows, held-state always explicit.</p></div><div class="card"><img src="out/26_torch_tools.png" alt="Torch Tools"><h3>Torch Tools</h3><p>Lit-bulb hero, mode list with focused SOS, intensity segments.</p></div><div class="card"><img src="out/27_snake.png" alt="Snake (playing)"><h3>Snake (playing)</h3><p>Mid-game: body, head, food, score/best. (Current sim shot shows GAME OVER - fix script or game.)</p></div><div class="card"><img src="out/28_simon.png" alt="Simon"><h3>Simon</h3><p>Four colour quadrants; lit tile gets a fg outline; state + round in words.</p></div><div class="card"><img src="out/29_about.png" alt="About"><h3>About</h3><p>Key facts as label/value rows; Controls entry point replaces hidden-gesture folklore.</p></div><div class="card"><img src="out/30_controls.png" alt="About - Controls"><h3>About - Controls</h3><p>NEW: documents OK/LSK/RSK/END + hold-* / hold-# / hold-LSK / hold-END in-product.</p></div><div class="card"><img src="out/31_text.png" alt="Text entry (Set Time)"><h3>Text entry (Set Time)</h3><p>Hero-size entry with visible caret block and mode badge. 123 mode for time/date.</p></div></div><h2>Overlays & states</h2><div class="grid"><div class="card"><img src="out/32_quick_sheet.png" alt="Quick sheet"><h3>Quick sheet</h3><p>Over dimmed Home: torch/silent toggles, screenshot, safe-eject. Slides, does not snap.</p></div><div class="card"><img src="out/33_power_menu.png" alt="Power menu"><h3>Power menu</h3><p>Power Off in err/accent focus; Cancel last and plain. END-hold opens.</p></div><div class="card"><img src="out/34_confirm.png" alt="Confirm modal (Format SD)"><h3>Confirm modal (Format SD)</h3><p>Cancel focused by default (accent), Erase is quiet outline. Title + consequence in words.</p></div><div class="card"><img src="out/36_osd.png" alt="Volume OSD (v2)"><h3>Volume OSD (v2)</h3><p>Transient centre card for volume/on-the-fly keys; auto-dismisses, never blocks input.</p></div></div>
+<h2>If adopted: what changes in firmware</h2>
+<div class="note">
+<b>Changed:</b> <code>firmware/services/ui_shell.c</code> (draw functions for Home, Launcher,
+Settings, Files, overlays; icon bitmaps; truncation helpers), theme token data in
+<code>ui_core.c</code> (contrast lift), simulator scenario updates where navigation paths change.<br>
+<b>Unchanged:</b> <code>ui_core</code> renderer/flush/PSRAM, <code>ui_input</code> FSM + T9 engine,
+<code>ui_power</code> state machine, HAL drivers, app set and game logic. Optional follow-up
+(not in this proposal): unify Hex/Reader/Music/Photos browsers under Files open-with.
+<br><br>Generated by <code>ui_overhaul/render.py</code> - re-run after edits:
+<code>python3 ui_overhaul/render.py</code>. Serve locally: <code>python3 -m http.server --directory ui_overhaul 8000</code>
+</div>
+</div>
+<footer>Lava A3 (MT6261) - ui_overhaul proposal - not yet adopted. Current firmware shots: ../simulator/out/</footer>

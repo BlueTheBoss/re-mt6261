@@ -747,11 +747,11 @@ int main(void)
 
     printf("done: t=%ums beeps=%d dpram_writes=%u usb_capture=%u bytes "
            "range_reads=%u audio_dir_lists=%u store_c=%u store_u=%u store_d=%u "
-           "renames=%u formats=%u\n",
+           "renames=%u formats=%u lcd_px=%u\n",
            sim_now_ms, sim_beep_count, dpram_writes, sim_usb_capture_len,
            sim_range_calls, sim_dir200_lists,
            sim_store_creates, sim_store_updates, sim_store_deletes,
-           sim_renames, sim_formats);
+           sim_renames, sim_formats, sim_lcd_pixels);
     if (sim_range_calls == 0u) {
         printf("FAIL: no sd_read_clus_range() calls (HEX/Reader path not exercised)\n");
         return 1;

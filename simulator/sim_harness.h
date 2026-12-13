@@ -18,6 +18,7 @@ extern uint32_t sim_range_calls;   /* sd_read_clus_range() calls */
 extern uint32_t sim_dir200_lists;  /* sd_list_dir(200) = /AUDIO listings */
 extern uint32_t sim_store_creates, sim_store_updates, sim_store_deletes;
 extern uint32_t sim_renames, sim_formats;
+extern uint32_t sim_lcd_pixels;    /* pixels pushed over the LCD stub */
 extern char sim_rename_from[16], sim_rename_to[16];
 int sim_store_find(const char *name);      /* index in the fake card store, -1 */
 uint32_t sim_store_size(int idx);

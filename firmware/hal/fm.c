@@ -136,6 +136,7 @@ static void fm_ctrl_tune(const uint16_t *t, int mode) {
     uint16_t start;
     uint32_t n;
     if (mode == 1) {
+        r7 = t[2];          /* dump.bin @ 0x1027D702 -> b 0x1027D6C8 loads t[2] */
         start = 0x10u;
     } else {
         if (fm_reg83_hi == 0u) r7 = t[2];
@@ -202,7 +203,7 @@ int fm_init(void) {
             break;
         }
         case FM_D:
-            fm_delay(e->val);
+            fm_delay((uint32_t)e->val * 1000u);   /* walker DELAY units are ms (0x1033A83C) */
             break;
         case FM_C: {
             uint16_t cur = fspi_read(e->reg);

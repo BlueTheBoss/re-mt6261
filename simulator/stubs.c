@@ -14,12 +14,15 @@
 #include "hal/torch.h"
 #include "hal/headset.h"
 #include "hal/nor.h"
+#include "hal/pmu.h"
 #include "hal/usb_serial.h"
 #include "services/log.h"
 
 /* Globals owned by main.c in the real firmware. */
 uint32_t g_vbat_mv = 0;
 uint8_t g_charger = 0;
+uint8_t g_chg_hw_done = 0;
+void pmu_charger_stop(void) { }
 extern uint32_t sim_now_ms;
 
 uint32_t gpt4_now_ms(void) { return sim_now_ms; }
@@ -42,6 +45,7 @@ uint32_t sim_usb_capture_len = 0;
 int sim_beep_count = 0;
 uint32_t sim_range_calls = 0;       /* sd_read_clus_range() calls */
 uint32_t sim_dir200_lists = 0;      /* sd_list_dir(200) = /AUDIO listings */
+uint32_t sim_lcd_pixels = 0;        /* pixels pushed over the LCD stub */
 
 static uint16_t win_x0, win_y0, win_x1, win_y1, cur_x, cur_y;
 static uint8_t torch_state;
@@ -75,6 +79,7 @@ static void panel_put(uint16_t c)
 
 void lcd_push_pixels(const uint16_t *px, uint32_t count)
 {
+    sim_lcd_pixels += count;
     while (count--)
         panel_put(*px++);
 }
@@ -148,6 +153,8 @@ const uint8_t *lcd_font5x7_glyph(char c)
 
 /* ---------------- SD stub (fake card, root dir only) ---------------- */
 sd_info_t g_sd;
+
+void sd_boot_reset(void) { memset(&g_sd, 0, sizeof(g_sd)); }
 
 int sd_init(void)
 {

@@ -5,23 +5,38 @@
 #define USB_MODE_OUT 0
 #define USB_MODE_IN  1
 
-#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
-#define USB_RX_RING_CAP 256u
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST) && !defined(DUMP_BUILD)
+#define USB_ASYNC_TX     1
+#define USB_RX_RING_CAP  512u
+#define USB_TX_RING_CAP  1024u
+static uint8_t recv_ring[USB_RX_RING_CAP] __attribute__((section(".psram_bss"), aligned(4)));
+static uint8_t tx_ring[USB_TX_RING_CAP]   __attribute__((section(".psram_bss"), aligned(4)));
+static uint16_t tx_head = 0u;
+static uint16_t tx_tail = 0u;
+static uint16_t tx_count = 0u;
+static uint8_t  tx_pumping = 0u;
+static uint8_t  tx_need_zlp = 0u;
 #else
-#define USB_RX_RING_CAP 64u
+#define USB_ASYNC_TX     0
+#define USB_RX_RING_CAP  64u
+static uint8_t recv_ring[USB_RX_RING_CAP] __attribute__((aligned(4)));
+static int send_cur = 0;
 #endif
 
-static uint8_t recv_ring[USB_RX_RING_CAP] __attribute__((aligned(4)));
 static uint16_t rx_head = 0u;
 static uint16_t rx_tail = 0u;
 static uint16_t rx_count = 0u;
-static uint8_t rx_skip_until_nl = 0u;
-static uint8_t rx_reset_pending = 0u;
-static int send_cur = 0;
-static uint8_t tx_online = 0;
+static uint8_t  rx_skip_until_nl = 0u;
+static uint8_t  rx_reset_pending = 0u;
+static uint8_t  tx_online = 0u;
+#if USB_ASYNC_TX
+static uint8_t  tx_stalled = 0u;
+#else
+#define tx_stalled 0u
+#endif
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
-static uint32_t usb_flush_drop_cnt = 0, usb_flush_drop_bytes = 0;   /* diag: silent-loss counters (audit r3) */
-static uint32_t usb_rx_drop_cnt = 0, usb_rx_drop_bytes = 0;
+static uint32_t usb_flush_drop_cnt = 0u, usb_flush_drop_bytes = 0u;
+static uint32_t usb_rx_drop_cnt = 0u, usb_rx_drop_bytes = 0u;
 #endif
 
 uint32_t gpt4_now_ms(void) {
@@ -65,18 +80,32 @@ static void rx_ring_reset_locked(void) {
     rx_skip_until_nl = 0u;
 }
 
+static void tx_state_reset_locked(void) {
+#if USB_ASYNC_TX
+    tx_head = 0u;
+    tx_tail = 0u;
+    tx_count = 0u;
+    tx_need_zlp = 0u;
+    tx_stalled = 0u;
+#else
+    send_cur = 0;
+#endif
+}
+
 #if defined(FLASH_BUILD)
-static uint8_t usb_configured = 0;
-static uint8_t pending_addr = 0;
-static uint8_t ep0_state = 0; /* 0=IDLE, 1=TX, 2=RX_LINE_CODING */
+static uint8_t usb_configured = 0u;
+static uint8_t pending_addr = 0u;
+static uint8_t ep0_state = 0u; /* 0=IDLE, 1=TX, 2=RX_LINE_CODING */
 static const uint8_t *ep0_tx_ptr = 0;
-static uint16_t ep0_tx_rem = 0;
-static uint8_t ep0_need_zlp = 0;
+static uint16_t ep0_tx_rem = 0u;
+static uint8_t ep0_need_zlp = 0u;
 static uint8_t line_coding[7] = { 0x00, 0xC2, 0x01, 0x00, 0x00, 0x00, 0x08 }; /* 115200 8N1 */
-static uint32_t usb_rst_cnt = 0;
-static uint32_t usb_ep0_cnt = 0;
-static uint32_t usb_tx_cnt = 0;
-static uint32_t usb_rx_cnt = 0;
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+static uint32_t usb_rst_cnt = 0u;
+static uint32_t usb_ep0_cnt = 0u;
+static uint32_t usb_tx_cnt = 0u;
+static uint32_t usb_rx_cnt = 0u;
+#endif
 
 static const uint8_t dev_desc[18] = {
     18, 0x01, 0x10, 0x01, /* bLength, DEVICE, USB 1.10 */
@@ -130,35 +159,71 @@ static void usb_set_mode(uint8_t epnum, int in) {
     }
 }
 
-/* Endpoint setup (FLASH build only: RAM boot leaves enumeration to BROM) */
+static int usb_link_ready_locked(void) {
+#if defined(FLASH_BUILD)
+    return (tx_online && usb_configured && USB_CTRL_FADDR != 0u) ? 1 : 0;
+#else
+    return (tx_online && USB_CTRL_FADDR != 0u) ? 1 : 0;
+#endif
+}
+
+/* Flush both FIFOs of EP1 + EP2 cleanly (only for reset/config/clear-halt). */
+static void usb_flush_ep1_in_locked(void) {
+    USB_CTRL_INDEX = 1u;
+    USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_CLRDATATOG;
+#if USB_ASYNC_TX
+    if (USB_CTRL_EP_INCSR1 & USB_EP_INCSR1_INPKTRDY) {
+        USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_ABORTPKTEN | USB_EP_INCSR1_FLUSHFIFO;
+        if (USB_CTRL_EP_INCSR1 & USB_EP_INCSR1_INPKTRDY) {
+            USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_ABORTPKTEN | USB_EP_INCSR1_FLUSHFIFO;
+        }
+    }
+    USB_CTRL_EP_INCSR1 &= (uint8_t)~USB_EP_INCSR1_ABORTPKTEN;
+#else
+    USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_ABORTPKTEN | USB_EP_INCSR1_FLUSHFIFO;
+    USB_CTRL_EP_INCSR1 &= (uint8_t)~USB_EP_INCSR1_ABORTPKTEN;
+#endif
+}
+
 #if defined(FLASH_BUILD)
 static void usb_init_ep1(void) {
     USB_CTRL_INDEX = 1u;
     USB_CTRL_EP_INMAXP = 64u;
-    USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_FLUSHFIFO | USB_EP_INCSR1_CLRDATATOG;
-    USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_FLUSHFIFO;
+    usb_flush_ep1_in_locked();
     USB_CTRL_EP_INCSR2 = 0u;
 
     USB_CTRL_EP_OUTMAXP = 64u;
-    USB_CTRL_EP_OUTCSR1 = USB_EP_OUTCSR1_FLUSHFIFO | USB_EP_OUTCSR1_CLRDATATOG;
+    USB_CTRL_EP_OUTCSR1 = USB_EP_OUTCSR1_CLRDATATOG;
+#if USB_ASYNC_TX
+    if (USB_CTRL_EP_OUTCSR1 & USB_EP_OUTCSR1_RXPKTRDY) {
+        USB_CTRL_EP_OUTCSR1 = USB_EP_OUTCSR1_FLUSHFIFO;
+    }
+    if (USB_CTRL_EP_OUTCSR1 & USB_EP_OUTCSR1_RXPKTRDY) {
+        USB_CTRL_EP_OUTCSR1 = USB_EP_OUTCSR1_FLUSHFIFO;
+    }
+#else
     USB_CTRL_EP_OUTCSR1 = USB_EP_OUTCSR1_FLUSHFIFO;
+#endif
     USB_CTRL_EP_OUTCSR2 = 0u;
 
+#if !defined(RAM_SCHED_TEST)
     USB_CTRL_INDEX = 2u;
     USB_CTRL_EP_INMAXP = 16u;
-    USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_FLUSHFIFO | USB_EP_INCSR1_CLRDATATOG;
+    USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_CLRDATATOG;
+    if (USB_CTRL_EP_INCSR1 & USB_EP_INCSR1_INPKTRDY) {
+        USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_ABORTPKTEN | USB_EP_INCSR1_FLUSHFIFO;
+    }
+    USB_CTRL_EP_INCSR1 &= (uint8_t)~USB_EP_INCSR1_ABORTPKTEN;
     USB_CTRL_EP_INCSR2 = USB_EP_INCSR2_MODE;
+#endif
 
     usb_set_mode(1u, USB_MODE_OUT);
 }
 
-/* Full bus-reset recovery. A replug makes the host issue a USB reset; the
- * core keeps FADDR/FIFO state from the previous session, so every endpoint
- * (including EP0, which is easy to forget) must be flushed and re-armed or
- * the next GET_DESCRIPTOR is answered from a stale FIFO and enumeration
- * silently dies. */
 static void usb_bus_reset(void) {
+#if !defined(RAM_SCHED_TEST)
     usb_rst_cnt++;
+#endif
     ep0_state = 0u;
     pending_addr = 0u;
     usb_configured = 0u;
@@ -167,23 +232,21 @@ static void usb_bus_reset(void) {
     ep0_need_zlp = 0u;
 
     tx_online = 0u;
-    send_cur = 0;
+    tx_state_reset_locked();
     rx_ring_reset_locked();
     rx_reset_pending = 1u;
 
     USB_CTRL_FADDR = 0u;
 
-    /* EP0: clear any half-finished control transfer state using EP0 CSR0 bits. */
     USB_CTRL_INDEX = 0u;
     USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY | USB_EP0_CSR_SSETUPEND;
 
     usb_init_ep1();
 
-    /* Re-assert soft-connect and the full-speed power state. */
     USB_CTRL_CON |= USB_CTRL_CON_DPPULLUP | USB_CTRL_CON_NULLPKT_FIX;
-    USB_CTRL_POWER = 0x11u; /* SUSPENAB | SWRSTENAB */
+    USB_CTRL_POWER = 0x10u; /* SWRSTENAB (avoid autonomous SUSPEND during boot) */
     USB_CTRL_INTRUSBE = USB_INTRUSB_SUSPEND | USB_INTRUSB_RESUME | USB_INTRUSB_RESET;
-    USB_CTRL_INDEX = 1u;   /* EP1 invariant: usb_putc_raw assumes INDEX==1 (F6/F7) */
+    USB_CTRL_INDEX = 1u;
 }
 
 static void ep0_send_chunk(void) {
@@ -204,7 +267,7 @@ static void ep0_send_chunk(void) {
             ep0_state = 0u;
             USB_CTRL_EP_INCSR1 = USB_EP0_CSR_INPKTRDY | USB_EP0_CSR_DATAEND;
         } else {
-            if (ep0_tx_rem == 0u) ep0_need_zlp = 0u; /* next IRQ/poll sends ZLP (n==0) */
+            if (ep0_tx_rem == 0u) ep0_need_zlp = 0u;
             USB_CTRL_EP_INCSR1 = USB_EP0_CSR_INPKTRDY;
         }
     }
@@ -276,8 +339,13 @@ static void usb_ep0_service_inner(void) {
     uint8_t bmReq = req[0];
     uint8_t bReq  = req[1];
     uint16_t wVal = (uint16_t)req[2] | ((uint16_t)req[3] << 8);
+#if USB_ASYNC_TX
+    uint16_t wIdx = (uint16_t)req[4] | ((uint16_t)req[5] << 8);
+#endif
     uint16_t wLen = (uint16_t)req[6] | ((uint16_t)req[7] << 8);
+#if !defined(RAM_SCHED_TEST)
     usb_ep0_cnt++;
+#endif
 
     if ((bmReq & 0x60u) == 0x00u) {
         /* Standard Requests */
@@ -306,6 +374,7 @@ static void usb_ep0_service_inner(void) {
         } else if (bReq == 0x09u) { /* SET_CONFIGURATION */
             usb_configured = (uint8_t)(wVal & 0xFFu);
             rx_ring_reset_locked();
+            tx_state_reset_locked();
             usb_init_ep1();
             tx_online = usb_configured ? 1u : 0u;
             USB_CTRL_INDEX = 0u;
@@ -322,6 +391,27 @@ static void usb_ep0_service_inner(void) {
             USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY;
             ep0_start_tx(z2, 2u, wLen);
             return;
+#if USB_ASYNC_TX
+        } else if (bReq == 0x01u && (bmReq & 0x1Fu) == 0x02u && wVal == 0u) {
+            /* CLEAR_FEATURE(ENDPOINT_HALT) */
+            if ((wIdx & 0xFFu) == 0x81u) {
+                usb_flush_ep1_in_locked();
+                usb_set_mode(1u, USB_MODE_OUT);
+                tx_stalled = 0u;
+            } else if ((wIdx & 0xFFu) == 0x01u) {
+                USB_CTRL_INDEX = 1u;
+                USB_CTRL_EP_OUTCSR1 = USB_EP_OUTCSR1_CLRDATATOG;
+                if (USB_CTRL_EP_OUTCSR1 & USB_EP_OUTCSR1_RXPKTRDY) {
+                    USB_CTRL_EP_OUTCSR1 = USB_EP_OUTCSR1_FLUSHFIFO;
+                }
+            } else if ((wIdx & 0xFFu) == 0x82u) {
+                USB_CTRL_INDEX = 2u;
+                USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_CLRDATATOG;
+            }
+            USB_CTRL_INDEX = 0u;
+            USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY | USB_EP0_CSR_DATAEND;
+            return;
+#endif
         } else if (bReq == 0x0Bu || bReq == 0x01u || bReq == 0x03u) {
             USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY | USB_EP0_CSR_DATAEND;
             return;
@@ -337,7 +427,12 @@ static void usb_ep0_service_inner(void) {
             ep0_start_tx(line_coding, 7u, wLen);
             return;
         } else if (bReq == 0x22u) { /* SET_CONTROL_LINE_STATE */
-            tx_online = (wVal & 1u) ? 1u : 0u;   /* DTR clear parks TX */
+            tx_online = (wVal & 1u) ? (usb_configured ? 1u : 0u) : 0u;
+#if USB_ASYNC_TX
+            if (tx_online) {
+                tx_stalled = 0u;
+            }
+#endif
             USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY | USB_EP0_CSR_DATAEND;
             return;
         }
@@ -345,65 +440,14 @@ static void usb_ep0_service_inner(void) {
 
     USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY | USB_EP0_CSR_SENDSTALL;
 }
-#endif /* FLASH_BUILD */
 
-#if defined(FLASH_BUILD)
 static void usb_ep0_service(void) {
     usb_ep0_service_inner();
-    USB_CTRL_INDEX = 1u;   /* restore EP1 invariant on every exit path (F6) */
+    USB_CTRL_INDEX = 1u;
 }
-#endif
-
-static void usb_flush_locked(void) {
-    if (send_cur == 0) {
-        return;
-    }
-    if (!tx_online || USB_CTRL_FADDR == 0u) {
-        USB_CTRL_INDEX = 1u;
-        USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_FLUSHFIFO;
-        send_cur = 0;
-        return;
-    }
-
-    usb_set_mode(1u, USB_MODE_IN);
-    USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_INPKTRDY;
-
-    /* GPT4-timeboxed wait (10 ms): clock-independent across o0..o4 */
-    uint32_t t0 = GPT4_DAT;
-    uint32_t ticks = 10u * GPT4_TICKS_MS;
-    uint32_t guard = 200000u;
-    int timed_out = 1;
-    while ((uint32_t)(GPT4_DAT - t0) < ticks && guard--) {
-        if (!(USB_CTRL_EP_INCSR1 & USB_EP_INCSR1_INPKTRDY)) {
-            timed_out = 0;
-            break;
-        }
-    }
-    if (timed_out) {
-#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
-        usb_flush_drop_cnt++;
-        usb_flush_drop_bytes += (uint32_t)send_cur;
-#endif
-        USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_FLUSHFIFO;
-        tx_online = 0u;
-    } else {
-#if defined(FLASH_BUILD)
-        usb_tx_cnt += (uint32_t)send_cur;
-#endif
-    }
-
-    usb_set_mode(1u, USB_MODE_OUT);
-    send_cur = 0;
-}
-
-void usb_flush(void) {
-    uint32_t cpsr = hal_irq_save();
-    usb_flush_locked();
-    hal_irq_restore(cpsr);
-}
+#endif /* FLASH_BUILD */
 
 static void rx_rollback_partial_line_locked(void) {
-    /* Discard any incomplete trailing line after the last '\n' in recv_ring */
     uint16_t keep = 0u;
     for (uint16_t i = 0u; i < rx_count; i++) {
         uint16_t idx = (uint16_t)((rx_head + i) % USB_RX_RING_CAP);
@@ -417,7 +461,7 @@ static void rx_rollback_partial_line_locked(void) {
     rx_reset_pending = 1u;
 }
 
-static void usb_receive_packet(void) {
+static void usb_receive_packet_locked(void) {
     USB_CTRL_INDEX = 1u;
     if (!(USB_CTRL_EP_OUTCSR1 & USB_EP_OUTCSR1_RXPKTRDY)) {
         return;
@@ -449,8 +493,12 @@ static void usb_receive_packet(void) {
             rx_tail = (uint16_t)((rx_tail + 1u) % USB_RX_RING_CAP);
             rx_count++;
         }
+        /* Receiving OUT data confirms host terminal activity even without DTR. */
         tx_online = 1u;
-#if defined(FLASH_BUILD)
+#if USB_ASYNC_TX
+        tx_stalled = 0u;
+#endif
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         usb_rx_cnt += (uint32_t)cnt;
 #endif
     }
@@ -458,8 +506,7 @@ static void usb_receive_packet(void) {
     USB_CTRL_EP_OUTCSR1 = 0u;
 }
 
-void usb_service(void) {
-    uint32_t cpsr = hal_irq_save();
+static int usb_service_core_locked(void) {
     uint8_t intrusb = USB_CTRL_INTRUSB;
     (void)USB_CTRL_INTROUT;
 
@@ -467,15 +514,13 @@ void usb_service(void) {
 #if defined(FLASH_BUILD)
         usb_bus_reset();
         (void)USB_CTRL_INTRIN;
-        hal_irq_restore(cpsr);
-        return;
+        return 1;
 #else
         tx_online = 0u;
-        send_cur = 0;
+        tx_state_reset_locked();
         rx_ring_reset_locked();
         rx_reset_pending = 1u;
-        hal_irq_restore(cpsr);
-        return;
+        return 1;
 #endif
     }
     if (intrusb & USB_INTRUSB_SUSPEND) {
@@ -483,32 +528,596 @@ void usb_service(void) {
     }
     if (intrusb & USB_INTRUSB_RESUME) {
 #if defined(FLASH_BUILD)
-        if (usb_configured) tx_online = 1u;
+        if (usb_configured) {
+            tx_online = 1u;
+#if USB_ASYNC_TX
+            tx_stalled = 0u;
+#endif
+        }
+#else
+        if (USB_CTRL_FADDR != 0u) {
+            tx_online = 1u;
+        }
 #endif
     }
 
 #if defined(FLASH_BUILD)
     if (usb_configured && USB_CTRL_FADDR == 0u) {
         usb_bus_reset();
-        hal_irq_restore(cpsr);
-        return;
+        return 1;
     }
 
     (void)USB_CTRL_INTRIN;
     usb_ep0_service();
 #endif
+
     USB_CTRL_INDEX = 1u;
+#if USB_ASYNC_TX
+    for (uint8_t k = 0u; k < 8u; k++) {
+        if (!(USB_CTRL_EP_OUTCSR1 & USB_EP_OUTCSR1_RXPKTRDY)) {
+            break;
+        }
+        if ((uint16_t)(USB_RX_RING_CAP - rx_count) < 64u && k > 0u) {
+            break;
+        }
+        usb_receive_packet_locked();
+    }
+#else
     if (USB_CTRL_EP_OUTCSR1 & USB_EP_OUTCSR1_RXPKTRDY) {
-        usb_receive_packet();
+        usb_receive_packet_locked();
+    }
+#endif
+    return 0;
+}
+
+#if USB_ASYNC_TX
+/* Non-blocking single-packet pump into EP1 IN FIFO. Caller holds IRQs disabled.
+ * Returns 1 if a packet (or ZLP) was launched, 0 if HW busy, offline, or idle. */
+static int usb_tx_kick_nb_locked(void) {
+    if (!usb_link_ready_locked()) {
+        tx_head = 0u;
+        tx_tail = 0u;
+        tx_count = 0u;
+        tx_need_zlp = 0u;
+        return 0;
+    }
+
+    USB_CTRL_INDEX = 1u;
+    if (USB_CTRL_EP_INCSR1 & USB_EP_INCSR1_INPKTRDY) {
+        return 0;
+    }
+    tx_stalled = 0u;
+
+    if (tx_count == 0u) {
+        if (tx_need_zlp) {
+            usb_set_mode(1u, USB_MODE_IN);
+            USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_INPKTRDY;
+            usb_set_mode(1u, USB_MODE_OUT);
+            tx_need_zlp = 0u;
+            return 1;
+        }
+        return 0;
+    }
+
+    uint16_t n = (tx_count > 64u) ? 64u : tx_count;
+    usb_set_mode(1u, USB_MODE_IN);
+    for (uint16_t i = 0u; i < n; i++) {
+        REG8(USB_CTRL_EP1_FIFO_DB0) = tx_ring[tx_head];
+        tx_head = (uint16_t)((tx_head + 1u) % USB_TX_RING_CAP);
+    }
+    tx_count = (uint16_t)(tx_count - n);
+    USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_INPKTRDY;
+    usb_set_mode(1u, USB_MODE_OUT);
+    usb_tx_cnt += (uint32_t)n;
+    tx_need_zlp = (n == 64u && tx_count == 0u) ? 1u : 0u;
+    return 1;
+}
+
+static void usb_tx_ring_push_byte_locked(uint8_t b) {
+    if (!usb_link_ready_locked()) {
+        return;
+    }
+    if (tx_count >= USB_TX_RING_CAP) {
+        usb_flush_drop_cnt++;
+        usb_flush_drop_bytes++;
+        return;
+    }
+    tx_ring[tx_tail] = b;
+    tx_tail = (uint16_t)((tx_tail + 1u) % USB_TX_RING_CAP);
+    tx_count++;
+}
+
+/* Wait (with IRQs enabled!) for TX ring space or drain completion. */
+static void usb_tx_drain_wait(uint16_t target_free, uint32_t max_wait_ms) {
+    uint32_t t0 = GPT4_DAT;
+    uint32_t ticks = max_wait_ms * GPT4_TICKS_MS;
+    uint32_t guard = 500000u;
+
+    for (;;) {
+        uint32_t cpsr = hal_irq_save();
+        if (!usb_link_ready_locked()) {
+            hal_irq_restore(cpsr);
+            return;
+        }
+        if (target_free > 0u) {
+            if ((uint16_t)(USB_TX_RING_CAP - tx_count) >= target_free) {
+                hal_irq_restore(cpsr);
+                return;
+            }
+        } else {
+            USB_CTRL_INDEX = 1u;
+            if (tx_count == 0u && !tx_need_zlp &&
+                !(USB_CTRL_EP_INCSR1 & USB_EP_INCSR1_INPKTRDY)) {
+                tx_stalled = 0u;
+                hal_irq_restore(cpsr);
+                return;
+            }
+        }
+
+        if (!tx_pumping) {
+            tx_pumping = 1u;
+            (void)usb_service_core_locked();
+            if (usb_tx_kick_nb_locked()) {
+                t0 = GPT4_DAT; /* reset stall clock on forward progress */
+            }
+            tx_pumping = 0u;
+        }
+        hal_irq_restore(cpsr);
+
+        if ((uint32_t)(GPT4_DAT - t0) >= ticks || guard-- == 0u) {
+            uint32_t c2 = hal_irq_save();
+            tx_stalled = 1u;
+            hal_irq_restore(c2);
+            return;
+        }
+    }
+}
+
+void usb_service(void) {
+    uint32_t cpsr = hal_irq_save();
+    if (usb_service_core_locked()) {
+        hal_irq_restore(cpsr);
+        return;
+    }
+    if (!tx_pumping) {
+        tx_pumping = 1u;
+        for (uint8_t i = 0u; i < 8u; i++) {
+            if (!usb_tx_kick_nb_locked()) {
+                break;
+            }
+        }
+        tx_pumping = 0u;
     }
     hal_irq_restore(cpsr);
 }
 
+void usb_flush(void) {
+    uint32_t cpsr = hal_irq_save();
+    int ready = usb_link_ready_locked();
+    uint32_t wait_ms = tx_stalled ? 2u : 25u;
+    if (ready && !tx_pumping) {
+        tx_pumping = 1u;
+        (void)usb_tx_kick_nb_locked();
+        tx_pumping = 0u;
+    }
+    hal_irq_restore(cpsr);
+    if (ready) {
+        usb_tx_drain_wait(0u, wait_ms);
+    }
+}
+
+static void usb_tx_emit_chunk_start(uint32_t need_bytes) {
+    uint32_t cpsr = hal_irq_save();
+    int need_wait = (usb_link_ready_locked() &&
+                     !tx_pumping &&
+                     (uint16_t)(USB_TX_RING_CAP - tx_count) < need_bytes) ? 1 : 0;
+    uint32_t wait_ms = tx_stalled ? 1u : 20u;
+    hal_irq_restore(cpsr);
+    if (need_wait) {
+        usb_tx_drain_wait((uint16_t)need_bytes, wait_ms);
+    }
+}
+
+void usb_putc(char c) {
+    usb_tx_emit_chunk_start(2u);
+    uint32_t cpsr = hal_irq_save();
+    if (c == '\n') {
+        usb_tx_ring_push_byte_locked((uint8_t)'\r');
+    }
+    usb_tx_ring_push_byte_locked((uint8_t)c);
+    if (!tx_pumping) {
+        tx_pumping = 1u;
+        (void)usb_tx_kick_nb_locked();
+        tx_pumping = 0u;
+    }
+    hal_irq_restore(cpsr);
+}
+
+void usb_write_raw(const uint8_t *data, uint32_t len) {
+    uint32_t pos = 0u;
+    while (pos < len) {
+        uint32_t chunk = len - pos;
+        if (chunk > 256u) chunk = 256u;
+        usb_tx_emit_chunk_start(chunk);
+        uint32_t cpsr = hal_irq_save();
+        if (!usb_link_ready_locked()) {
+            hal_irq_restore(cpsr);
+            return;
+        }
+        for (uint32_t i = 0u; i < chunk; i++) {
+            usb_tx_ring_push_byte_locked(data[pos + i]);
+        }
+        if (!tx_pumping) {
+            tx_pumping = 1u;
+            (void)usb_tx_kick_nb_locked();
+            tx_pumping = 0u;
+        }
+        hal_irq_restore(cpsr);
+        pos += chunk;
+    }
+    usb_flush();
+}
+
+void usb_puts(const char *s) {
+    while (*s) {
+        usb_tx_emit_chunk_start(64u);
+        uint32_t cpsr = hal_irq_save();
+        if (!usb_link_ready_locked()) {
+            hal_irq_restore(cpsr);
+            return;
+        }
+        uint16_t free_sp = (uint16_t)(USB_TX_RING_CAP - tx_count);
+        while (*s && free_sp >= 2u) {
+            if (*s == '\n') {
+                usb_tx_ring_push_byte_locked((uint8_t)'\r');
+                free_sp--;
+            }
+            usb_tx_ring_push_byte_locked((uint8_t)*s++);
+            free_sp--;
+        }
+        if (free_sp < 2u && *s) {
+            /* Force drop/advance if stalled and caller still has bytes */
+            usb_tx_ring_push_byte_locked((uint8_t)*s++);
+        }
+        if (!tx_pumping) {
+            tx_pumping = 1u;
+            (void)usb_tx_kick_nb_locked();
+            tx_pumping = 0u;
+        }
+        hal_irq_restore(cpsr);
+    }
+}
+
+static void print_uint_ring_locked(uint32_t val, uint32_t base, int width, char pad, int upper) {
+    char buf[16];
+    const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    int n = 0;
+    do {
+        buf[n++] = digits[val % base];
+        val /= base;
+    } while (val != 0u && n < (int)sizeof(buf));
+
+    for (int i = n; i < width; i++) {
+        usb_tx_ring_push_byte_locked((uint8_t)pad);
+    }
+    while (n > 0) {
+        usb_tx_ring_push_byte_locked((uint8_t)buf[--n]);
+    }
+}
+
+void usb_printf(const char *fmt, ...) {
+    usb_tx_emit_chunk_start(192u);
+    uint32_t cpsr = hal_irq_save();
+    if (!usb_link_ready_locked()) {
+        hal_irq_restore(cpsr);
+        return;
+    }
+
+    va_list ap;
+    va_start(ap, fmt);
+
+    while (*fmt) {
+        if (*fmt != '%') {
+            if (*fmt == '\n') {
+                usb_tx_ring_push_byte_locked((uint8_t)'\r');
+            }
+            usb_tx_ring_push_byte_locked((uint8_t)*fmt++);
+            continue;
+        }
+        fmt++;
+        char pad = ' ';
+        int width = 0;
+        if (*fmt == '0') {
+            pad = '0';
+            fmt++;
+        }
+        while (*fmt >= '0' && *fmt <= '9') {
+            if (width < 32) width = width * 10 + (*fmt - '0');
+            fmt++;
+        }
+        if (width > 32) width = 32;
+        switch (*fmt) {
+        case 'c': {
+            char c = (char)va_arg(ap, int);
+            usb_tx_ring_push_byte_locked((uint8_t)c);
+            break;
+        }
+        case 's': {
+            const char *s = va_arg(ap, const char *);
+            if (!s) s = "(null)";
+            while (*s) {
+                if (tx_count >= USB_TX_RING_CAP) {
+                    hal_irq_restore(cpsr);
+                    usb_tx_emit_chunk_start(128u);
+                    cpsr = hal_irq_save();
+                }
+                if (*s == '\n') usb_tx_ring_push_byte_locked((uint8_t)'\r');
+                usb_tx_ring_push_byte_locked((uint8_t)*s++);
+            }
+            break;
+        }
+        case 'd': {
+            int32_t v = va_arg(ap, int32_t);
+            if (v < 0) {
+                usb_tx_ring_push_byte_locked((uint8_t)'-');
+                print_uint_ring_locked((uint32_t)(-(v + 1)) + 1u, 10u,
+                                       width > 0 ? width - 1 : 0, pad, 0);
+            } else {
+                print_uint_ring_locked((uint32_t)v, 10u, width, pad, 0);
+            }
+            break;
+        }
+        case 'u':
+            print_uint_ring_locked(va_arg(ap, uint32_t), 10u, width, pad, 0);
+            break;
+        case 'x':
+            print_uint_ring_locked(va_arg(ap, uint32_t), 16u, width, pad, 0);
+            break;
+        case 'X':
+            print_uint_ring_locked(va_arg(ap, uint32_t), 16u, width, pad, 1);
+            break;
+        case '%':
+            usb_tx_ring_push_byte_locked((uint8_t)'%');
+            break;
+        case '\0':
+            fmt--;
+            break;
+        default:
+            usb_tx_ring_push_byte_locked((uint8_t)'%');
+            usb_tx_ring_push_byte_locked((uint8_t)*fmt);
+            break;
+        }
+        fmt++;
+    }
+
+    va_end(ap);
+    if (!tx_pumping) {
+        tx_pumping = 1u;
+        (void)usb_tx_kick_nb_locked();
+        tx_pumping = 0u;
+    }
+    hal_irq_restore(cpsr);
+}
+
+#else /* !USB_ASYNC_TX: fw_ram / fw_ram_sched / fw_dump (zero extra SRAM) */
+
+static int usb_wait_in_idle_unlocked(uint32_t max_ms) {
+    uint32_t t0 = GPT4_DAT;
+    uint32_t ticks = max_ms * GPT4_TICKS_MS;
+    while ((uint32_t)(GPT4_DAT - t0) < ticks) {
+        uint32_t cpsr = hal_irq_save();
+        int ready = usb_link_ready_locked();
+        USB_CTRL_INDEX = 1u;
+        uint8_t csr1 = USB_CTRL_EP_INCSR1;
+        hal_irq_restore(cpsr);
+        if (!ready) return 0;
+        if (!(csr1 & USB_EP_INCSR1_INPKTRDY)) return 1;
+    }
+    return 0;
+}
+
+static void usb_flush_direct_locked(void) {
+    if (send_cur == 0) {
+        return;
+    }
+    if (!usb_link_ready_locked()) {
+        send_cur = 0;
+        return;
+    }
+    usb_set_mode(1u, USB_MODE_IN);
+    USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_INPKTRDY;
+    usb_set_mode(1u, USB_MODE_OUT);
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+    usb_tx_cnt += (uint32_t)send_cur;
+#endif
+    send_cur = 0;
+}
+
+static void usb_putc_direct_locked(char c, int flush_now) {
+    if (!usb_link_ready_locked()) {
+        send_cur = 0;
+        return;
+    }
+    if (send_cur == 0) {
+        USB_CTRL_INDEX = 1u;
+        uint32_t t0 = GPT4_DAT;
+        while ((USB_CTRL_EP_INCSR1 & USB_EP_INCSR1_INPKTRDY) &&
+               (uint32_t)(GPT4_DAT - t0) < (5u * GPT4_TICKS_MS)) {
+        }
+        if (USB_CTRL_EP_INCSR1 & USB_EP_INCSR1_INPKTRDY) {
+            return;
+        }
+    }
+    usb_set_mode(1u, USB_MODE_IN);
+    REG8(USB_CTRL_EP1_FIFO_DB0) = (uint8_t)c;
+    send_cur++;
+    if (flush_now || send_cur >= 64) {
+        usb_flush_direct_locked();
+    }
+}
+
+void usb_service(void) {
+    uint32_t cpsr = hal_irq_save();
+    (void)usb_service_core_locked();
+    hal_irq_restore(cpsr);
+}
+
+void usb_flush(void) {
+    uint32_t cpsr = hal_irq_save();
+    usb_flush_direct_locked();
+    hal_irq_restore(cpsr);
+    (void)usb_wait_in_idle_unlocked(10u);
+}
+
+void usb_putc(char c) {
+    (void)usb_wait_in_idle_unlocked(5u);
+    uint32_t cpsr = hal_irq_save();
+    if (c == '\n') {
+        usb_putc_direct_locked('\r', 0);
+    }
+    usb_putc_direct_locked(c, 1);
+    hal_irq_restore(cpsr);
+}
+
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+void usb_write_raw(const uint8_t *data, uint32_t len) {
+    uint32_t cpsr = hal_irq_save();
+    for (uint32_t i = 0u; i < len; i++) {
+        usb_putc_direct_locked((char)data[i], 0);
+    }
+    usb_flush_direct_locked();
+    if (len > 0u && (len % 64u) == 0u && usb_link_ready_locked()) {
+        hal_irq_restore(cpsr);
+        (void)usb_wait_in_idle_unlocked(10u);
+        cpsr = hal_irq_save();
+        if (usb_link_ready_locked()) {
+            usb_set_mode(1u, USB_MODE_IN);
+            USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_INPKTRDY;
+            usb_set_mode(1u, USB_MODE_OUT);
+        }
+    }
+    hal_irq_restore(cpsr);
+}
+#endif
+
+void usb_puts(const char *s) {
+    (void)usb_wait_in_idle_unlocked(5u);
+    uint32_t cpsr = hal_irq_save();
+    while (*s) {
+        if (*s == '\n') {
+            usb_putc_direct_locked('\r', 0);
+        }
+        usb_putc_direct_locked(*s++, 0);
+    }
+    usb_flush_direct_locked();
+    hal_irq_restore(cpsr);
+}
+
+static void print_uint_direct(uint32_t val, uint32_t base, int width, char pad, int upper) {
+    char buf[16];
+    const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    int n = 0;
+    do {
+        buf[n++] = digits[val % base];
+        val /= base;
+    } while (val != 0u && n < (int)sizeof(buf));
+
+    for (int i = n; i < width; i++) {
+        usb_putc_direct_locked(pad, 0);
+    }
+    while (n > 0) {
+        usb_putc_direct_locked(buf[--n], 0);
+    }
+}
+
+void usb_printf(const char *fmt, ...) {
+    (void)usb_wait_in_idle_unlocked(5u);
+    uint32_t cpsr = hal_irq_save();
+    va_list ap;
+    va_start(ap, fmt);
+
+    while (*fmt) {
+        if (*fmt != '%') {
+            if (*fmt == '\n') {
+                usb_putc_direct_locked('\r', 0);
+            }
+            usb_putc_direct_locked(*fmt++, 0);
+            continue;
+        }
+        fmt++;
+        char pad = ' ';
+        int width = 0;
+        if (*fmt == '0') {
+            pad = '0';
+            fmt++;
+        }
+        while (*fmt >= '0' && *fmt <= '9') {
+            if (width < 32) width = width * 10 + (*fmt - '0');
+            fmt++;
+        }
+        if (width > 32) width = 32;
+        switch (*fmt) {
+        case 'c': {
+            char c = (char)va_arg(ap, int);
+            usb_putc_direct_locked(c, 0);
+            break;
+        }
+        case 's': {
+            const char *s = va_arg(ap, const char *);
+            if (!s) s = "(null)";
+            while (*s) {
+                if (*s == '\n') usb_putc_direct_locked('\r', 0);
+                usb_putc_direct_locked(*s++, 0);
+            }
+            break;
+        }
+        case 'd': {
+            int32_t v = va_arg(ap, int32_t);
+            if (v < 0) {
+                usb_putc_direct_locked('-', 0);
+                print_uint_direct((uint32_t)(-(v + 1)) + 1u, 10u,
+                                  width > 0 ? width - 1 : 0, pad, 0);
+            } else {
+                print_uint_direct((uint32_t)v, 10u, width, pad, 0);
+            }
+            break;
+        }
+        case 'u':
+            print_uint_direct(va_arg(ap, uint32_t), 10u, width, pad, 0);
+            break;
+        case 'x':
+            print_uint_direct(va_arg(ap, uint32_t), 16u, width, pad, 0);
+            break;
+        case 'X':
+            print_uint_direct(va_arg(ap, uint32_t), 16u, width, pad, 1);
+            break;
+        case '%':
+            usb_putc_direct_locked('%', 0);
+            break;
+        case '\0':
+            fmt--;
+            break;
+        default:
+            usb_putc_direct_locked('%', 0);
+            usb_putc_direct_locked(*fmt, 0);
+            break;
+        }
+        fmt++;
+    }
+
+    va_end(ap);
+    usb_flush_direct_locked();
+    hal_irq_restore(cpsr);
+}
+#endif /* USB_ASYNC_TX */
+
 static void usb_poll(void) {
     usb_service();
+#if !USB_ASYNC_TX
     if (send_cur > 0) {
         usb_flush();
     }
+#endif
 }
 
 int usb_is_configured(void) {
@@ -528,6 +1137,13 @@ int usb_is_connected(void) {
 }
 
 void usb_serial_init(void) {
+#if USB_ASYNC_TX
+    /* recv_ring/tx_ring live in .psram_bss (0x00080000); ensure PSRAM is mapped
+     * before any early usb_service() touches the rings. */
+    if ((EMI_REMAP & 3u) != 3u) {
+        EMI_REMAP = (uint16_t)((EMI_REMAP & ~3u) | 3u);
+    }
+#endif
     CLKGATE_CTL1_CLR = CLKGATE_CTL1_USB;
     if ((GPT4_CON & 1u) == 0u) GPT4_CON = 1u;
     rx_head = 0u;
@@ -535,7 +1151,10 @@ void usb_serial_init(void) {
     rx_count = 0u;
     rx_skip_until_nl = 0u;
     rx_reset_pending = 0u;
-    send_cur = 0;
+#if USB_ASYNC_TX
+    tx_pumping = 0u;
+#endif
+    tx_state_reset_locked();
     tx_online = (USB_CTRL_FADDR != 0u) ? 1u : 0u;
 #if defined(FLASH_BUILD)
     usb_configured = 0u;
@@ -555,14 +1174,20 @@ void usb_serial_init(void) {
         USB_CTRL_RSTCTRL = 0x80u;
         USB_CTRL_RSTCTRL = 0x00u;
         USB_CTRL_FADDR = 0u;
-        USB_CTRL_POWER = 0x11u; /* SWRSTENAB | SUSPENAB */
+        USB_CTRL_POWER = 0x10u; /* SWRSTENAB */
     }
+    (void)USB_CTRL_INTROUT;
+    (void)USB_CTRL_INTRIN;
+    (void)USB_CTRL_INTRUSB;
+
+    USB_CTRL_INTROUTE = USB_INTROUTE_EP1_OUT;
+    USB_CTRL_INTRINE = USB_INTRINE_EP1_IN | USB_INTRINE_EP0;
+    usb_init_ep1();
+
     USB_CTRL_CON |= USB_CTRL_CON_DPPULLUP | USB_CTRL_CON_NULLPKT_FIX;
     USB_CTRL_INTRUSBE = USB_INTRUSB_SUSPEND | USB_INTRUSB_RESUME | USB_INTRUSB_RESET;
 #else
     USB_CTRL_CON |= USB_CTRL_CON_NULLPKT_FIX;
-#endif
-
     (void)USB_CTRL_INTROUT;
     (void)USB_CTRL_INTRIN;
     (void)USB_CTRL_INTRUSB;
@@ -572,69 +1197,13 @@ void usb_serial_init(void) {
 
     USB_CTRL_INDEX = 1u;
     USB_CTRL_EP_INMAXP = 64u;
-    USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_FLUSHFIFO;
-    USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_FLUSHFIFO;
+    usb_flush_ep1_in_locked();
     USB_CTRL_EP_INCSR2 = 0u;
-    USB_CTRL_EP_OUTMAXP = 64u; /* EP1 OUT enabled in both builds (host -> device) */
+    USB_CTRL_EP_OUTMAXP = 64u;
 
     usb_set_mode(1u, USB_MODE_OUT);
-    usb_poll();
-}
-
-static void usb_putc_raw_locked(char c, int flush_now) {
-    if (!tx_online || USB_CTRL_FADDR == 0u) {
-        return;
-    }
-    USB_CTRL_INDEX = 1u;   /* never write the EP0 FIFO by stale INDEX (F6) */
-    REG8(USB_CTRL_EP1_FIFO_DB0) = (uint8_t)c;
-    send_cur++;
-    if (flush_now || send_cur >= 64) {
-        usb_flush_locked();
-    }
-}
-
-void usb_putc(char c) {
-    uint32_t cpsr = hal_irq_save();
-    if (c == '\n') {
-        usb_putc_raw_locked('\r', 0);
-    }
-    usb_putc_raw_locked(c, 1);
-    hal_irq_restore(cpsr);
-}
-
-#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
-/* Binary-safe raw write: no '\n' expansion, packets flushed at 64 B,
- * with ZLP termination on exact 64-byte multiples. */
-void usb_write_raw(const uint8_t *data, uint32_t len) {
-    uint32_t cpsr = hal_irq_save();
-    for (uint32_t i = 0; i < len; i++) {
-        usb_putc_raw_locked((char)data[i], 0);
-    }
-    usb_flush_locked();
-    if (len > 0u && (len % 64u) == 0u && tx_online && USB_CTRL_FADDR != 0u) {
-        usb_set_mode(1u, USB_MODE_IN);
-        USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_INPKTRDY;
-        uint32_t t0 = GPT4_DAT;
-        uint32_t guard = 200000u;
-        while ((uint32_t)(GPT4_DAT - t0) < (10u * GPT4_TICKS_MS) && guard--) {
-            if (!(USB_CTRL_EP_INCSR1 & USB_EP_INCSR1_INPKTRDY)) break;
-        }
-        usb_set_mode(1u, USB_MODE_OUT);
-    }
-    hal_irq_restore(cpsr);
-}
 #endif
-
-void usb_puts(const char *s) {
-    uint32_t cpsr = hal_irq_save();
-    while (*s) {
-        if (*s == '\n') {
-            usb_putc_raw_locked('\r', 0);
-        }
-        usb_putc_raw_locked(*s++, 0);
-    }
-    usb_flush_locked();
-    hal_irq_restore(cpsr);
+    usb_poll();
 }
 
 int usb_available(void) {
@@ -671,103 +1240,7 @@ int usb_getc(void) {
     return (int)b;
 }
 
-static void print_uint(uint32_t val, uint32_t base, int width, char pad, int upper) {
-    char buf[16];
-    const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
-    int n = 0;
-    do {
-        buf[n++] = digits[val % base];
-        val /= base;
-    } while (val != 0u && n < (int)sizeof(buf));
-
-    for (int i = n; i < width; i++) {
-        usb_putc_raw_locked(pad, 0);
-    }
-    while (n > 0) {
-        usb_putc_raw_locked(buf[--n], 0);
-    }
-}
-
-void usb_printf(const char *fmt, ...) {
-    uint32_t cpsr = hal_irq_save();
-    va_list ap;
-    va_start(ap, fmt);
-
-    while (*fmt) {
-        if (*fmt != '%') {
-            if (*fmt == '\n') {
-                usb_putc_raw_locked('\r', 0);
-            }
-            usb_putc_raw_locked(*fmt++, 0);
-            continue;
-        }
-        fmt++;
-        char pad = ' ';
-        int width = 0;
-        if (*fmt == '0') {
-            pad = '0';
-            fmt++;
-        }
-        while (*fmt >= '0' && *fmt <= '9') {
-            if (width < 32) width = width * 10 + (*fmt - '0');
-            fmt++;
-        }
-        if (width > 32) width = 32;
-        switch (*fmt) {
-        case 'c': {
-            char c = (char)va_arg(ap, int);
-            usb_putc_raw_locked(c, 0);
-            break;
-        }
-        case 's': {
-            const char *s = va_arg(ap, const char *);
-            if (!s) s = "(null)";
-            while (*s) {
-                if (*s == '\n') usb_putc_raw_locked('\r', 0);
-                usb_putc_raw_locked(*s++, 0);
-            }
-            break;
-        }
-        case 'd': {
-            int32_t v = va_arg(ap, int32_t);
-            if (v < 0) {
-                usb_putc_raw_locked('-', 0);
-                print_uint((uint32_t)(-(v + 1)) + 1u, 10u,
-                           width > 0 ? width - 1 : 0, pad, 0);
-            } else {
-                print_uint((uint32_t)v, 10u, width, pad, 0);
-            }
-            break;
-        }
-        case 'u':
-            print_uint(va_arg(ap, uint32_t), 10u, width, pad, 0);
-            break;
-        case 'x':
-            print_uint(va_arg(ap, uint32_t), 16u, width, pad, 0);
-            break;
-        case 'X':
-            print_uint(va_arg(ap, uint32_t), 16u, width, pad, 1);
-            break;
-        case '%':
-            usb_putc_raw_locked('%', 0);
-            break;
-        case '\0':
-            fmt--;
-            break;
-        default:
-            usb_putc_raw_locked('%', 0);
-            usb_putc_raw_locked(*fmt, 0);
-            break;
-        }
-        fmt++;
-    }
-
-    va_end(ap);
-    usb_flush_locked();
-    hal_irq_restore(cpsr);
-}
-
-#if defined(FLASH_BUILD)
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
 void usb_debug_dump(void) {
     uint32_t cpsr = hal_irq_save();
     USB_CTRL_INDEX = 1u;
@@ -776,18 +1249,27 @@ void usb_debug_dump(void) {
     uint8_t out1 = USB_CTRL_EP_OUTCSR1;
     uint8_t cnt1 = USB_CTRL_EP_COUNT1;
     hal_irq_restore(cpsr);
-    usb_printf("USB FADDR=%02X CFG=%u TX_ON=%u CON=%08X PWR=%02X\n",
-               (uint32_t)USB_CTRL_FADDR, (uint32_t)usb_configured, (uint32_t)tx_online,
+    usb_printf("USB FADDR=%02X CFG=%u TX_ON=%u STALL=%u CON=%08X PWR=%02X\n",
+               (uint32_t)USB_CTRL_FADDR, (uint32_t)usb_configured,
+               (uint32_t)tx_online, (uint32_t)tx_stalled,
                USB_CTRL_CON, (uint32_t)USB_CTRL_POWER);
     usb_printf("USB INCSR=%02X/%02X OUTCSR=%02X CNT=%u RST=%u EP0=%u TX=%u RX=%u\n",
                (uint32_t)in1, (uint32_t)in2, (uint32_t)out1, (uint32_t)cnt1,
                usb_rst_cnt, usb_ep0_cnt, usb_tx_cnt, usb_rx_cnt);
 #if !defined(RAM_SCHED_TEST)
-    usb_printf("USBQ pend=%u ep0st=%u cur=%u rem=%d fldrop=%u/%u rxdrop=%u/%u\n",
+#if USB_ASYNC_TX
+    usb_printf("USBQ pend=%u ep0st=%u txq=%u rxq=%u fldrop=%u/%u rxdrop=%u/%u\n",
                (uint32_t)pending_addr, (uint32_t)ep0_state,
-               (uint32_t)send_cur, (int)rx_count,
+               (uint32_t)tx_count, (uint32_t)rx_count,
                usb_flush_drop_cnt, usb_flush_drop_bytes,
                usb_rx_drop_cnt, usb_rx_drop_bytes);
+#else
+    usb_printf("USBQ pend=%u ep0st=%u cur=%u rxq=%u fldrop=%u/%u rxdrop=%u/%u\n",
+               (uint32_t)pending_addr, (uint32_t)ep0_state,
+               (uint32_t)send_cur, (uint32_t)rx_count,
+               usb_flush_drop_cnt, usb_flush_drop_bytes,
+               usb_rx_drop_cnt, usb_rx_drop_bytes);
+#endif
 #endif
 }
 #endif

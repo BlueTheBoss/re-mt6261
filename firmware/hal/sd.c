@@ -112,13 +112,36 @@ static int sdc_cmd(uint8_t cmd, uint32_t arg, uint8_t resp_type, uint16_t blk_le
 #define SD_GDMA_CHAN    1u
 #define GDMA_BASE       0xA0070000u
 
-/* Stock RST pulse (MSDC_CFG bit1; 0x10037408). The proven PIO path keeps
- * its existing FIFO helper; the DMA path uses this after DATSTA classify. */
+/* Stock RST pulse (MSDC_CFG bit1; 0x10037408 holds >2 32k ticks = ~61-100us). */
 static void msdc_rst_pulse(void) {
     MSDC_CFG |= (1u << 1);
-    for (volatile uint32_t g = 0; g < 64u; g++) {
-    }
+    sd_delay_us(100u);
     MSDC_CFG &= ~(1u << 1);
+}
+
+/* Abort an incomplete/timed-out GDMA SD transfer cleanly so MSDC0 never
+ * stays wedged in SDCBUSY/FIFO-full state for subsequent PIO/DMA reads. */
+static void msdc_dma_abort(volatile uint32_t *gd) {
+    MSDC_CFG &= ~(1u << 17);
+    gd[0x18u / 4u] = 0u;
+    gd[0x20u / 4u] = 0x8000u;
+    msdc_rst_pulse();
+    msdc_clear_fifo();
+    (void)SDC_CMDSTA;
+    (void)SDC_DATSTA;
+    if ((SDC_STA & 0x01u) != 0u) {
+        uint32_t t0 = GPT4_DAT;
+        /* Stock CMD12 STOP template 0x438C (SDC_CMD_STOP | R1b | CMD12) */
+        SDC_ARG = 0u;
+        SDC_CMD = 0x438Cu;
+        while ((uint32_t)(GPT4_DAT - t0) < 10u * GPT4_TICKS_MS) {
+            if ((SDC_CMDSTA & 0x07u) != 0u) break;
+        }
+        (void)SDC_CMDSTA;
+        (void)SDC_DATSTA;
+        msdc_rst_pulse();
+        msdc_clear_fifo();
+    }
 }
 
 static int sd_read_sector_pio(uint32_t lba, uint8_t *buf512) {
@@ -173,15 +196,15 @@ static int sd_read_sector_pio(uint32_t lba, uint8_t *buf512) {
 }
 
 int sd_read_sector_dma_ex(uint32_t lba, uint8_t *buf512, uint8_t chan, uint32_t ctrl) {
-    /* Stock sequence per RE2 sddma REPORT §5.1 (read caller 0x1000EC0C,
-     * GDMA helper 0x10039DA4): ungate GDMA, BLKLEN=512, FIFOTHD,
-     * DMAEN *before* arming, GDMA chan reset + program, CMD17 (CMD16 on
-     * SDSC only), wait GDMA + DATSTA classify, then DMAEN clear and a
-     * stock RST pulse. No MSDC FIFO clear before arming (C6). */
+    /* Stock sequence per dump.bin @ 0x1000EC0C + 0x10039DA4 (Case 1,
+     * MSDC0 half-channel): ctrl=0x0004001A (MAS=4 MSDC0 DREQ | DREQ=1 |
+     * DINC=1 | 32-bit word), ungate GDMA, BLKLEN=512, FIFOTHD=1, DMAEN
+     * before arming GDMA (PGMADDR=+0x2C, COUNT=128, CON, LIMITER=0, START),
+     * then CMD17 and wait GDMA + DATSTA. */
     if (buf512 == NULL) return -1;
-    if (!g_sd.present) return -1;
+    if (g_sd.present != 1u) return -1;
     if (chan == 0u || chan > 16u) chan = SD_GDMA_CHAN;
-    if (ctrl == 0u) ctrl = 0x16u;
+    if (ctrl == 0u) ctrl = 0x0004001Au;
 
     CLKGATE_CTL1_CLR = CLKGATE_CTL1_DMA;
     uint32_t addr = g_sd.sdhc ? lba : (lba << 9);
@@ -194,17 +217,15 @@ int sd_read_sector_dma_ex(uint32_t lba, uint8_t *buf512, uint8_t chan, uint32_t 
     gd[0x20u / 4u] = 0x8000u;                           /* ack */
     gd[0x2Cu / 4u] = (uint32_t)(uintptr_t)buf512;       /* dest buffer */
     gd[0x10u / 4u] = 128u;                              /* word count */
-    gd[0x14u / 4u] = ctrl;                              /* CON */
+    gd[0x14u / 4u] = ctrl;                              /* CON (incl MAS=4) */
+    gd[0x28u / 4u] = 0u;                                /* limiter=0 (0x1003A050) */
     gd[0x18u / 4u] = 0x8000u;                           /* start */
     if (!g_sd.sdhc) {
         (void)sdc_cmd(16u, 512u, 1u, 0u, 0u);
     }
     if (sdc_cmd(17u, addr, 1u, 512u, 1u) != 0) {
         os_log("SDDMA", "c17 fail sta=%08X gdma=%08X", SDC_STA, REG32(GDMA_BASE));
-        MSDC_CFG &= ~(1u << 17);
-        gd[0x18u / 4u] = 0u;
-        gd[0x20u / 4u] = 0x8000u;
-        msdc_rst_pulse();
+        msdc_dma_abort(gd);
         return -2;
     }
     uint32_t t0 = GPT4_DAT;
@@ -213,10 +234,8 @@ int sd_read_sector_dma_ex(uint32_t lba, uint8_t *buf512, uint8_t chan, uint32_t 
            (uint32_t)(GPT4_DAT - t0) < 50u * GPT4_TICKS_MS) {
     }
     if ((REG32(GDMA_BASE) & gdma_mask) != 0u) {
-        MSDC_CFG &= ~(1u << 17);
-        gd[0x18u / 4u] = 0u;
-        gd[0x20u / 4u] = 0x8000u;
-        msdc_rst_pulse();
+        os_log("SDDMA", "gdma TO sta=%08X gd=%08X", SDC_STA, REG32(GDMA_BASE));
+        msdc_dma_abort(gd);
         return -7;
     }
     uint32_t dsta = 0u;
@@ -229,9 +248,12 @@ int sd_read_sector_dma_ex(uint32_t lba, uint8_t *buf512, uint8_t chan, uint32_t 
     else if (dsta & 0x02u) rc = -9;
     else if (dsta & 0xFCFCu) rc = -10;
     else if ((dsta & 0x01u) == 0u) rc = -12;
+    if (rc != 0) {
+        msdc_dma_abort(gd);
+        return rc;
+    }
     MSDC_CFG &= ~(1u << 17);
     msdc_rst_pulse();
-    if (rc != 0) return rc;
     while ((SDC_STA & 0x10u) != 0u &&
            (uint32_t)(GPT4_DAT - t0) < 50u * GPT4_TICKS_MS) {
     }
@@ -240,7 +262,7 @@ int sd_read_sector_dma_ex(uint32_t lba, uint8_t *buf512, uint8_t chan, uint32_t 
 
 int sd_read_sector(uint32_t lba, uint8_t *buf512) {
     if (buf512 == NULL) return -2;
-    if (!g_sd.present) return -1;
+    if (g_sd.present != 1u) return -1;
     g_sd.sta = MSDC_STA;
     /* PIO is the production path (HW-verified: mounted, files
      * listed). The DMA variant below is PARKED: arming GDMA chan2
@@ -436,25 +458,18 @@ static void sd_power_down(void) {
     CLKGATE_CTL1_SET = CLKGATE_CTL1_MSDC;
 }
 
+void sd_boot_reset(void) {
+    uint8_t *p = (uint8_t *)&g_sd;
+    for (uint32_t i = 0u; i < (uint32_t)sizeof(g_sd); i++) p[i] = 0u;
+    sd_fat_cache_lba = 0xFFFFFFFFu;
+}
+
 int sd_init(void) {
     /* sd_scratch32 lives in .psram_bss (PSRAM window at 0x00080000). */
     if ((EMI_REMAP & 3u) != 3u) {
         EMI_REMAP = (uint16_t)((EMI_REMAP & ~3u) | 3u);
     }
-    g_sd.present = 0u;
-    g_sd.mounted = 0u;
-    g_sd.sig = 0u;
-    g_sd.w0 = 0u;
-    g_sd.sdhc = 0u;
-    g_sd.err = 0u;
-    g_sd.mb_total = 0u;
-    g_sd.part_lba = 0u;
-    g_sd.fat_lba = 0u;
-    g_sd.data_lba = 0u;
-    g_sd.sec_per_clus = 0u;
-    g_sd.root_clus = 0u;
-    g_sd.file_cnt = 0u;
-    sd_fat_cache_lba = 0xFFFFFFFFu;
+    sd_boot_reset();
 
     /* 1. Un-gate MSDC0 clock + enable CLK_CONDD bit 0 (dump.bin @ 0x10010656) + VMC LDO + mux MC0 pins */
     CLKGATE_CTL1_CLR = CLKGATE_CTL1_MSDC;
@@ -535,7 +550,11 @@ int sd_init(void) {
     msdc_set_clock(64u);
     g_sd.present = 1u;
     g_sd.iocon_lo = 0u;
-    /* Try safe divider 32 first (HW-verified), falling back to 64 on failure. */
+    /* Walk from the safe divider 32 toward the fastest (2), keeping the
+     * last VERIFIED speed. Each step re-reads sector 0 and checks the
+     * 0xAA55 signature; a failing faster clock falls back one step.
+     * (The old loop started at 32 and broke on first success, so the card
+     * always stayed at 1/16 of its verified speed.) */
     {
         static const uint8_t divs[5] = {32u, 16u, 8u, 4u, 2u};
         uint8_t *sec = (uint8_t *)sd_scratch32;
@@ -544,12 +563,11 @@ int sd_init(void) {
             msdc_set_clock(divs[i]);
             if (sd_read_sector(0u, sec) == 0 && rd16(&sec[510]) == 0xAA55u) {
                 chosen = divs[i];
+            } else {
                 break;
             }
         }
-        if (chosen == 64u) {
-            msdc_set_clock(64u);
-        }
+        msdc_set_clock(chosen);
         os_log("SDCLK", "div=%u", (uint32_t)chosen);
     }
 
@@ -786,7 +804,7 @@ int sd_write_sector(uint32_t lba, const uint8_t *buf512) {
     uint32_t t0;
     uint32_t dsta;
 
-    if (!g_sd.present || buf512 == NULL) return -1;
+    if (g_sd.present != 1u || buf512 == NULL) return -1;
     t0 = GPT4_DAT;
     while ((SDC_STA & 0x01u) != 0u &&
            (uint32_t)(GPT4_DAT - t0) < 10u * GPT4_TICKS_MS) {

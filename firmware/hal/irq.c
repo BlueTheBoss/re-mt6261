@@ -194,17 +194,18 @@ extern void fault_entry(void);
 #define irq_dbg(...) ((void)0)
 #endif
 
-void irq_init(void) {
-    uint32_t saved = hal_irq_save();
-    irq_dbg("[IRQ] enter mode=%04X\n", (uint32_t)EMI_REMAP);
+/* Copy PSRAM-resident code (.psram_text) from its flash load image.
+ * Idempotent; the caller must have mapped bank 0 (or we map it here).
+ * No cache maintenance is needed: start.S disables the AHB cache and
+ * nothing re-enables it, and no instruction is fetched from
+ * .psram_text before this copy. Empty section in default builds:
+ * the loop is a no-op. */
+void psram_code_load(void) {
+    static uint8_t done = 0u;
+    if (done) return;
+    done = 1u;
     EMI_REMAP = (uint16_t)((EMI_REMAP & ~3u) | 3u);
-    irq_dbg("[IRQ] remapped mode=%04X\n", (uint32_t)EMI_REMAP);
-
-    /* PSRAM-resident code (SFI NOR write driver, .psram_text) is loaded
-     * from its flash copy now that bank 0 is mapped. Empty section in
-     * default builds: the loop is a no-op. No cache maintenance is
-     * needed: start.S disables the AHB cache and nothing re-enables it,
-     * and no instruction is fetched from .psram_text before this copy. */
+#ifndef RAM_SCHED_TEST
     {
         extern uint32_t _psram_text_load, _psram_text_start, _psram_text_end;
         uint32_t *src = &_psram_text_load;
@@ -213,6 +214,18 @@ void irq_init(void) {
             *dst++ = *src++;
         }
     }
+#endif
+}
+
+void irq_init(void) {
+    uint32_t saved = hal_irq_save();
+    irq_dbg("[IRQ] enter mode=%04X\n", (uint32_t)EMI_REMAP);
+    EMI_REMAP = (uint16_t)((EMI_REMAP & ~3u) | 3u);
+    irq_dbg("[IRQ] remapped mode=%04X\n", (uint32_t)EMI_REMAP);
+
+#ifndef RAM_SCHED_TEST
+    psram_code_load();
+#endif
 
     uint32_t vec_addr = 0u;
     __asm__ volatile("" : "+r"(vec_addr));

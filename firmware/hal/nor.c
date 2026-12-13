@@ -2,8 +2,9 @@
 #include "hal/mt6261.h"
 #include <stddef.h>
 
-/* SPI NOR seam: XIP reads are safe anywhere; writes are disabled
- * pending the SFI erase/program probe (must run from SRAM). */
+/* SPI NOR seam: XIP reads are safe anywhere. Writes (erase/program)
+ * live in the SFI driver below (NOR_WRITE_ENABLE, PSRAM-resident);
+ * default builds keep them disabled (-1) until HW-proven. */
 
 #ifdef NOR_HOST_TEST
 /* Host regression test (tools/test_ftl_reader.c) supplies the image. */
@@ -24,10 +25,6 @@ int nor_read(uint32_t off, void *buf, uint32_t len) {
     }
     return 0;
 #endif
-}
-
-uint32_t nor_jedec(void) {
-    return 0u;   /* SFI probe not yet implemented */
 }
 
 static int nor_in_pool(uint32_t off, uint32_t len) {
@@ -198,16 +195,47 @@ SFI_CODE static int sfi_ensure_init(void) {
     sfi_ready = 1u;
     return 0;
 }
+
+/* JEDEC ID via SFI MAC read (cmd 0x9F, 3 data bytes: EF 70 16 on the
+ * fitted Winbond part). GRAM word0 = cmd | id0<<8 | id1<<16 | id2<<24. */
+SFI_CODE uint32_t nor_jedec(void) {
+    uint8_t cmd = 0x9Fu;
+    uint32_t w;
+    uint32_t cpsr;
+    if (sfi_ensure_init() != 0) return 0u;
+    cpsr = hal_irq_save();
+    if (sfi_xfer(&cmd, 1u, 3u) != 0) {
+        hal_irq_restore(cpsr);
+        return 0u;
+    }
+    hal_irq_restore(cpsr);
+    w = SFI_GRAM[0];
+    return (((w >> 8) & 0xFFu) << 16) | (((w >> 16) & 0xFFu) << 8) |
+           ((w >> 24) & 0xFFu);
+}
 #endif /* NOR_WRITE_ENABLE */
+
+#ifndef NOR_WRITE_ENABLE
+#define NOR_WRITE_ENABLE 0
+#endif
+#if !NOR_WRITE_ENABLE
+uint32_t nor_jedec(void) {
+    return 0u;   /* write driver disabled (make NOR_WRITE=1) */
+}
+#endif
 
 int nor_sector_erase(uint32_t off) {
     /* Range-check + 4 KB sector alignment check. */
     if ((off & 0xFFFu) != 0u || !nor_in_pool(off, 0x1000u)) return -2;
 #if NOR_WRITE_ENABLE
-    if (sfi_ensure_init() != 0) return -1;
-    if (sfi_wren() != 0) return -1;
-    if (sfi_cmd_addr(SFI_OP_ERASE4K, off) != 0) return -1;
-    return sfi_wait_ready();
+    uint32_t cpsr = hal_irq_save();
+    int rc = -1;
+    if (sfi_ensure_init() == 0 && sfi_wren() == 0 &&
+        sfi_cmd_addr(SFI_OP_ERASE4K, off) == 0) {
+        rc = sfi_wait_ready();
+    }
+    hal_irq_restore(cpsr);
+    return rc;
 #else
     return -1;   /* disabled: see NOR_WRITE_ENABLE above */
 #endif
@@ -218,18 +246,24 @@ int nor_program(uint32_t off, const void *buf, uint32_t len) {
 #if NOR_WRITE_ENABLE
     const uint8_t *p = (const uint8_t *)buf;
     uint32_t done = 0u;
-    if (sfi_ensure_init() != 0) return -1;
+    uint32_t cpsr = hal_irq_save();
+    int rc = -1;
+    if (sfi_ensure_init() != 0) goto out;
     while (done < len) {
         uint32_t a = off + done;
         uint32_t room = 256u - (a & 255u);
         uint32_t n = len - done;
         if (n > room) n = room;
-        if (sfi_wren() != 0) return -1;
-        if (sfi_program_page(a, p + done, n) != 0) return -1;
-        if (sfi_wait_ready() != 0) return -1;
+        if (sfi_wren() != 0 || sfi_program_page(a, p + done, n) != 0 ||
+            sfi_wait_ready() != 0) {
+            goto out;
+        }
         done += n;
     }
-    return 0;
+    rc = 0;
+out:
+    hal_irq_restore(cpsr);
+    return rc;
 #else
     return -1;   /* disabled: see NOR_WRITE_ENABLE above */
 #endif

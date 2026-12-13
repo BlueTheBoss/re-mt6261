@@ -46,6 +46,7 @@ typedef struct {
 
 extern sd_info_t g_sd;
 
+void sd_boot_reset(void);
 int sd_init(void);
 int sd_read_sector(uint32_t lba, uint8_t *buf512);
 int sd_read_sector_dma_ex(uint32_t lba, uint8_t *buf512, uint8_t chan, uint32_t ctrl);

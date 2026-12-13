@@ -13,6 +13,11 @@ LD_RWX_FLAG := $(shell $(LD) --help 2>/dev/null | grep -q -- '--no-warn-rwx-segm
 # sags during these operations.  Sources include their layer explicitly
 # ("hal/lcd.h"), so the only include root is the firmware directory itself.
 CFLAGS  := -march=armv5te -mthumb -mthumb-interwork -Os -flto -Wall -Wextra -ffreestanding -nostdlib -fno-builtin -I. -Ikernel/include
+# Flash (XIP) images get -O2: the slot has ~2 MB spare and uncached XIP
+# makes instruction count matter. The 10 KB SRAM bring-up images stay
+# -Os (they overflow at -O2); RAM-sched appends -Oz.
+# -fno-strict-aliasing: the HAL does register/pointer casts.
+FLASH_CFLAGS := $(CFLAGS) -O2 -fno-strict-aliasing
 RAM_CFLAGS := $(CFLAGS)
 LDFLAGS := -nostdlib -lgcc -flto $(LD_RWX_FLAG)
 RAM_LDFLAGS := $(LDFLAGS)
@@ -29,10 +34,10 @@ RAM_SRCS := boot/start.S hal/usb_serial.c hal/lcd.c hal/torch.c hal/nor.c main.c
 
 # Layer 3 HAL + Layer 4 services + FreeRTOS kernel (flash build).
 FLASH_SRCS := $(RAM_SRCS) \
-              hal/headset.c \
+              hal/pmu.c hal/headset.c \
               hal/keypad.c hal/i2c.c hal/btif.c hal/fm.c \
               hal/sd.c hal/audio.c hal/audio_pcm.c hal/irq.c services/log.c services/lapdm.c \
-              services/audio_wav.c \
+              services/audio_wav.c services/inflate.c services/img_dec.c \
               services/ui_core.c services/ui_input.c services/ui_power.c services/ui_shell.c \
               kernel/port/port.c kernel/port/port_arm.S kernel/port/mem.S kernel/tasks.c kernel/queue.c kernel/semaphore.c
 
@@ -46,7 +51,7 @@ RAM_SCHED_CFLAGS := $(CFLAGS) -DFLASH_BUILD -DRAM_SCHED_TEST -DENABLE_SCHEDULER 
 # that streams the LZMA preset-dict history buffer over USB. Not in `all`.
 DUMP_SRCS := boot/start.S hal/usb_serial.c dump_main.c
 
-.PHONY: all clean check-layers test-lfn test-cfg test-ftl
+.PHONY: all clean check-layers test-lfn test-cfg test-ftl test-img
 
 HOSTCC ?= gcc
 # Host unit test for the LFN assembler (hal/fat_lfn.h) -- runs on the PC,
@@ -66,6 +71,11 @@ test-ftl: | build
 	$(HOSTCC) -std=c99 -Wall -Wextra -DFLASH_BUILD -DNOR_HOST_TEST -I. \
 		tools/test_ftl_reader.c hal/nor.c -o build/test_ftl_reader
 	./build/test_ftl_reader ../dump.bin
+
+test-img: | build
+	$(HOSTCC) -std=c99 -Wall -Wextra -I. tools/test_img_dec.c \
+		services/inflate.c services/img_dec.c -o build/test_img_dec
+	./build/test_img_dec
 
 all: check-layers build/fw_ram.bin build/fw_flash_gfh.bin
 
@@ -88,7 +98,7 @@ build/fw_ram_sched.bin: build/fw_ram_sched.elf
 	$(OBJCOPY) -O binary $< $@
 
 build/fw_flash.elf: $(FLASH_SRCS) boot/flash.ld | build
-	$(CC) $(CFLAGS) -DFLASH_BUILD -DENABLE_SCHEDULER -T boot/flash.ld $(FLASH_SRCS) -o $@ $(LDFLAGS)
+	$(CC) $(FLASH_CFLAGS) -DFLASH_BUILD -DENABLE_SCHEDULER -T boot/flash.ld $(FLASH_SRCS) -o $@ $(LDFLAGS)
 
 # Retained fallback: pre-scheduler superloop image (same sources, no define).
 build/fw_superloop.elf: $(FLASH_SRCS) boot/flash.ld | build
@@ -107,7 +117,7 @@ build/fw_flash_gfh.bin: build/fw_flash.bin ../dump.bin boot/mk_gfh.py
 	python3 boot/mk_gfh.py ../dump.bin $< $@
 
 build/fw_dump.elf: $(DUMP_SRCS) boot/flash.ld | build
-	$(CC) $(CFLAGS) -DFLASH_BUILD -DDUMP_BUILD -T boot/flash.ld $(DUMP_SRCS) -o $@ $(LDFLAGS)
+	$(CC) $(FLASH_CFLAGS) -DFLASH_BUILD -DDUMP_BUILD -T boot/flash.ld $(DUMP_SRCS) -o $@ $(LDFLAGS)
 
 build/fw_dump.bin: build/fw_dump.elf
 	$(OBJCOPY) -O binary $< $@

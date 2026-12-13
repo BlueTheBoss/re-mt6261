@@ -63,7 +63,10 @@ int  audio_pcm_poll_slot_due(void);
 uint32_t audio_pcm_get_rate(void);
 const audio_pcm_state_t *audio_pcm_state(void);
 
-/* Phase 0 hardware probing & DSP Island-A handshake helpers (dump @ 0x1005B8A0). */
+/* Phase 0 hardware probing & DSP cold-boot / Island-A handshake helpers
+ * (secmain @ 0xF028D164 / 0xF028CFD6; dump @ 0x1005B8A0). */
+int  audio_pcm_dsp_cold_boot(void);
+int  audio_pcm_dsp_is_booted(void);
 int  audio_pcm_dsp_boot_handshake(uint16_t mode);
 void audio_pcm_dsp_write_pm24(uint16_t bank, uint16_t off_words,
                               const uint8_t *be24_bytes, uint32_t byte_len);

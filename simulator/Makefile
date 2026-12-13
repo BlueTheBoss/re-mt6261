@@ -9,6 +9,8 @@ CFLAGS  := -std=c99 -O1 -g -Wall -Wextra -DFLASH_BUILD -DAUDIO_PCM_HOST_SIM -DUI
 SRCS    := main.c stubs.c \
            ../firmware/hal/audio_pcm.c \
            ../firmware/services/audio_wav.c \
+           ../firmware/services/inflate.c \
+           ../firmware/services/img_dec.c \
            ../firmware/services/ui_core.c \
            ../firmware/services/ui_input.c \
            ../firmware/services/ui_power.c \
