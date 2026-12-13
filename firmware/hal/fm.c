@@ -29,8 +29,10 @@ static void fm_delay(uint32_t n) {
 }
 
 static int fspi_spin(void) {
-    uint32_t to = 100000u;
-    while (to-- > 0u) {
+    /* GPT4-timeboxed (10 ms): clock-independent across o0..o4 */
+    uint32_t t0 = GPT4_DAT;
+    uint32_t ticks = 10u * GPT4_TICKS_MS;
+    while ((uint32_t)(GPT4_DAT - t0) < ticks) {
         if (FSPI_CMD == 0u) return 0;
     }
     return -1;
@@ -104,14 +106,19 @@ static const struct fm_entry fm_init_table[31] = {
     {FM_P, 0x64, 0, 0x0002},
 };
 
+static void fm_deinit(void) {
+    REG32(0xA0010318u) = (1u << 14);   /* SET reg: re-gate FSPI clock */
+}
+
 int fm_init(void) {
-    /* Clock-gate clear bit14 @ 0xA0010328 (stock power-on) FIRST:
-     * reset writes to an unclocked FSPI block may be dropped (F8). */
+    if ((GPT4_CON & 1u) == 0u) GPT4_CON = 1u;
+    /* Clock-gate clear bit14 @ 0xA0010328 (stock power-on) FIRST */
     REG32(0xA0010328u) = (1u << 14);   /* CLR reg: assign, never RMW */
     fm_delay(1u);
     fspi_reset();
 
     int polls_ok = 0;
+    int write_err = 0;
     for (uint32_t i = 0; i < 31u; i++) {
         const struct fm_entry *e = &fm_init_table[i];
         switch (e->op) {
@@ -119,10 +126,10 @@ int fm_init(void) {
             uint16_t v = e->val;
             if (e->mask != 0u) {
                 uint16_t cur = 0u;
-                if (fspi_read_ex(e->reg, &cur) != 0) break;  /* dead FSPI: abort entry */
+                if (fspi_read_ex(e->reg, &cur) != 0) { write_err = 1; break; }
                 v = (uint16_t)(v | (cur & e->mask));
             }
-            fspi_write(e->reg, v);
+            if (fspi_write(e->reg, v) != 0) write_err = 1;
             break;
         }
         case FM_D:
@@ -134,16 +141,16 @@ int fm_init(void) {
         case FM_P: {
             int ok = 0;
             uint32_t err_streak = 0u;
-            for (uint32_t t = 0; t < 1000u; t++) {
+            uint32_t t0 = GPT4_DAT;
+            while ((uint32_t)(GPT4_DAT - t0) < 50u * GPT4_TICKS_MS) {
                 uint16_t cur = 0u;
                 if (fspi_read_ex(e->reg, &cur) != 0) {
-                    /* Dead FSPI: each read already burned a 100k spin;
-                     * abort after 3 instead of 1000 (bug hunt F16). */
                     if (++err_streak >= 3u) break;
                     continue;
                 }
                 err_streak = 0u;
                 if ((cur & e->val) != 0u) { ok = 1; break; }
+                fm_delay(50u);
             }
             if (ok) polls_ok++;
             break;
@@ -154,15 +161,16 @@ int fm_init(void) {
             break;
         }
     }
-    /* Stock final writes after the 31-entry table (STOCK_RE §6.2):
-     * 9B=3, 60=7, 03=F6ED, 15=0D80, 16=0046, 17=092A, 60=000F.
-     * 60=7 / 60=000F repeat table entries — stock re-asserts them. */
-    fspi_write(0x9Bu, 0x0003u);
-    fspi_write(0x60u, 0x0007u);
-    fspi_write(0x03u, 0xF6EDu);
-    fspi_write(0x15u, 0x0D80u);
-    fspi_write(0x16u, 0x0046u);
-    fspi_write(0x17u, 0x092Au);
-    fspi_write(0x60u, 0x000Fu);
-    return polls_ok == 2 ? 1 : 0;
+    if (fspi_write(0x9Bu, 0x0003u) != 0) write_err = 1;
+    if (fspi_write(0x60u, 0x0007u) != 0) write_err = 1;
+    if (fspi_write(0x03u, 0xF6EDu) != 0) write_err = 1;
+    if (fspi_write(0x15u, 0x0D80u) != 0) write_err = 1;
+    if (fspi_write(0x16u, 0x0046u) != 0) write_err = 1;
+    if (fspi_write(0x17u, 0x092Au) != 0) write_err = 1;
+    if (fspi_write(0x60u, 0x000Fu) != 0) write_err = 1;
+    if (write_err || polls_ok != 2) {
+        fm_deinit();
+        return 0;
+    }
+    return 1;
 }

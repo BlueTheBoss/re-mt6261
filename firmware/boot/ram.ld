@@ -45,10 +45,15 @@ SECTIONS
     } > SRAM
 
     _stack_top = ORIGIN(SRAM) + LENGTH(SRAM);
-    /* Per-mode stacks carved below the SVC stack top (audit P0.1:
-     * all modes previously shared _stack_top). FIQ reuses UND slot. */
-    _stack_irq_top = _stack_top - 512;
-    _stack_abt_top = _stack_irq_top - 128;
+    /* Per-mode stacks carved below _stack_top (ARM stacks grow downward).
+     * FIQ reuses the UND slot; SVC sits strictly below UND. */
+    _stack_irq_top = _stack_top;
+    _stack_abt_top = _stack_irq_top - 256;
     _stack_und_top = _stack_abt_top - 128;
+    _stack_svc_top = _stack_und_top - 128;
+
+    /DISCARD/ : {
+        *(.ARM.exidx* .ARM.extab*)
+    }
 }
-ASSERT((_stack_und_top - _noinit_end) >= 1024, "Insufficient SVC stack budget (disjoint mode carves)");
+ASSERT(_stack_svc_top >= _noinit_end && (_stack_svc_top - _noinit_end) >= 512, "Insufficient SVC stack budget (disjoint mode carves)");

@@ -36,17 +36,11 @@ __attribute__((naked, used)) void vPortSWIHandler(void) {
     __asm__ volatile (
         ".arm\n"
         "mrs r12, SPSR\n"
-        "str r12, [sp, #-4]!\n"       /* SPSR pushed FIRST (top slot): frame is [r0-r12,lr][SPSR] entirely below old sp. (The old [sp,#56] store after stmfd wrote SPSR into the caller's lowest local at old sp - every inlined yield clobbered it with CPSR; ktest sem=0x60000033, 2026-12-08.) */
+        "str r12, [sp, #-8]!\n"       /* 2-word (8B) SPSR+pad slot below old sp: keeps 64B frame 8-byte aligned */
         "stmfd sp!, {r0-r12, lr}\n"
         "ldr r0, =pxCurrentTCB\n"
         "ldr r0, [r0]\n"
         "str sp, [r0]\n"
-        /* Mask IRQ for the switch itself: SWI entry inherits I=0 from
-         * the yielding task, so without this the GPT tick ISR can
-         * mutate task lists mid-vTaskSwitchContext -> corruption
-         * freeze after a few seconds (HW). CPSR is restored from
-         * SPSR by the final movs pc,lr (I=0 again in task context).
-         * The all-delayed spin polls GPT4 as guarded tick fallback. */
         "mrs r0, cpsr\n"
         "orr r0, r0, #0xC0\n"             /* mask I+F during switch (audit P1-4) */
         "msr cpsr_c, r0\n"
@@ -55,7 +49,7 @@ __attribute__((naked, used)) void vPortSWIHandler(void) {
         "ldr r0, [r0]\n"
         "ldr sp, [r0]\n"
         "ldmfd sp!, {r0-r12, lr}\n"
-        "ldr r12, [sp], #4\n"          /* SPSR slot: post-inc past it (resumed sp == yield sp) */
+        "ldr r12, [sp], #8\n"          /* pop SPSR+pad slot (resumed sp == yield sp) */
         "msr SPSR, r12\n"
         "movs pc, lr\n"
         ".ltorg\n"
@@ -97,7 +91,7 @@ __attribute__((naked, used)) static void vTaskTrampoline(void) {
 StackType_t *pxPortInitialiseStack(StackType_t *pxTopOfStack,
                                    TaskFunction_t pxTaskCode,
                                    void *pvParameters) {
-    pxTopOfStack--; *pxTopOfStack = (StackType_t)0x33u;         /* SPSR: SVC+Thumb, IRQ on (audit B1) */
+    pxTopOfStack -= 2; *pxTopOfStack = (StackType_t)0x33u;     /* SPSR (+4B align pad above): 16-word (64B) frame */
     pxTopOfStack--; *pxTopOfStack = (StackType_t)((uintptr_t)&vTaskTrampoline | 1u); /* lr = trampoline (returns -> exit stub) */
     pxTopOfStack--; *pxTopOfStack = (StackType_t)0xDEADBEEFu;   /* r12 (SPSR scratch on restore; unused) */
     pxTopOfStack--; *pxTopOfStack = (StackType_t)((uintptr_t)pxTaskCode | 1u);   /* r11 = task entry (Thumb, trampoline source) */
@@ -121,16 +115,15 @@ StackType_t *pxPortInitialiseStack(StackType_t *pxTopOfStack,
  * ======================================================================== */
 
 __attribute__((naked, used)) void vPortStartFirstTask(void) {
-    /* SPSR goes through r3, NOT r12: the INIT frame's r12 carries the
-     * task entry for vTaskTrampoline (trampoline fix, 2026-12-08
-     * bootloop: overwriting r12 here jumped to SPSR=0x33). */
+    /* SPSR goes through r3, NOT r12: the INIT frame's r11 carries the
+     * task entry for vTaskTrampoline. */
     __asm__ volatile (
         ".arm\n"
         "ldr r0, =pxCurrentTCB\n"
         "ldr r0, [r0]\n"
         "ldr sp, [r0]\n"
         "ldmfd sp!, {r0-r12, lr}\n"
-        "ldr r3, [sp], #4\n"
+        "ldr r3, [sp], #8\n"
         "msr SPSR, r3\n"
         "movs pc, lr\n"
         ".ltorg\n"
@@ -182,7 +175,16 @@ static void heap_init_locked(void) {
 
 void *pvPortMalloc(size_t xWantedSize) {
     uint8_t *p = NULL;
-    if (xWantedSize > (size_t)configTOTAL_HEAP_SIZE) return NULL;  /* overflow guard */
+    if (xWantedSize > (size_t)configTOTAL_HEAP_SIZE) {
+#ifndef RAM_SCHED_TEST
+        portENTER_CRITICAL();
+        if (xHeapInited == 0u) heap_init_locked();
+        heap_alloc_fails++;
+        portEXIT_CRITICAL();
+#endif
+        return NULL;
+    }
+    if (xWantedSize == 0u) xWantedSize = 1u; /* keep block >= HEAP_MIN_SPLIT (16B) */
     uint32_t need = (uint32_t)(((xWantedSize + 7u) & ~(size_t)7u) +
                                HEAP_HDR_SIZE);
     portENTER_CRITICAL();
@@ -227,14 +229,17 @@ void *pvPortMalloc(size_t xWantedSize) {
 }
 
 void vPortFree(void *pv) {
-    /* Unsorted head-insert, no coalescing: freed blocks are reused
-     * by first-fit malloc, but adjacent free blocks never merge.
-     * Fine for this kernel's mostly long-lived allocations; add
-     * coalescing back if dynamic churn ever fragments the heap. */
     if (pv == NULL) return;
     uint32_t blk = (uint32_t)((uint8_t *)pv - ucHeap) - HEAP_HDR_SIZE;
-    if (blk >= (uint32_t)configTOTAL_HEAP_SIZE) return;
-    if ((blk & 7u) != 0u) return;   /* block-aligned pointers only */
+    if (blk >= (uint32_t)configTOTAL_HEAP_SIZE || (blk & 7u) != 0u) {
+#ifndef RAM_SCHED_TEST
+        portENTER_CRITICAL();
+        if (xHeapInited == 0u) heap_init_locked();
+        heap_invalid_frees++;
+        portEXIT_CRITICAL();
+#endif
+        return;
+    }
     portENTER_CRITICAL();
     if (xHeapInited == 0u) heap_init_locked();
     if ((HEAP_W(blk) & HEAP_USED_BIT) == 0u) {
@@ -246,20 +251,41 @@ void vPortFree(void *pv) {
     }
 #ifndef RAM_SCHED_TEST
     if (HEAP_W(blk + 4u) != HEAP_MAGIC) {
-#ifndef RAM_SCHED_TEST
         heap_invalid_frees++;   /* interior/foreign pointer (audit P1-10) */
-#endif
         portEXIT_CRITICAL();
         return;
     }
 #endif
+    uint32_t bsize = HEAP_W(blk) & ~HEAP_USED_BIT;
 #ifndef RAM_SCHED_TEST
     heap_frees++;
-    heap_free_bytes += HEAP_W(blk) & ~HEAP_USED_BIT;
+    heap_free_bytes += bsize;
 #endif
-    HEAP_W(blk) = HEAP_W(blk) & ~HEAP_USED_BIT;
-    HEAP_W(blk + 4u) = xFreeListHead;
-    xFreeListHead = blk;
+    HEAP_W(blk) = bsize;
+    /* Address-sorted insertion + immediate coalescing with neighbors */
+    uint32_t prev = HEAP_NIL;
+    uint32_t cur = xFreeListHead;
+    while (cur != HEAP_NIL && cur < blk) {
+        prev = cur;
+        cur = HEAP_W(cur + 4u);
+    }
+    HEAP_W(blk + 4u) = cur;
+    if (cur != HEAP_NIL && (blk + bsize) == cur) {
+        bsize += HEAP_W(cur) & ~HEAP_USED_BIT;
+        HEAP_W(blk) = bsize;
+        HEAP_W(blk + 4u) = HEAP_W(cur + 4u);
+    }
+    if (prev == HEAP_NIL) {
+        xFreeListHead = blk;
+    } else {
+        uint32_t psize = HEAP_W(prev) & ~HEAP_USED_BIT;
+        if ((prev + psize) == blk) {
+            HEAP_W(prev) = psize + bsize;
+            HEAP_W(prev + 4u) = HEAP_W(blk + 4u);
+        } else {
+            HEAP_W(prev + 4u) = blk;
+        }
+    }
     portEXIT_CRITICAL();
 }
 
@@ -303,6 +329,7 @@ void vPortInstallSWIHandler(void) {
 void portHeapStats(heap_stats_t *out) {
     if (out == NULL) return;
     portENTER_CRITICAL();
+    if (xHeapInited == 0u) heap_init_locked();
     out->total = (uint32_t)configTOTAL_HEAP_SIZE;
     out->free_bytes = heap_free_bytes;
     out->used_bytes = (uint32_t)configTOTAL_HEAP_SIZE - heap_free_bytes;
@@ -327,6 +354,7 @@ uint32_t portHeapWalkOk(void) {
     uint32_t off = 0u;
     int ok = 1;
     portENTER_CRITICAL();
+    if (xHeapInited == 0u) heap_init_locked();
     while (off < total) {
         uint32_t bsize = HEAP_W(off) & ~HEAP_USED_BIT;
         if (bsize < 16u || (off + bsize) > total) { ok = 0; break; }

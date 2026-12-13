@@ -223,6 +223,7 @@ void ui_input_feed(const struct kpd_event *ev, uint32_t now_ms)
     st = &s_keys[idx];
 
     if (ev->pressed) {
+        if (st->held) return;
         st->down_ms        = now_ms;
         st->next_repeat_ms = now_ms + (uint32_t)s_repeat_start_ms[s_repeat_speed];
         st->held           = true;
@@ -230,7 +231,7 @@ void ui_input_feed(const struct kpd_event *ev, uint32_t now_ms)
         st->suppressed     = false;
         input_enqueue(key, EV_PRESS);
     } else {
-        /* Release is always queued, even for a key never seen down. */
+        if (!st->held) return;
         st->held       = false;
         st->long_sent  = false;
         st->suppressed = false;
@@ -320,10 +321,9 @@ static const char *const s_t9_sets[10] = {
     "wxyz9"        /* KEY_9 */
 };
 
-/* Mode 3 (123) sets: the key's own digit; KEY_1 cycles "123" and
- * KEY_0 cycles '0' then space. */
+/* Mode 3 (123) sets: exact single digits 0..9. */
 static const char *const s_t9_digit_sets[10] = {
-    "0 ", "123", "2", "3", "4", "5", "6", "7", "8", "9"
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"
 };
 
 static int t9_digit_of(ui_key_t key)
@@ -434,10 +434,10 @@ static char t9_pending_char_of(const ui_text_input_t *t)
     if (len == 0u) return '\0';
     c = set[t->pending_idx % len];
 
-    /* Mode case rules: 0 abc as-is; 1 Abc upper-cases letters only
-     * at pending_idx 0; 2 ABC upper-cases all letters; 3 digits. */
+    /* Mode case rules: 0 abc as-is; 1 Abc upper-cases current letter (drops to abc on commit);
+     * 2 ABC upper-cases all letters; 3 digits. */
     if (c >= 'a' && c <= 'z') {
-        if (t->mode == 2u || (t->mode == 1u && t->pending_idx == 0u)) {
+        if (t->mode == 1u || t->mode == 2u) {
             c = (char)(c - 'a' + 'A');
         }
     }
@@ -449,7 +449,11 @@ static void t9_commit_pending(ui_text_input_t *t)
     char c = t9_pending_char_of(t);
 
     t9_clear_pending(t);
-    if (c != '\0') (void)t9_insert_at_cur(t, c);
+    if (c != '\0') {
+        if (t9_insert_at_cur(t, c) && t->mode == 1u) {
+            t->mode = 0u; /* Abc title-case drops to abc after first char */
+        }
+    }
 }
 
 void ui_text_begin(ui_text_input_t *t, const char *initial, uint8_t cap)
@@ -494,13 +498,29 @@ bool ui_text_key(ui_text_input_t *t, ui_key_t key, ui_key_ev_t ev, uint32_t now)
     if (t == NULL) return true;
     if (t->done) return true;
 
-    /* Only EV_PRESS is handled, plus EV_LONG on RSK (clear all). */
     if (ev == EV_LONG) {
         if (key == UI_KEY_RSK) {
             t9_clear_all(t);
             t->picker_open = false;
             t->picker_sel  = 0u;
         }
+        return false;
+    }
+    if (ev == EV_REPEAT) {
+        if (t->picker_open) {
+            uint8_t row = (uint8_t)(t->picker_sel / UI_TEXT_PICKER_COLS);
+            uint8_t col = (uint8_t)(t->picker_sel % UI_TEXT_PICKER_COLS);
+            if (key == UI_KEY_UP)    row = (uint8_t)((row + UI_TEXT_PICKER_ROWS - 1u) % UI_TEXT_PICKER_ROWS);
+            else if (key == UI_KEY_DOWN)  row = (uint8_t)((row + 1u) % UI_TEXT_PICKER_ROWS);
+            else if (key == UI_KEY_LEFT)  col = (uint8_t)((col + UI_TEXT_PICKER_COLS - 1u) % UI_TEXT_PICKER_COLS);
+            else if (key == UI_KEY_RIGHT) col = (uint8_t)((col + 1u) % UI_TEXT_PICKER_COLS);
+            else return false;
+            t->picker_sel = (uint8_t)(row * UI_TEXT_PICKER_COLS + col);
+            return false;
+        }
+        if (key == UI_KEY_LEFT && !t9_has_pending(t) && t->cur > 0u) t->cur--;
+        else if (key == UI_KEY_RIGHT && !t9_has_pending(t) && t->cur < t->len) t->cur++;
+        else if (key == UI_KEY_RSK && !t9_has_pending(t)) t9_delete_before_cur(t);
         return false;
     }
     if (ev != EV_PRESS) return false;
@@ -557,14 +577,15 @@ bool ui_text_key(ui_text_input_t *t, ui_key_t key, ui_key_ev_t ev, uint32_t now)
 
     digit = t9_digit_of(key);
     if (digit >= 0) {
-        if (t9_has_pending(t) &&
-            t->pending_key == (uint8_t)key) {
-            /* Same key again: cycle its set, commit nothing. The
-             * 700 ms commit is driven by ui_text_tick; while a
-             * pending char exists, same-key presses always cycle. */
-            const char *set = t9_set_for(t, digit);
-            uint8_t len = t9_set_len(set);
-
+        const char *set = t9_set_for(t, digit);
+        uint8_t len = t9_set_len(set);
+        if (t->mode == 3u && len == 1u) {
+            /* Numeric mode: single-digit keys commit immediately so repeated digits
+             * like "22" or "2026" work without waiting 700 ms. */
+            if (t9_has_pending(t)) t9_commit_pending(t);
+            (void)t9_insert_at_cur(t, set[0]);
+        } else if (t9_has_pending(t) &&
+                   t->pending_key == (uint8_t)key) {
             if (len > 0u) {
                 t->pending_idx = (uint8_t)((t->pending_idx + 1u) % len);
             }
@@ -606,8 +627,10 @@ bool ui_text_key(ui_text_input_t *t, ui_key_t key, ui_key_ev_t ev, uint32_t now)
         return false;
     case UI_KEY_STAR:
         t9_commit_pending(t);
-        t->picker_open = true;
-        t->picker_sel  = 0u;
+        if (t->len < t->cap) {
+            t->picker_open = true;
+            t->picker_sel  = 0u;
+        }
         return false;
     case UI_KEY_END:
         t9_clear_pending(t);

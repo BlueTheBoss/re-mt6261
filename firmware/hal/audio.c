@@ -36,6 +36,7 @@ static uint8_t audio_inited = 0u;
 static uint8_t spk_vol = 3u;
 
 static void audio_delay_ms(uint32_t ms) {
+    if ((GPT4_CON & 1u) == 0u) GPT4_CON = 1u;
     /* GPT4 runs at 26 MHz: GPT4_TICKS_MS ticks per millisecond. */
     uint32_t t0 = GPT4_DAT;
     uint32_t ticks = ms * GPT4_TICKS_MS;
@@ -85,6 +86,7 @@ void audio_init(void) {
            (uint32_t)PMU_SPK_CON0, (uint32_t)PMU_SPK_CON3,
            (uint32_t)PMU_SPK_CON6, (uint32_t)PMU_SPK_CON7,
            (uint32_t)AFE_AMCU_CON0);
+    audio_mute();   /* leave amp muted until a tone plays */
 }
 
 void audio_set_volume(uint8_t vol) {
@@ -124,16 +126,17 @@ void audio_beep(uint16_t freq_hz, uint16_t dur_ms) {
 
     uint32_t half_us = 500000u / freq_hz;
     uint32_t ticks = half_us * 26u;          /* 26 MHz GPT4 */
-    uint32_t cycles = ((uint32_t)dur_ms * 1000u) / (half_us * 2u);
-    if (cycles == 0u) cycles = 1u;
-    if (cycles > 4000u) cycles = 4000u;
+    uint32_t half_cycles = ((uint32_t)dur_ms * 1000u) / half_us;
+    if (half_cycles == 0u) half_cycles = 1u;
+    if (half_cycles > 8000u) half_cycles = 8000u;
 
     GPIO_DOUT_SET(GPIO_AUDIO_PA_PIN) = (1u << GPIO_AUDIO_PA_PIN);
-    PMU_SPK_CON7 |= 0x0100u;   /* bias/PG: cleared by audio_mute, cached init skips re-assert (bug-hunt fix) */
+    /* Enable SPK_CON0_EN FIRST so switched analog domain accepts CON7 write. */
     PMU_SPK_CON0 = (uint16_t)((PMU_SPK_CON0 & (uint16_t)~SPK_VOL_MASK) |
                               SPK_CON0_EN | (uint16_t)((spk_vol & 3u) << 4));
+    PMU_SPK_CON7 |= 0x0100u;
 
-    for (uint32_t i = 0; i < cycles; i++) {
+    for (uint32_t i = 0; i < half_cycles; i++) {
         PMU_SPK_CON0 ^= SPK_CON0_EN;
         uint32_t t0 = GPT4_DAT;
         uint32_t guard = ticks * 8u + 1024u;
@@ -148,9 +151,10 @@ void audio_beep(uint16_t freq_hz, uint16_t dur_ms) {
 void audio_click(void) {
     if (!audio_inited) audio_init();
 
-    PMU_SPK_CON7 |= 0x0100u;
+    GPIO_DOUT_SET(GPIO_AUDIO_PA_PIN) = (1u << GPIO_AUDIO_PA_PIN);
     PMU_SPK_CON0 = (uint16_t)((PMU_SPK_CON0 & (uint16_t)~SPK_VOL_MASK) |
                               SPK_CON0_EN | (uint16_t)((spk_vol & 3u) << 4));
+    PMU_SPK_CON7 |= 0x0100u;
     for (uint8_t i = 0u; i < 4u; i++) {
         PMU_SPK_CON0 ^= SPK_CON0_EN;
         uint32_t t0 = GPT4_DAT;
@@ -158,7 +162,7 @@ void audio_click(void) {
         while ((uint32_t)(GPT4_DAT - t0) < 13000u && guard--) {
         }
     }
-    PMU_SPK_CON0 &= (uint16_t)~SPK_CON0_EN;   /* amp off, stay initialized for fast re-click */
+    audio_mute();
 }
 
 /* Plug/unplug notification: rising two-note chirp, falling single note. */
@@ -199,4 +203,5 @@ void audio_selftest(void) {
     usb_printf("AFE MCU=%04X AMCU=%04X VMCU=%04X DAC=%04X\n",
                (uint32_t)AFE_MCU_CON0, (uint32_t)AFE_AMCU_CON0,
                (uint32_t)AFE_VMCU_CON0, (uint32_t)AFE_DAC_CON0);
+    audio_mute();
 }

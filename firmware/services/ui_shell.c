@@ -148,6 +148,10 @@ static void txt_right(int16_t xr, int16_t y, uint8_t font, const char *s,
 {
     int16_t w = (int16_t)tw_of(font, s);
     int16_t x = (int16_t)(xr - w);
+    if (max_w > 0) {
+        int16_t min_x = (int16_t)(xr - max_w);
+        if (x < min_x) x = min_x;
+    }
     txt(x, y, font, s, col, max_w);
 }
 
@@ -205,7 +209,7 @@ static void sys_reset(void);
 #if defined(FLASH_BUILD) && defined(ENABLE_SCHEDULER)
 extern volatile uint32_t ulCriticalNesting;
 extern void *volatile pxCurrentTCB; /* kernel current TCB (task.h) */
-extern volatile int xSchedulerRunning; /* kernel/tasks.c */
+extern volatile int8_t xSchedulerRunning; /* kernel/tasks.c BaseType_t */
 void ui_flush_yield_hook(void)
 {
     if (xSchedulerRunning && ulCriticalNesting == 0u && pxCurrentTCB != NULL) {
@@ -1107,17 +1111,6 @@ static void begin_bootloader_reboot(uint32_t now)
 /* Scene stack operations                                             */
 /* ------------------------------------------------------------------ */
 
-static uint16_t calc_ease_q8(uint32_t elapsed, uint16_t dur)
-{
-    uint32_t phase, step;
-    if (dur == 0u) return 255u;
-    phase = (elapsed * 255u) / dur;
-    if (phase > 255u) phase = 255u;
-    step = phase >> 4;
-    if (step > 15u) step = 15u;
-    return ui_ease_out_q8((uint8_t)step);
-}
-
 static void scene_push(uint8_t id, uint32_t arg, uint32_t now)
 {
     g_home_ok_down = 0u; /* no stale press across scenes */
@@ -1298,6 +1291,11 @@ static void draw_softkeys(const char *left, const char *center, const char *righ
         if (lab[0] == '\0') continue; /* empty slot: plain strip, no dead pill */
         ui_draw_button_nb(xs[i], 138, 38, 20, lab, FONT_MICRO,
                           focused ? true : false, pressed ? true : false);
+        if (pressed) {
+            /* Repair softkey divider & surface strip over the vacated NW L-strip. */
+            ui_fill_rect(xs[i], 144, 2, 1, th->ink);
+            ui_fill_rect(xs[i], 145, 2, 13, th->surface);
+        }
     }
 }
 
@@ -1539,7 +1537,7 @@ static void draw_home(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
         scopy(buf, (uint8_t)sizeof(buf), "TORCH ON");
         filled = 18u;
     } else {
-        ui_blit_1bit(8, (int16_t)(66 + dy_strip), 8, 8, ICON_STOP_8X8, th->bg);
+        ui_blit_1bit(8, (int16_t)(66 + dy_strip), 8, 8, ICON_STOP_8X8, th->muted);
         scopy(buf, (uint8_t)sizeof(buf), "NO TRACK");
         filled = 0u;
     }
@@ -1602,10 +1600,10 @@ static void draw_home(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
             int16_t tx = (int16_t)(4 + i * 41);
             ui_draw_card_nb(tx, base_y, 38, 42, th->surface, true);
             ui_blit_1bit((int16_t)(tx + 10), (int16_t)(base_y + 7), 16, 16,
-                         APPS[idx].icon, ghost ? th->bg : th->accent);
+                         APPS[idx].icon, ghost ? th->muted : th->accent);
             ui_fill_string_box((int16_t)(tx + 2), (int16_t)(base_y + 26), 32, 9,
                                APPS[idx].short_name, FONT_MICRO,
-                               ghost ? th->bg : th->fg, th->surface,
+                               ghost ? th->muted : th->fg, th->surface,
                                UI_JUST_CENTER, true);
         }
         /* focused highlight at the glided (and press-shifted) slot */
@@ -1630,9 +1628,9 @@ static void draw_home(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
                                UI_JUST_CENTER, true);
         }
     }
-    /* position dots under the deck (old UI) */
+    /* position dots centered under the deck */
     for (i = 0u; i < APP_COUNT; i++) {
-        ui_fill_rect((int16_t)(53 + i * 5), (int16_t)(135 + dy_deck), 4, 2,
+        ui_fill_rect((int16_t)(29 + i * 5), (int16_t)(135 + dy_deck), 4, 2,
                      (i == g_home_focus) ? th->accent : th->border);
     }
 }
@@ -1704,7 +1702,7 @@ static void draw_launcher(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
                        th->accent, UI_JUST_LEFT, true);
     for (i = 0u; i < 5u; i++) {
         ui_fill_rect((int16_t)(88 + i * 7), 31, 4, 2,
-                     (i == s->cursor) ? th->accent_fg : th->border);
+                     ((uint16_t)(s->scroll + i) == s->cursor) ? th->accent_fg : th->border);
     }
     ui_draw_card_nb(4, pill_y, 120, 20, th->accent, false);
     for (i = 0u; i < APP_COUNT; i++) {
@@ -1994,13 +1992,13 @@ static void settings_adjust(uint8_t id, int8_t dir, ui_key_ev_t ev)
     default:
         if (id >= SR_DPAD0 && id < SR_NUM0) {
             uint8_t p = assign_pos(cfg->dpad_shortcut[id - SR_DPAD0]);
-            p = (uint8_t)((p + (dir > 0 ? 1u : 5u)) % 6u);
+            p = (uint8_t)((p + (dir > 0 ? 1u : APP_COUNT)) % (APP_COUNT + 1u));
             cfg->dpad_shortcut[id - SR_DPAD0] = assign_val(p);
             break;
         }
         if (id >= SR_NUM0 && id < SR_SDINFO) {
             uint8_t p = assign_pos(g_numql[id - SR_NUM0]);
-            p = (uint8_t)((p + (dir > 0 ? 1u : 5u)) % 6u);
+            p = (uint8_t)((p + (dir > 0 ? 1u : APP_COUNT)) % (APP_COUNT + 1u));
             g_numql[id - SR_NUM0] = assign_val(p);
             g_redraw = 1u;
             if (ev == EV_PRESS) toast_show("RAM ONLY (NO SAVE)", 1200u);
@@ -2108,7 +2106,7 @@ static void draw_settings(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     static ui_glide_t g_set_glide __attribute__((section(".psram_bss"), aligned(4)));
     static uint16_t g_set_last_cursor __attribute__((section(".psram_bss"), aligned(4)));
     static uint16_t g_set_last_scroll __attribute__((section(".psram_bss"), aligned(4)));
-    static uint8_t g_set_glide_init __attribute__((section(".psram_bss"), aligned(4)));
+    static uint8_t g_set_glide_init = 0u; /* SRAM: .psram_bss is NOLOAD */
     stack_slot_t *s = top_slot();
     uint16_t row;
     int16_t focus_y;
@@ -2163,11 +2161,11 @@ static void draw_settings(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
             fmt_u32(num, (uint8_t)sizeof(num), sv);
             txt(8, (int16_t)(ry + 5), FONT_BODY, r->label,
                 foc ? th->accent_fg : th->fg, 52);
-            txt(62, (int16_t)(ry + 5), FONT_BODY, "<", arrow_col, 8);
-            ui_draw_seg_bar(72, (int16_t)(ry + 8), 27, 5, sv, 10u,
+            txt(61, (int16_t)(ry + 5), FONT_BODY, "<", arrow_col, 8);
+            ui_draw_seg_bar(71, (int16_t)(ry + 8), 23, 5, sv, 10u,
                             seg_on, th->border);
-            txt(101, (int16_t)(ry + 5), FONT_BODY, ">", arrow_col, 8);
-            txt_right(120, (int16_t)(ry + 5), FONT_BODY, num, vcol, 10);
+            txt(96, (int16_t)(ry + 5), FONT_BODY, ">", arrow_col, 8);
+            txt_right(120, (int16_t)(ry + 5), FONT_BODY, num, vcol, 16);
             continue;
         }
         settings_value(r->id, val, (uint8_t)sizeof(val), cfg);
@@ -2178,7 +2176,7 @@ static void draw_settings(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
             if (lmax < 20) lmax = 20;
             txt(8, (int16_t)(ry + 5), FONT_BODY, r->label,
                 foc ? th->accent_fg : th->fg, lmax);
-            txt_right(120, (int16_t)(ry + 5), FONT_BODY, val, vcol, 56);
+            txt_right(120, (int16_t)(ry + 5), FONT_BODY, val, vcol, 64);
         }
     }
     draw_scrollbar(s->scroll, SET_ROW_COUNT, 6u);
@@ -2205,7 +2203,7 @@ static void draw_files(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     static ui_glide_t g_file_glide __attribute__((section(".psram_bss"), aligned(4)));
     static uint16_t g_file_last_cursor __attribute__((section(".psram_bss"), aligned(4)));
     static uint16_t g_file_last_scroll __attribute__((section(".psram_bss"), aligned(4)));
-    static uint8_t g_file_glide_init __attribute__((section(".psram_bss"), aligned(4)));
+    static uint8_t g_file_glide_init = 0u; /* SRAM: .psram_bss is NOLOAD */
     stack_slot_t *s = top_slot();
     uint8_t i;
     int16_t focus_y;
@@ -2290,14 +2288,17 @@ static void files_activate(uint32_t now)
 static void hex_load(uint32_t arg)
 {
     uint32_t i;
-    if (!g_sd.mounted) {
-        for (i = 0u; i < 512u; i++) g_hex_buf[i] = 0u;
-        return;
-    }
+    int rc;
+    for (i = 0u; i < 512u; i++) g_hex_buf[i] = 0u;
+    if (!g_sd.mounted) return;
     if (arg == 0xFFFFFFFFu) {
-        (void)sd_read_sector(0u, g_hex_buf);
+        rc = sd_read_sector(0u, g_hex_buf);
     } else {
-        (void)sd_read_file_head((uint8_t)arg, g_hex_buf);
+        rc = sd_read_file_head((uint8_t)arg, g_hex_buf);
+    }
+    if (rc != 0) {
+        for (i = 0u; i < 512u; i++) g_hex_buf[i] = 0u;
+        toast_show("SD READ ERR", 1200u);
     }
 }
 
@@ -2308,10 +2309,10 @@ static void draw_hex(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     uint8_t line;
     char hdr[20];
     (void)now; (void)cfg;
-    if (page > 3u) page = 3u;
+    if (page > 15u) page = 15u;
     hdr[0] = '0'; hdr[1] = 'x'; hdr[2] = '\0';
     {
-        uint32_t base = (uint32_t)page * 128u;
+        uint32_t base = (uint32_t)page * 32u;
         uint8_t i, n = 2u;
         for (i = 0u; i < 4u; i++) hdr[n++] = HEXD[(base >> (12u - i * 4u)) & 0xFu];
         hdr[n] = '\0';
@@ -2953,6 +2954,7 @@ static void sn_step(uint32_t now)
  * scene is on top; at most one step per call, never a catch-up burst. */
 static void sn_tick(uint32_t now)
 {
+    if (ui_power_state() != PWR_ACTIVE) return;
     if (top_id() != SCENE_SNAKE) return;
     sn_ensure();
     if (g_sn.state != SN_PLAY) return;
@@ -3087,7 +3089,6 @@ static void sim_start(uint32_t now)
     g_sim.seed = now ^ 0x9E3779B9u;
     if (g_sim.seed == 0u) g_sim.seed = 0x1234567u;
     g_sim.round = 1u;
-    if (g_sim.best < 1u) g_sim.best = 1u;
     g_sim.pat_len = 1u;
     g_sim.pattern[0] = sim_next_tile();
     g_sim.show_idx = 0u;
@@ -3185,12 +3186,15 @@ static void sim_show_step(uint32_t now)
 {
     uint8_t tile = g_sim.pattern[g_sim.show_idx];
     uint32_t on = sim_on_ms();
+    uint32_t after;
+    (void)now;
     g_sim.lit_tile = (int8_t)tile;
     g_sim.lit_is_show = 1u;
-    g_sim.lit_until_ms = now + on;
+    audio_beep(sim_tone_hz(tile), (uint16_t)on);
+    after = gpt4_now_ms();
+    g_sim.lit_until_ms = after + ((on < 120u) ? on : 120u);
     g_sim.phase_until_ms = g_sim.lit_until_ms;
     g_redraw = 1u;
-    audio_beep(sim_tone_hz(tile), (uint16_t)on); /* dur = min(180, on) = on */
 }
 
 /* SHOW/INPUT service (called from tick_periodic, SIMON-TICK block).
@@ -3869,9 +3873,13 @@ static void draw_reader_text(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
      * a hyphen separates the fields. When HEAD ONLY shares the line
      * the full "PAGE" label is dropped on the right ("n/N - SIZE")
      * so the two strings cannot overlap at 6 px/char. */
-    page = (uint16_t)(g_read_scroll_line / READ_VISIBLE_LINES + 1u);
-    pages = (uint16_t)((total + READ_VISIBLE_LINES - 1u) / READ_VISIBLE_LINES);
+    pages = (max_scroll == 0u)
+          ? 1u
+          : (uint16_t)((max_scroll + READ_VISIBLE_LINES - 1u) / READ_VISIBLE_LINES + 1u);
     if (pages == 0u) pages = 1u;
+    page = (g_read_scroll_line >= max_scroll)
+         ? pages
+         : (uint16_t)(g_read_scroll_line / READ_VISIBLE_LINES + 1u);
     if (page > pages) page = pages;
     reader_fmt_footer_size(sz, (uint8_t)sizeof(sz), g_read_file_size);
     pos = 0u;
@@ -3948,7 +3956,7 @@ extern uint32_t xTaskGetTickCount(void) __attribute__((weak));
 
 #if defined(FLASH_BUILD) && defined(__arm__)
 extern uint32_t _noinit_end;
-extern uint32_t _stack_und_top;
+extern uint32_t _stack_svc_top;
 #endif
 
 /* HWM row for one named task: words still untouched (leading 0xA5
@@ -4050,7 +4058,7 @@ static void draw_monitor(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
 #if defined(FLASH_BUILD) && defined(__arm__)
     {
         uint32_t *base = (uint32_t *)(uintptr_t)&_noinit_end;
-        uint32_t *top = (uint32_t *)(uintptr_t)&_stack_und_top;
+        uint32_t *top = (uint32_t *)(uintptr_t)&_stack_svc_top;
         uint32_t *scan = base;
         while (scan < top && *scan == 0xA5A5A5A5u) scan++;
         if (top > base) {
@@ -4082,7 +4090,7 @@ static void draw_monitor(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
 #define TT_SOS 2
 #define TT_AUTO_OFF_MS 120000u
 #define TT_STROBE_MS 250u
-#define TT_SOS_N 12u
+#define TT_SOS_N 18u
 
 typedef struct {
     uint8_t  mode;
@@ -4099,17 +4107,21 @@ typedef struct {
 static tt_state_t g_tt __attribute__((section(".psram_bss"), aligned(4)));
 static uint32_t g_tt_magic_sram = 0u; /* SRAM gate word (Input Lab pattern) */
 
-/* SOS segments (correct Morse letter gaps): 180 dot unit, 540 dash,
- * 180 gap inside a letter, 540 gap between letters, then repeat. */
+/* Full Morse SOS (... --- ...) + 7-unit (1260 ms) word pause. */
 static const uint8_t TT_SOS_ON[TT_SOS_N] = {
-    1u, 0u, 1u, 0u, 1u, 0u, 1u, 0u, 1u, 0u, 1u, 0u
+    1u, 0u, 1u, 0u, 1u, 0u,
+    1u, 0u, 1u, 0u, 1u, 0u,
+    1u, 0u, 1u, 0u, 1u, 0u
 };
 static const uint8_t TT_SOS_DASH[TT_SOS_N] = {
-    0u, 0u, 0u, 0u, 0u, 0u, 1u, 0u, 1u, 0u, 1u, 0u
+    0u, 0u, 0u, 0u, 0u, 0u,
+    1u, 0u, 1u, 0u, 1u, 0u,
+    0u, 0u, 0u, 0u, 0u, 0u
 };
 static const uint16_t TT_SOS_MS[TT_SOS_N] = {
     180u, 180u, 180u, 180u, 180u, 540u,
-    540u, 180u, 540u, 180u, 540u, 540u
+    540u, 180u, 540u, 180u, 540u, 540u,
+    180u, 180u, 180u, 180u, 180u, 1260u
 };
 
 static void tt_ensure(void)
@@ -4379,8 +4391,7 @@ static void draw_simon(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     sim_sanitize();
 
     scopy(buf, (uint8_t)sizeof(buf), "ROUND ");
-    fmt2(buf, 6u, g_sim.round);
-    buf[8] = '\0';
+    fmt_u32(buf + slen(buf), (uint8_t)(sizeof(buf) - slen(buf)), g_sim.round);
     txt(8, 16, FONT_MICRO, buf, th->accent2, 64);
     scopy(buf, (uint8_t)sizeof(buf), "BEST ");
     fmt_u32(buf + slen(buf), (uint8_t)(sizeof(buf) - slen(buf)), g_sim.best);
@@ -5039,7 +5050,7 @@ static void draw_calc(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     int16_t hero_y = 34;
 
     (void)cfg;
-    if (g_calc.entry[0] == '\0') calc_reset(); /* lazy init (see above) */
+    if (g_calc_magic_sram != 0x43414C43u || g_calc.entry[0] == '\0') calc_reset();
 
     ui_draw_card_elev(4, 18, 120, 54, th->surface);
 
@@ -5154,7 +5165,7 @@ static void key_calc(ui_key_t key, ui_key_ev_t ev, uint32_t now)
 {
     uint8_t err, n, i;
 
-    if (g_calc.entry[0] == '\0') calc_reset(); /* lazy init (see above) */
+    if (g_calc_magic_sram != 0x43414C43u || g_calc.entry[0] == '\0') calc_reset();
     if (ev == EV_RELEASE) { g_redraw = 1u; return; }
     if (ev == EV_REPEAT) return; /* repeats ignored (spec section 1) */
     if (ev == EV_LONG) {
@@ -5862,14 +5873,18 @@ static uint8_t apply_text_value(void)
         return 1u;
     } else {
         uint32_t dd, mo, yy;
+        static const uint8_t MDAYS[12] = { 31u, 28u, 31u, 30u, 31u, 30u, 31u, 31u, 30u, 31u, 30u, 31u };
+        uint32_t maxd;
         if (n < 6u) { toast_show("BAD DATE", 1200u); return 0u; }
         dd = parse_pair(dig, 0u);
         mo = parse_pair(dig, 2u);
         yy = (n >= 8u) ? parse_pair(dig, 6u) : parse_pair(dig, 4u);
-        if (dd < 1u) dd = 1u;
-        if (dd > 31u) dd = 31u;
         if (mo < 1u) mo = 1u;
         if (mo > 12u) mo = 12u;
+        maxd = MDAYS[mo - 1u];
+        if (mo == 2u && ((2000u + yy) % 4u) == 0u) maxd = 29u;
+        if (dd < 1u) dd = 1u;
+        if (dd > maxd) dd = maxd;
         rtc_write_date(dd, mo, yy);
         toast_show("DATE SET", 1200u);
         return 1u;
@@ -5894,7 +5909,12 @@ static void draw_text_scene(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
 
     ui_draw_card_elev(8, 42, 112, 26, th->surface);
     txt(14, 50, FONT_BODY, val[0] ? val : " ", th->fg, 86);
-    vx = (int16_t)(14 + (int16_t)tw_of(FONT_BODY, val));
+    {
+        uint32_t cur = g_text.cur;
+        uint32_t vlen = slen(val);
+        if (cur > vlen) cur = vlen;
+        vx = (int16_t)(14 + (int16_t)cur * (int16_t)UI_FONT_BODY_ADV);
+    }
     {
         char pend = ui_text_pending_char(&g_text);
         pc[0] = pend ? pend : ' ';
@@ -6080,10 +6100,11 @@ static void draw_critical_strip(const ui_theme_t *th)
 {
     if (bat_is_chg()) {
         /* On charger: reassurance, not alarm (audit P0-4). */
+        uint16_t fg = (th->ok == 0x07ECu) ? th->ink : 0xFFFFu;
         ui_fill_rect(0, (int16_t)UI_VIEW_Y, (int16_t)UI_W, 11, th->ok);
         ui_fill_rect(0, (int16_t)(UI_VIEW_Y + 11), (int16_t)UI_W, 1, th->ink);
         txt_cx(64, 16, FONT_MICRO, bat_done() ? "CHARGED - FULL" : "CHARGING",
-               0xFFFFu, 124);
+               fg, 124);
         return;
     }
     ui_fill_rect(0, (int16_t)UI_VIEW_Y, (int16_t)UI_W, 11, th->err);
@@ -6093,9 +6114,8 @@ static void draw_critical_strip(const ui_theme_t *th)
 
 static void draw_confirm_overlay(const ui_theme_t *th)
 {
-    /* Entrance slide (rising edge on g_confirm_on) + press feedback
-     * statics; signatures carry no now, so gpt4_now_ms() is read. */
-    static uint8_t g_modal_prev_on __attribute__((section(".psram_bss"), aligned(4)));
+    /* Entrance slide (rising edge on g_confirm_on) */
+    static uint8_t g_modal_prev_on = 0u;
     static uint32_t g_modal_enter_ms __attribute__((section(".psram_bss"), aligned(4)));
     static uint16_t g_press_cur = 0u;
     static uint32_t g_press_last = 0u;
@@ -6140,25 +6160,23 @@ static void draw_confirm_overlay(const ui_theme_t *th)
         g_confirm_destr ? 0xFFFFu : th->accent_fg, 100);
     txt_cx(64, (int16_t)(68 + dy), FONT_MICRO, g_confirm_body, th->muted, 104);
     if (g_confirm_destr && g_confirm_focus_ok) {
-        /* Preserve the old destructive-focused look (surface card,
-         * err label) which button_nb cannot express. */
-        ui_draw_button_nb(16, (int16_t)(88 + dy), 44, 18, "CANCEL",
+        ui_draw_button_nb(12, (int16_t)(88 + dy), 48, 18, "CANCEL",
                           FONT_MICRO, false, false);
         ui_draw_card_nb((int16_t)(68 + press_shift),
-                        (int16_t)(88 + dy + press_shift), 44, 18,
+                        (int16_t)(88 + dy + press_shift), 48, 18,
                         th->surface, false);
-        txt_cx((int16_t)(90 + press_shift),
+        txt_cx((int16_t)(92 + press_shift),
                (int16_t)(94 + dy + press_shift), FONT_MICRO, "CONFIRM",
-               th->err, 40);
+               th->err, 44);
     } else {
         uint8_t c_shift = g_confirm_focus_ok ? 0u : press_shift;
         uint8_t k_shift = g_confirm_focus_ok ? press_shift : 0u;
-        ui_draw_button_nb((int16_t)(16 + c_shift),
-                          (int16_t)(88 + dy + c_shift), 44, 18, "CANCEL",
+        ui_draw_button_nb((int16_t)(12 + c_shift),
+                          (int16_t)(88 + dy + c_shift), 48, 18, "CANCEL",
                           FONT_MICRO,
                           g_confirm_focus_ok ? false : true, false);
         ui_draw_button_nb((int16_t)(68 + k_shift),
-                          (int16_t)(88 + dy + k_shift), 44, 18, "CONFIRM",
+                          (int16_t)(88 + dy + k_shift), 48, 18, "CONFIRM",
                           FONT_MICRO,
                           g_confirm_focus_ok ? true : false, false);
     }
@@ -6166,7 +6184,7 @@ static void draw_confirm_overlay(const ui_theme_t *th)
 
 static void draw_info_overlay(const ui_theme_t *th)
 {
-    static uint8_t g_modal_prev_on __attribute__((section(".psram_bss"), aligned(4)));
+    static uint8_t g_modal_prev_on = 0u;
     static uint32_t g_modal_enter_ms __attribute__((section(".psram_bss"), aligned(4)));
     static uint16_t g_press_cur = 0u;
     static uint32_t g_press_last = 0u;
@@ -6221,8 +6239,8 @@ static void draw_sheet_overlay(const ui_theme_t *th)
      * at draw so the pill tracks rows while the sheet slides). */
     static ui_glide_t g_sheet_glide __attribute__((section(".psram_bss"), aligned(4)));
     static uint16_t g_sheet_last_cursor __attribute__((section(".psram_bss"), aligned(4)));
-    static uint8_t g_sheet_glide_init __attribute__((section(".psram_bss"), aligned(4)));
-    static uint8_t g_modal_prev_on __attribute__((section(".psram_bss"), aligned(4)));
+    static uint8_t g_sheet_glide_init = 0u;
+    static uint8_t g_modal_prev_on = 0u;
     static uint32_t g_modal_enter_ms __attribute__((section(".psram_bss"), aligned(4)));
     uint8_t i;
     int16_t by;
@@ -6330,8 +6348,8 @@ static void draw_quick_overlay(const ui_theme_t *th, sys_cfg_t *cfg)
     /* Entrance slide + focused-pill glide (relative y; see sheet). */
     static ui_glide_t g_quick_glide __attribute__((section(".psram_bss"), aligned(4)));
     static uint16_t g_quick_last_cursor __attribute__((section(".psram_bss"), aligned(4)));
-    static uint8_t g_quick_glide_init __attribute__((section(".psram_bss"), aligned(4)));
-    static uint8_t g_modal_prev_on __attribute__((section(".psram_bss"), aligned(4)));
+    static uint8_t g_quick_glide_init = 0u;
+    static uint8_t g_modal_prev_on = 0u;
     static uint32_t g_modal_enter_ms __attribute__((section(".psram_bss"), aligned(4)));
     uint8_t i;
     int16_t dy = 0;
@@ -6435,8 +6453,8 @@ static void draw_power_overlay(const ui_theme_t *th)
     /* Entrance slide + focused-pill glide (relative y; see sheet). */
     static ui_glide_t g_power_glide __attribute__((section(".psram_bss"), aligned(4)));
     static uint16_t g_power_last_cursor __attribute__((section(".psram_bss"), aligned(4)));
-    static uint8_t g_power_glide_init __attribute__((section(".psram_bss"), aligned(4)));
-    static uint8_t g_modal_prev_on __attribute__((section(".psram_bss"), aligned(4)));
+    static uint8_t g_power_glide_init = 0u;
+    static uint8_t g_modal_prev_on = 0u;
     static uint32_t g_modal_enter_ms __attribute__((section(".psram_bss"), aligned(4)));
     uint8_t i;
     int16_t dy = 0;
@@ -6497,7 +6515,7 @@ static void draw_power_overlay(const ui_theme_t *th)
 
 static void draw_shutdown_card(const ui_theme_t *th)
 {
-    static uint8_t g_modal_prev_on __attribute__((section(".psram_bss"), aligned(4)));
+    static uint8_t g_modal_prev_on = 0u;
     static uint32_t g_modal_enter_ms __attribute__((section(".psram_bss"), aligned(4)));
     uint32_t now_ms;
     uint16_t dur;
@@ -6833,7 +6851,7 @@ static void draw_frame(uint32_t now)
         draw_softkeys(soft_left(), soft_center(), soft_right(), th);
     }
 
-    if (now < g_flash_until) {
+    if (g_flash_until != 0u && (int32_t)(now - g_flash_until) < 0) {
         ui_fill_rect(0, 0, (int16_t)UI_W, 2, 0xFFFFu);
         ui_fill_rect(0, 158, (int16_t)UI_W, 2, 0xFFFFu);
         ui_fill_rect(0, 0, 2, (int16_t)UI_H, 0xFFFFu);
@@ -6859,7 +6877,7 @@ static const char *soft_left(void)
 {
     if (g_pend_shutdown) return "";
     if (ui_power_is_locked()) return "";
-    if (g_confirm_on) return "CANCEL";
+    if (g_confirm_on) return "CANC";
     if (g_quick_on) return "";
     if (g_power_on) return "";
     if (g_sheet_on) return "";
@@ -6872,7 +6890,7 @@ static const char *soft_left(void)
     case SCENE_STOPWATCH: return "RESET";
     case SCENE_TEXT: return "OK";
     case SCENE_CALC: return "CLR";
-    case SCENE_CALENDAR: return "PREV M";
+    case SCENE_CALENDAR: return "PREV";
     case SCENE_LAB: return "CLEAR";
     case SCENE_TORCHTOOLS: return "MODE";
     default: return "";
@@ -7001,9 +7019,11 @@ static void key_home(ui_key_t key, ui_key_ev_t ev, uint32_t now)
     }
     if (ev != EV_PRESS) return;
     if (key >= KEY_1 && key <= KEY_5) {
-        /* old behaviour: digits jump focus and launch at once */
-        g_home_focus = (uint8_t)(key - KEY_1);
-        push_app(g_home_focus, 0u, now);
+        uint8_t idx = (uint8_t)(key - KEY_1);
+        uint8_t target = g_numql[idx];
+        if (target == 0xFFu || target >= APP_COUNT) target = idx;
+        g_home_focus = target;
+        push_app(target, 0u, now);
     } else if (key == KEY_CALL) {
         push_app(g_home_focus, 0u, now);
     } else if (key == KEY_LSK) {
@@ -7018,7 +7038,10 @@ static void key_launcher(ui_key_t key, ui_key_ev_t ev, uint32_t now)
     if (!g_boot_skip && ui_boot_active(now)) return;
     if (ev != EV_PRESS && ev != EV_REPEAT) return;
     if (ev == EV_PRESS && key >= KEY_1 && key <= KEY_5) {
-        launcher_move_to((uint8_t)(key - KEY_1), now);
+        uint8_t idx = (uint8_t)(key - KEY_1);
+        uint8_t target = g_numql[idx];
+        if (target == 0xFFu || target >= APP_COUNT) target = idx;
+        launcher_move_to(target, now);
         return;
     }
     if (key == KEY_OK && ev == EV_PRESS) {
@@ -7119,7 +7142,7 @@ static void key_hex(ui_key_t key, ui_key_ev_t ev, uint32_t now)
     else if (key == KEY_DOWN || key == KEY_OK || key == KEY_CALL || key == KEY_HASH) pg += 1;
     else return;
     if (pg < 0) pg = 0;
-    if (pg > 3) pg = 3;
+    if (pg > 15) pg = 15;
     if ((uint8_t)pg != s->cursor) {
         s->cursor = (uint8_t)pg;
         ui_feedback(FB_NAV);
@@ -7349,16 +7372,22 @@ static void key_sheet(ui_key_t key, ui_key_ev_t ev, uint32_t now)
     stack_slot_t *s = top_slot();
     if (ev != EV_PRESS && ev != EV_REPEAT) return;
     if (key == KEY_UP) {
-        if (g_sheet_cursor > 0u) g_sheet_cursor--;
-        else ui_feedback(FB_BUMP);
-        ui_feedback(FB_NAV);
+        if (g_sheet_cursor > 0u) {
+            g_sheet_cursor--;
+            ui_feedback(FB_NAV);
+        } else {
+            ui_feedback(FB_BUMP);
+        }
         g_redraw = 1u;
         return;
     }
     if (key == KEY_DOWN) {
-        if (g_sheet_cursor < 2u) g_sheet_cursor++;
-        else ui_feedback(FB_BUMP);
-        ui_feedback(FB_NAV);
+        if (g_sheet_cursor < 2u) {
+            g_sheet_cursor++;
+            ui_feedback(FB_NAV);
+        } else {
+            ui_feedback(FB_BUMP);
+        }
         g_redraw = 1u;
         return;
     }
@@ -7533,7 +7562,9 @@ static void handle_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
     /* locked while ACTIVE: shell intercepts before the filter
      * (peer contract); the star hold progress is polled in tick */
     if (locked && ui_power_state() == PWR_ACTIVE) {
-        if (ev == EV_PRESS && key != KEY_STAR) {
+        if (ev == EV_RELEASE) {
+            (void)ui_power_filter_key(key, ev, now); /* clear waking swallow state */
+        } else if (ev == EV_PRESS && key != KEY_STAR) {
             g_shake_on = 1u;
             g_shake_start = now;
             ui_feedback(FB_BUMP);
@@ -7782,6 +7813,8 @@ static void tick_periodic(uint32_t now)
                             fv < ui_offcharge_exit_mv()) ? 1u : 0u;
             if (dead && bat_is_chg() &&
                 ((uint32_t)(now - g_init_ms) < 3000u ||
+                 ui_power_critical() ||
+                 bat_filt() <= 3520u ||
                  ui_power_shutdown_requested())) {
                 ui_power_set_offcharge(1u);
                 g_charge_peek_until_ms = now + 10000u;
@@ -7904,7 +7937,7 @@ static void tick_periodic(uint32_t now)
     /* Torch Tools pattern service: owned output only (magic-gated;
      * exit stops silently, auto-off banners, edges beep + redraw). */
     if (g_tt_magic_sram == TT_MAGIC && g_tt.running) {
-        if (top_id() != SCENE_TORCHTOOLS) {
+        if (top_id() != SCENE_TORCHTOOLS || ui_power_state() != PWR_ACTIVE) {
             tt_stop_output();
         } else if ((uint32_t)(now - g_tt.run_start_ms) >= TT_AUTO_OFF_MS) {
             tt_stop_output();
@@ -8037,7 +8070,8 @@ static void tick_edges(uint32_t now)
 
     if (ui_power_critical()) {
         g_redraw = 1u;
-        if (ui_power_shutdown_requested()) {
+        if (ui_power_shutdown_requested() && !bat_is_chg() &&
+            !ui_power_offcharge_active()) {
             begin_shutdown(now, 1u);
         }
     }
@@ -8105,6 +8139,7 @@ static void tick_long_polls(uint32_t now)
         } else if (ui_input_is_held(KEY_LSK) &&
                    ui_input_held_ms(KEY_LSK, now) > 600u) {
             g_safe_checked = 1u;
+            g_lsk_long_done = 1u; /* don't also open Quick Sheet on the same hold */
             ui_power_safe_mode_enter();
             apply_cfg();
             toast_show("SAFE MODE", 1600u);
@@ -8188,7 +8223,7 @@ static void tick_timers(uint32_t now)
     if (g_pend_reboot && (int32_t)(now - g_reboot_at) >= 0) {
         sys_reset();
     }
-    if (g_flash_until != 0u && now >= g_flash_until) {
+    if (g_flash_until != 0u && (int32_t)(now - g_flash_until) >= 0) {
         g_flash_until = 0u;
         g_redraw = 1u;
     }

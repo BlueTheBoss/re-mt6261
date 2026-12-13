@@ -18,7 +18,7 @@ static uint8_t lcd_display_state = 0u;
 static inline void lcd_sif_pace(void) {
     uint32_t t0 = GPT4_DAT;
     uint32_t target = sif_wait_ticks;
-    uint32_t guard = 256u;
+    uint32_t guard = target * 8u + 256u;
     while ((uint32_t)(GPT4_DAT - t0) < target && guard--) {
     }
 }
@@ -175,11 +175,12 @@ void lcd_read_reg(uint8_t cmd, uint8_t *out, uint8_t n) {
     lcd_sif_wait();
     LCD_SIF_CS = (LCD_SIF_CS & ~0x07u) | 1u;
     (void)LCD_SIF_DATA16; /* dummy cycle */
-    lcd_sif_wait();
+    lcd_sif_pace();
     for (uint8_t i = 0; i < n; i++) {
-        lcd_sif_wait();
+        lcd_sif_pace();
         out[i] = LCD_SIF_DATA;
     }
+    lcd_sif_pace();
     LCD_SIF_RDCTL |= 1u;
     LCD_SIF_CS |= (1u << 24);
 }
@@ -457,9 +458,11 @@ static int lcd_dma_blit(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint32
         dma_dead = 1u;
         LCD_START = 1u;
         LCD_START = 0u;
+        LCD_INTEN &= ~1u;
         (void)LCD_INTSTAT;
         return -1;
     }
+    LCD_INTEN &= ~1u;
     (void)LCD_INTSTAT;
     return 0;
 }
@@ -668,8 +671,9 @@ void lcd_draw_string(uint16_t x, uint16_t y, const char *s, uint16_t fg, uint16_
 static uint8_t lcd_bl_level = 4u;
 
 void lcd_backlight_set(uint8_t level) {
-    lcd_bl_level = (uint8_t)(level & 0x7u);   /* stored==HW (was unclamped) */
-    level = lcd_bl_level;
+    if (level > 7u) level = 7u;
+    uint32_t cpsr = hal_irq_save();
+    lcd_bl_level = level;
     for (uint32_t i = 0; i < PMU_ISINK_CHANNELS; i++) {
         uint16_t v = PMU_ISINK_CON0(i);
         v &= (uint16_t)~0x0071u;
@@ -678,6 +682,7 @@ void lcd_backlight_set(uint8_t level) {
         }
         PMU_ISINK_CON0(i) = v;
     }
+    hal_irq_restore(cpsr);
 }
 
 uint8_t lcd_backlight_get(void) {

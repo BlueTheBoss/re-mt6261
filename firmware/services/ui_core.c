@@ -578,19 +578,22 @@ void ui_mark_dirty(int16_t x, int16_t y, int16_t w, int16_t h)
  * full-screen push is >=38 ms of bus time; without yields a
  * full-screen repaint starves every other task (key input included)
  * for its whole duration. YIELD_HOOK runs between bands only. */
+/* Banded flush of a dirty rect, issuing lcd_set_window per band so no
+ * 0x2C RAMWR stream remains open across ui_flush_yield_hook() yields. */
 __attribute__((weak)) void ui_flush_yield_hook(void) { }
 
 static void flush_rect_yielding(ui_rect_t r)
 {
     int32_t rows_done = 0;
     int32_t total_rows = (int32_t)r.h;
-    lcd_set_window((uint16_t)r.x, (uint16_t)r.y,
-                   (uint16_t)(r.x + r.w - 1), (uint16_t)(r.y + r.h - 1));
     while (rows_done < total_rows) {
         int32_t band = total_rows - rows_done;
         int32_t row;
+        int32_t y0 = (int32_t)r.y + rows_done;
         if (band > 32) band = 32;
-        for (row = (int32_t)r.y + rows_done; row < (int32_t)r.y + rows_done + band; row++) {
+        lcd_set_window((uint16_t)r.x, (uint16_t)y0,
+                       (uint16_t)(r.x + r.w - 1), (uint16_t)(y0 + band - 1));
+        for (row = y0; row < y0 + band; row++) {
             lcd_push_pixels(&ui_fb[row * UI_W + r.x], (uint32_t)r.w);
         }
         rows_done += band;
@@ -629,14 +632,15 @@ void ui_flush_dirty(void)
     dirty_count = 0u;
 }
 
-/* Banded flush of a row range, yielding between bands. */
+/* Banded flush of a row range, setting the window per band so yielding
+ * between bands never leaves an open 0x2C RAMWR stream. */
 static void push_rows_yielding(int32_t y0, int32_t y1)
 {
     int32_t y = y0;
-    lcd_set_window(0, (uint16_t)y0, (uint16_t)(UI_W - 1), (uint16_t)(y1 - 1));
     while (y < y1) {
         int32_t band_end = y + 32;
         if (band_end > y1) band_end = y1;
+        lcd_set_window(0, (uint16_t)y, (uint16_t)(UI_W - 1), (uint16_t)(band_end - 1));
         for (; y < band_end; y++) {
             lcd_push_pixels(&ui_fb[y * UI_W], (uint32_t)UI_W);
         }
@@ -812,6 +816,8 @@ void ui_fill_rect(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t col)
     ui_mark_dirty(d.x, d.y, d.w, d.h);
 }
 
+static int16_t nb_clamp16(int32_t v);
+
 void ui_draw_chamfer_box(int16_t x, int16_t y, int16_t w, int16_t h,
                          uint16_t fill, uint16_t border, uint16_t rim, bool shadow)
 {
@@ -832,11 +838,10 @@ void ui_draw_chamfer_box(int16_t x, int16_t y, int16_t w, int16_t h,
     ox = (int32_t)x + (int32_t)view_x;
     oy = (int32_t)y + (int32_t)view_y;
 
-    /* Solid offset shadow first (2 px down-right). There is no shadow
-     * token in ui_theme_t, so the shadow is drawn in the border color;
-     * the box painted over it leaves a 2 px L on the right/bottom. */
+    /* Solid offset shadow first (2 px down-right). */
     if (shadow) {
-        have_shadow = clipped_dest((int16_t)(x + 2), (int16_t)(y + 2), w, h,
+        have_shadow = clipped_dest(nb_clamp16((int32_t)x + 2),
+                                   nb_clamp16((int32_t)y + 2), w, h,
                                    &shadow_dst);
         if (have_shadow) {
             raw_fill(shadow_dst, border);
@@ -1633,12 +1638,21 @@ static void draw_text_at(int16_t x, int16_t y, uint8_t font_id, const char *str,
             glyph_w = UI_FONT_BODY_W;
             glyph_h = 9;
             break;
-        case FONT_HERO:
+        case FONT_HERO: {
+            const ui_theme_t *th = ui_theme_cur();
+            int32_t sx = (int32_t)x + (int32_t)view_x;
+            int32_t sy = (int32_t)y + (int32_t)view_y;
             adv = UI_FONT_HERO_ADV;
             glyph_w = UI_FONT_HERO_W;
             glyph_h = 22;
-            hero_lut = ui_theme_cur()->aa_bg_lut;
+            hero_lut = th->aa_bg_lut;
+            if (sx >= 0 && sx < UI_W && sy >= 0 && sy < UI_H) {
+                if (ui_fb[sy * UI_W + sx] == th->surface) {
+                    hero_lut = th->aa_surface_lut;
+                }
+            }
             break;
+        }
         default:
             return;
     }

@@ -15,13 +15,15 @@ services header a HAL file is allowed to reach for.
 Run from the firmware directory:  python3 tools/check_layers.py .
 """
 
+import posixpath
 import re
 import sys
 from pathlib import Path
 
-LAYERS = ("boot", "hal", "services", "apps")
+LAYERS = ("boot", "kernel", "hal", "services", "apps")
 ALLOWED = {
-    "boot": set(),
+    "boot": {"boot"},
+    "kernel": {"boot", "hal", "kernel"},
     "hal": {"hal"},
     "services": {"hal", "services"},
     "apps": {"hal", "services", "apps"},
@@ -29,7 +31,10 @@ ALLOWED = {
 ROOT = "root"
 CROSS_CUTTING = "services/log.h"
 
-INCLUDE_RE = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.MULTILINE)
+KERNEL_HEADERS = {"FreeRTOS.h", "list.h", "portmacro.h", "queue.h", "semphr.h", "task.h"}
+
+COMMENT_RE = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
+INCLUDE_RE = re.compile(r'^\s*#\s*include\s+[<"]([^">]+)[>"]', re.MULTILINE)
 
 
 def layer_of(path: Path) -> str:
@@ -41,6 +46,8 @@ def layer_of(path: Path) -> str:
 
 def classify(inc: str):
     """Return the layer a quoted include belongs to, or None if unknown."""
+    if inc in KERNEL_HEADERS:
+        return "kernel"
     parts = Path(inc).parts
     if len(parts) > 1 and parts[0] in LAYERS:
         return parts[0]
@@ -62,15 +69,16 @@ def main() -> int:
         if layer == ROOT:
             continue  # composition root is allowed to know every layer
         checked += 1
-        text = path.read_text(errors="replace")
+        text = COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), path.read_text(errors="replace"))
         for inc in INCLUDE_RE.findall(text):
-            if inc.startswith("../") or inc.startswith("/"):
+            norm = posixpath.normpath(inc.replace("\\", "/"))
+            if inc.startswith("../") or inc.startswith("/") or norm.startswith("..") or norm.startswith("/"):
                 violations.append(f"{rel}: relative/absolute include not allowed: {inc}")
                 continue
-            target = classify(inc)
+            target = classify(norm)
             if target is None:
                 continue  # plain/system header, e.g. <stdint.h>
-            if inc == CROSS_CUTTING:
+            if norm == CROSS_CUTTING:
                 continue
             if target in ALLOWED[layer]:
                 continue

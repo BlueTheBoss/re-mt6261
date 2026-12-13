@@ -16,6 +16,7 @@
 .extern _stack_irq_top
 .extern _stack_abt_top
 .extern _stack_und_top
+.extern _stack_svc_top
 .extern main
 
 _start:
@@ -68,9 +69,8 @@ reset_handler:
     mov     r1, #3
     str     r1, [r0, #4]
 
-    /* SVC stack: disjoint region below the UND/ABT/IRQ carves
-     * (audit P1-3: previously SVC grew down INTO the carves). */
-    ldr     r13, =_stack_und_top
+    /* SVC stack: disjoint region strictly below the IRQ/ABT/UND carves. */
+    ldr     r13, =_stack_svc_top
 
     /* Copy .data from load address to SRAM if needed */
     ldr     r0, =_data_load
@@ -119,10 +119,11 @@ hang:
 
 /* fault_entry: shared by all fault vectors (0x04..0x20).
  * On entry: lr = return address, spsr = saved CPSR, sp = fault-mode SP.
- * Save r0-r12 (52B) + spsr/lr frame, then fault_save(r0 = frame).
+ * Reserve 8 bytes for spsr/lr first, then push r0-r12 (52B).
  * Frame: [r0..r12 @0..48][spsr @52][lr @56]; original sp = frame+60. */
     .global fault_entry
 fault_entry:
+    sub     sp, sp, #8
     stmfd   sp!, {r0-r12}
     mrs     r0, spsr
     str     r0, [sp, #52]                 /* spsr */
@@ -146,8 +147,8 @@ fault_save:
     str     r2, [r1, #12]                 /* pc (= lr) */
     add     r2, r0, #60
     str     r2, [r1, #16]                 /* sp = original entry sp */
-#ifndef FLASH_BUILD
-    mov     r2, #20                       /* RAM build: zero v2 fields, skip regs copy */
+#if defined(DUMP_BUILD)
+    mov     r2, #20                       /* dump_main has 92B padded crash_rec */
     mov     r3, #0
 ram_min:
     str     r3, [r1, r2]
@@ -155,9 +156,12 @@ ram_min:
     cmp     r2, #92
     bne     ram_min
     b       9f
+#elif !defined(FLASH_BUILD) || defined(RAM_SCHED_TEST)
+    b       9f                            /* 20B minimal crash_rec */
 #endif
-    ldr     r2, [r1, #4]
-    and     r2, r2, #0x1F                 /* mode bits */
+    mrs     r3, cpsr
+    str     r3, [r1, #24]                 /* cpsr at fault */
+    and     r2, r3, #0x1F                 /* current fault mode bits */
     mov     r3, #5                        /* type: other */
     cmp     r2, #0x1B
     moveq   r3, #0                        /* undef */
@@ -168,8 +172,6 @@ ram_min:
     cmp     r2, #0x11
     moveq   r3, #4                        /* fiq */
     str     r3, [r1, #20]                 /* type */
-    mrs     r3, cpsr
-    str     r3, [r1, #24]                 /* cpsr at fault */
     mov     r2, #0
     add     r4, r1, #28                   /* regs[] destination */
 1:  ldr     r3, [r0, r2]
@@ -177,7 +179,7 @@ ram_min:
     add     r2, r2, #4
     cmp     r2, #52
     bne     1b
-#ifdef FLASH_BUILD
+#if defined(FLASH_BUILD) && defined(ENABLE_SCHEDULER)
     ldr     r2, =pxCurrentTCB
     ldr     r2, [r2]
     str     r2, [r1, #80]                 /* pxCurrentTCB */
@@ -188,7 +190,7 @@ ram_min:
     ldr     r2, [r2]
     str     r2, [r1, #88]                 /* tick */
 #else
-    mov     r2, #0                        /* no kernel in RAM build */
+    mov     r2, #0                        /* no kernel in superloop/RAM build */
     str     r2, [r1, #80]
     str     r2, [r1, #84]
     str     r2, [r1, #88]
@@ -216,3 +218,24 @@ fault:
     ldr     r1, =0x1209
     str     r1, [r0]
     b       fault
+
+/* ARM-mode IRQ save/restore helpers available to all builds (including
+ * RAM/dump builds that do not link kernel/port/port_arm.S).
+ * hal_irq_restore restores ONLY bit7 (I=0x80), preserving mode/F/T. */
+    .global hal_irq_save
+    .type   hal_irq_save, %function
+hal_irq_save:
+    mrs     r0, cpsr
+    orr     r1, r0, #0x80
+    msr     cpsr_c, r1
+    bx      lr
+
+    .global hal_irq_restore
+    .type   hal_irq_restore, %function
+hal_irq_restore:
+    mrs     r1, cpsr
+    bic     r1, r1, #0x80
+    and     r0, r0, #0x80
+    orr     r1, r1, r0
+    msr     cpsr_c, r1
+    bx      lr

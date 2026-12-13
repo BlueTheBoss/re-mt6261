@@ -44,7 +44,13 @@
 #define I2C_EN38        REG16(I2C_BASE + 0x38u)
 #define I2C_RXCFG48     REG16(I2C_BASE + 0x48u)
 
+static uint8_t i2c_clocked = 0u;
+
 static void i2c_common_setup(void) {
+    if (!i2c_clocked) {
+        REG32(CONFIG_BASE + 0x0324u) = (1u << 6);
+        i2c_clocked = 1u;
+    }
     I2C_EN38 = 1u;
     I2C_STA0C = 15u;
     I2C_CTRL08 = (uint16_t)((I2C_CTRL08 & (uint16_t)~0x0006u) | 0x0001u);
@@ -54,21 +60,18 @@ static void i2c_common_setup(void) {
 }
 
 static int i2c_poll_done(void) {
-    /* Fail-closed clear->set transition (bug hunt F2): bit15 idles HIGH
-     * right after START (cam9 artifact: constant pops even at a wrong
-     * slave), so a plain wait-for-set false-succeeds and i2c_hw_read
-     * returned 0 with garbage. Require: busy (clear) seen, then done
-     * (set). Stock ISR waits are not reproduced by this polled driver;
-     * re-validate with the cam9 wrong-slave 0x82 control (must differ
-     * from a real ACK). */
-    uint32_t to = 800000u;
-    while (to-- && ((I2C_STA0C & 0x8000u) != 0u)) {
+    /* Fail-closed clear->set transition, GPT4-timeboxed (20 ms) so
+     * clock scaling o0..o4 never alters timeout or stalls scanhw. */
+    uint32_t t0 = GPT4_DAT;
+    uint32_t ticks = 20u * GPT4_TICKS_MS;
+    while ((I2C_STA0C & 0x8000u) != 0u) {
+        if ((uint32_t)(GPT4_DAT - t0) >= ticks) return -2;
     }
-    if (to == 0u) return -2;   /* never went busy: idle-high artifact / NACK fast-fail */
-    to = 800000u;
-    while (to-- && ((I2C_STA0C & 0x8000u) == 0u)) {
+    t0 = GPT4_DAT;
+    while ((I2C_STA0C & 0x8000u) == 0u) {
+        if ((uint32_t)(GPT4_DAT - t0) >= ticks) return -1;
     }
-    return to ? 0 : -1;
+    return 0;
 }
 
 /* FIFO depth is unprobed; SCCB callers use 1-3 B. Cap pushes so a
@@ -94,6 +97,7 @@ static int i2c_write_phase(uint8_t slave_byte, const uint8_t *buf,
 void i2c_hw_init(void) {
     /* Clock gate: CTL1 bit6 (as written by stock I2C init path). */
     REG32(CONFIG_BASE + 0x0324u) = (1u << 6);
+    i2c_clocked = 1u;
     i2c_common_setup();
 }
 

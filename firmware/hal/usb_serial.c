@@ -5,9 +5,18 @@
 #define USB_MODE_OUT 0
 #define USB_MODE_IN  1
 
-static uint8_t recv_bfr[64] __attribute__((aligned(4)));
-static int recv_size = 0;
-static int recv_offset = 0;
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+#define USB_RX_RING_CAP 256u
+#else
+#define USB_RX_RING_CAP 64u
+#endif
+
+static uint8_t recv_ring[USB_RX_RING_CAP] __attribute__((aligned(4)));
+static uint16_t rx_head = 0u;
+static uint16_t rx_tail = 0u;
+static uint16_t rx_count = 0u;
+static uint8_t rx_skip_until_nl = 0u;
+static uint8_t rx_reset_pending = 0u;
 static int send_cur = 0;
 static uint8_t tx_online = 0;
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
@@ -15,13 +24,54 @@ static uint32_t usb_flush_drop_cnt = 0, usb_flush_drop_bytes = 0;   /* diag: sil
 static uint32_t usb_rx_drop_cnt = 0, usb_rx_drop_bytes = 0;
 #endif
 
+uint32_t gpt4_now_ms(void) {
+    static uint32_t last_tick = 0u;
+    static uint32_t rem_ticks = 0u;
+    static uint32_t ms_accum  = 0u;
+    static uint8_t  inited    = 0u;
+    uint32_t cpsr = hal_irq_save();
+    uint32_t now = GPT4_DAT;
+    if (!inited) {
+        last_tick = now;
+        ms_accum  = now / GPT4_TICKS_MS;
+        rem_ticks = now % GPT4_TICKS_MS;
+        inited = 1u;
+    } else {
+        uint32_t delta = (uint32_t)(now - last_tick);
+        last_tick = now;
+        while (delta >= GPT4_TICKS_MS * 10000u) {
+            delta -= GPT4_TICKS_MS * 10000u;
+            ms_accum += 10000u;
+        }
+        rem_ticks += delta;
+        if (rem_ticks >= GPT4_TICKS_MS) {
+            uint32_t dms = rem_ticks / GPT4_TICKS_MS;
+            rem_ticks -= dms * GPT4_TICKS_MS;
+            ms_accum += dms;
+        }
+    }
+    uint32_t ret = ms_accum;
+    hal_irq_restore(cpsr);
+    return ret;
+}
+
+static void rx_ring_reset_locked(void) {
+    if (rx_count > 0u) {
+        rx_reset_pending = 1u;
+    }
+    rx_head = 0u;
+    rx_tail = 0u;
+    rx_count = 0u;
+    rx_skip_until_nl = 0u;
+}
+
 #if defined(FLASH_BUILD)
 static uint8_t usb_configured = 0;
 static uint8_t pending_addr = 0;
-static uint8_t addr_seen_pkt = 0u;
 static uint8_t ep0_state = 0; /* 0=IDLE, 1=TX, 2=RX_LINE_CODING */
 static const uint8_t *ep0_tx_ptr = 0;
 static uint16_t ep0_tx_rem = 0;
+static uint8_t ep0_need_zlp = 0;
 static uint8_t line_coding[7] = { 0x00, 0xC2, 0x01, 0x00, 0x00, 0x00, 0x08 }; /* 115200 8N1 */
 static uint32_t usb_rst_cnt = 0;
 static uint32_t usb_ep0_cnt = 0;
@@ -114,18 +164,18 @@ static void usb_bus_reset(void) {
     usb_configured = 0u;
     ep0_tx_ptr = 0;
     ep0_tx_rem = 0u;
+    ep0_need_zlp = 0u;
 
     tx_online = 0u;
     send_cur = 0;
-    recv_size = 0;
-    recv_offset = 0;
+    rx_ring_reset_locked();
+    rx_reset_pending = 1u;
 
     USB_CTRL_FADDR = 0u;
 
-    /* EP0: drop any half-finished control transfer. */
+    /* EP0: clear any half-finished control transfer state using EP0 CSR0 bits. */
     USB_CTRL_INDEX = 0u;
-    USB_CTRL_EP_INCSR1 = (uint8_t)(USB_EP_INCSR1_FLUSHFIFO | USB_EP_INCSR1_CLRDATATOG);
-    USB_CTRL_EP_INCSR1 = 0u;
+    USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY | USB_EP0_CSR_SSETUPEND;
 
     usb_init_ep1();
 
@@ -145,15 +195,23 @@ static void ep0_send_chunk(void) {
     }
     ep0_tx_ptr += n;
     ep0_tx_rem -= n;
-    if (ep0_tx_rem == 0u) {
+    if (ep0_tx_rem == 0u && !ep0_need_zlp) {
         ep0_state = 0u;
         USB_CTRL_EP_INCSR1 = USB_EP0_CSR_INPKTRDY | USB_EP0_CSR_DATAEND;
     } else {
-        USB_CTRL_EP_INCSR1 = USB_EP0_CSR_INPKTRDY;
+        if (ep0_tx_rem == 0u && n < 64u) {
+            ep0_need_zlp = 0u;
+            ep0_state = 0u;
+            USB_CTRL_EP_INCSR1 = USB_EP0_CSR_INPKTRDY | USB_EP0_CSR_DATAEND;
+        } else {
+            if (ep0_tx_rem == 0u) ep0_need_zlp = 0u; /* next IRQ/poll sends ZLP (n==0) */
+            USB_CTRL_EP_INCSR1 = USB_EP0_CSR_INPKTRDY;
+        }
     }
 }
 
 static void ep0_start_tx(const uint8_t *buf, uint16_t len, uint16_t wLength) {
+    ep0_need_zlp = (len < wLength && len > 0u && (len % 64u) == 0u) ? 1u : 0u;
     if (len > wLength) len = wLength;
     ep0_tx_ptr = buf;
     ep0_tx_rem = len;
@@ -166,22 +224,18 @@ static void usb_ep0_service_inner(void) {
     uint8_t csr = USB_CTRL_EP_INCSR1;
 
     if (csr & USB_EP0_CSR_SENTSTALL) {
-        USB_CTRL_EP_INCSR1 = (uint8_t)(csr & ~USB_EP0_CSR_SENTSTALL);
+        USB_CTRL_EP_INCSR1 = 0u;
         ep0_state = 0u;
+        ep0_need_zlp = 0u;
     }
     if (csr & USB_EP0_CSR_SETUPEND) {
         USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SSETUPEND;
         ep0_state = 0u;
+        ep0_need_zlp = 0u;
     }
-    /* Immediate apply (reverted staging 2026-12-08 eve): staging
-     * deadlocked enumeration at 10 ms poll cadence — the status
-     * stage's INPKTRDY set-phase is never sampled between polls, so
-     * addr_seen_pkt never sets and FADDR is never applied (v2fix
-     * bisect: immediate enumerates, staged never does). */
     if (pending_addr != 0u && !(csr & USB_EP0_CSR_INPKTRDY)) {
         USB_CTRL_FADDR = pending_addr;
         pending_addr = 0u;
-        addr_seen_pkt = 0u;
     }
 
     if (ep0_state == 1u) {
@@ -196,7 +250,7 @@ static void usb_ep0_service_inner(void) {
     }
 
     uint8_t cnt = USB_CTRL_EP_COUNT1;
-    if (ep0_state == 2u) {
+    if (ep0_state == 2u && cnt != 8u) {
         for (uint8_t i = 0u; i < cnt && i < 7u; i++) {
             line_coding[i] = REG8(USB_CTRL_EP0_FIFO_DB0);
         }
@@ -207,6 +261,7 @@ static void usb_ep0_service_inner(void) {
         USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY | USB_EP0_CSR_DATAEND;
         return;
     }
+    ep0_state = 0u;
 
     if (cnt < 8u) {
         for (uint8_t i = 0u; i < cnt; i++) (void)REG8(USB_CTRL_EP0_FIFO_DB0);
@@ -246,13 +301,13 @@ static void usb_ep0_service_inner(void) {
             return;
         } else if (bReq == 0x05u) { /* SET_ADDRESS */
             pending_addr = (uint8_t)(wVal & 0x7Fu);
-            addr_seen_pkt = 0u;
             USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY | USB_EP0_CSR_DATAEND;
             return;
         } else if (bReq == 0x09u) { /* SET_CONFIGURATION */
             usb_configured = (uint8_t)(wVal & 0xFFu);
+            rx_ring_reset_locked();
             usb_init_ep1();
-            if (usb_configured) tx_online = 1u;
+            tx_online = usb_configured ? 1u : 0u;
             USB_CTRL_INDEX = 0u;
             USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY | USB_EP0_CSR_DATAEND;
             return;
@@ -268,8 +323,6 @@ static void usb_ep0_service_inner(void) {
             ep0_start_tx(z2, 2u, wLen);
             return;
         } else if (bReq == 0x0Bu || bReq == 0x01u || bReq == 0x03u) {
-            /* SET_INTERFACE / CLEAR_FEATURE / SET_FEATURE: no-op success
-             * (was stall; Linux tolerates, stricter hosts may not) */
             USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY | USB_EP0_CSR_DATAEND;
             return;
         }
@@ -284,13 +337,13 @@ static void usb_ep0_service_inner(void) {
             ep0_start_tx(line_coding, 7u, wLen);
             return;
         } else if (bReq == 0x22u) { /* SET_CONTROL_LINE_STATE */
-            tx_online = (wVal & 1u) ? 1u : 0u;   /* DTR clear parks TX (was set-only) */
+            tx_online = (wVal & 1u) ? 1u : 0u;   /* DTR clear parks TX */
             USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY | USB_EP0_CSR_DATAEND;
             return;
         }
     }
 
-    USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY | USB_EP0_CSR_SENDSTALL | USB_EP0_CSR_DATAEND;
+    USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY | USB_EP0_CSR_SENDSTALL;
 }
 #endif /* FLASH_BUILD */
 
@@ -301,7 +354,7 @@ static void usb_ep0_service(void) {
 }
 #endif
 
-void usb_flush(void) {
+static void usb_flush_locked(void) {
     if (send_cur == 0) {
         return;
     }
@@ -315,23 +368,24 @@ void usb_flush(void) {
     usb_set_mode(1u, USB_MODE_IN);
     USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_INPKTRDY;
 
-    /* Poll INPKTRDY directly (clear-on-read INTRIN can be drained by EP0 polling) */
-    uint32_t timeout = 60000u;
-    while (timeout > 0u) {
+    /* GPT4-timeboxed wait (10 ms): clock-independent across o0..o4 */
+    uint32_t t0 = GPT4_DAT;
+    uint32_t ticks = 10u * GPT4_TICKS_MS;
+    uint32_t guard = 200000u;
+    int timed_out = 1;
+    while ((uint32_t)(GPT4_DAT - t0) < ticks && guard--) {
         if (!(USB_CTRL_EP_INCSR1 & USB_EP_INCSR1_INPKTRDY)) {
+            timed_out = 0;
             break;
         }
-        timeout--;
     }
-    if (timeout == 0u) {
+    if (timed_out) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         usb_flush_drop_cnt++;
         usb_flush_drop_bytes += (uint32_t)send_cur;
 #endif
         USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_FLUSHFIFO;
-#if !defined(FLASH_BUILD)
         tx_online = 0u;
-#endif
     } else {
 #if defined(FLASH_BUILD)
         usb_tx_cnt += (uint32_t)send_cur;
@@ -342,6 +396,27 @@ void usb_flush(void) {
     send_cur = 0;
 }
 
+void usb_flush(void) {
+    uint32_t cpsr = hal_irq_save();
+    usb_flush_locked();
+    hal_irq_restore(cpsr);
+}
+
+static void rx_rollback_partial_line_locked(void) {
+    /* Discard any incomplete trailing line after the last '\n' in recv_ring */
+    uint16_t keep = 0u;
+    for (uint16_t i = 0u; i < rx_count; i++) {
+        uint16_t idx = (uint16_t)((rx_head + i) % USB_RX_RING_CAP);
+        if (recv_ring[idx] == (uint8_t)'\n') {
+            keep = (uint16_t)(i + 1u);
+        }
+    }
+    rx_count = keep;
+    rx_tail = (uint16_t)((rx_head + keep) % USB_RX_RING_CAP);
+    rx_skip_until_nl = 1u;
+    rx_reset_pending = 1u;
+}
+
 static void usb_receive_packet(void) {
     USB_CTRL_INDEX = 1u;
     if (!(USB_CTRL_EP_OUTCSR1 & USB_EP_OUTCSR1_RXPKTRDY)) {
@@ -349,30 +424,34 @@ static void usb_receive_packet(void) {
     }
 
     uint16_t cnt = (uint16_t)(USB_CTRL_EP_COUNT1 | ((uint16_t)(USB_CTRL_EP_COUNT2 & 0x03u) << 8));
-    if (cnt > (uint16_t)sizeof(recv_bfr)) {
-        cnt = (uint16_t)sizeof(recv_bfr);
-    }
+    uint16_t free_space = (uint16_t)(USB_RX_RING_CAP - rx_count);
+    int can_store = (cnt <= 64u && cnt <= free_space) ? 1 : 0;
 
-    /* Never overwrite an unread packet: drain-and-drop instead (F6).
-     * Unread iff bytes remain (recv_size is remaining-count, decremented
-     * by usb_getc — the old recv_size>recv_offset test was wrong in the
-     * packet's second half). */
-    int unread = (recv_size > 0) ? 1 : 0;
-    for (uint16_t i = 0; i < cnt; i++) {
-        uint8_t b = REG8(USB_CTRL_EP1_FIFO_DB0);
-        if (!unread) recv_bfr[i] = b;
-    }
-    if (!unread) {
-        recv_size = (int)cnt;
-        recv_offset = 0;
-        tx_online = 1;
-#if defined(FLASH_BUILD)
-        usb_rx_cnt += (uint32_t)cnt;
-#endif
-    } else {
+    if (!can_store) {
+        for (uint16_t i = 0u; i < cnt; i++) {
+            (void)REG8(USB_CTRL_EP1_FIFO_DB0);
+        }
+        rx_rollback_partial_line_locked();
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         usb_rx_drop_cnt++;
         usb_rx_drop_bytes += (uint32_t)cnt;
+#endif
+    } else {
+        for (uint16_t i = 0u; i < cnt; i++) {
+            uint8_t b = REG8(USB_CTRL_EP1_FIFO_DB0);
+            if (rx_skip_until_nl) {
+                if (b == (uint8_t)'\n') {
+                    rx_skip_until_nl = 0u;
+                }
+                continue;
+            }
+            recv_ring[rx_tail] = b;
+            rx_tail = (uint16_t)((rx_tail + 1u) % USB_RX_RING_CAP);
+            rx_count++;
+        }
+        tx_online = 1u;
+#if defined(FLASH_BUILD)
+        usb_rx_cnt += (uint32_t)cnt;
 #endif
     }
 
@@ -380,6 +459,7 @@ static void usb_receive_packet(void) {
 }
 
 void usb_service(void) {
+    uint32_t cpsr = hal_irq_save();
     uint8_t intrusb = USB_CTRL_INTRUSB;
     (void)USB_CTRL_INTROUT;
 
@@ -387,27 +467,30 @@ void usb_service(void) {
 #if defined(FLASH_BUILD)
         usb_bus_reset();
         (void)USB_CTRL_INTRIN;
-        return;   /* nothing else in this sample is meaningful */
+        hal_irq_restore(cpsr);
+        return;
 #else
         tx_online = 0u;
         send_cur = 0;
-        recv_size = 0;
+        rx_ring_reset_locked();
+        rx_reset_pending = 1u;
+        hal_irq_restore(cpsr);
+        return;
 #endif
-    } else if (intrusb & USB_INTRUSB_SUSPEND) {
-        /* Host suspended the bus: stop queueing until it talks to us again */
+    }
+    if (intrusb & USB_INTRUSB_SUSPEND) {
         tx_online = 0u;
-    } else if (intrusb & USB_INTRUSB_RESUME) {
+    }
+    if (intrusb & USB_INTRUSB_RESUME) {
 #if defined(FLASH_BUILD)
         if (usb_configured) tx_online = 1u;
 #endif
     }
 
 #if defined(FLASH_BUILD)
-    /* Fallback: some replug paths never raise INTRUSB_RESET in our polling
-     * window but the core still zeroes FADDR. Treat "configured device with
-     * address 0" as a reset instead of printing into a dead endpoint. */
     if (usb_configured && USB_CTRL_FADDR == 0u) {
         usb_bus_reset();
+        hal_irq_restore(cpsr);
         return;
     }
 
@@ -418,6 +501,7 @@ void usb_service(void) {
     if (USB_CTRL_EP_OUTCSR1 & USB_EP_OUTCSR1_RXPKTRDY) {
         usb_receive_packet();
     }
+    hal_irq_restore(cpsr);
 }
 
 static void usb_poll(void) {
@@ -445,31 +529,28 @@ int usb_is_connected(void) {
 
 void usb_serial_init(void) {
     CLKGATE_CTL1_CLR = CLKGATE_CTL1_USB;
-    recv_size = 0;
-    recv_offset = 0;
+    if ((GPT4_CON & 1u) == 0u) GPT4_CON = 1u;
+    rx_head = 0u;
+    rx_tail = 0u;
+    rx_count = 0u;
+    rx_skip_until_nl = 0u;
+    rx_reset_pending = 0u;
     send_cur = 0;
     tx_online = (USB_CTRL_FADDR != 0u) ? 1u : 0u;
 #if defined(FLASH_BUILD)
-    /* ALWAYS run the cold PHY/UPLL/MUSB-core reset at boot (2026-12-08
-     * USB-dead saga): the warm path (skip when FADDR!=0) seeded
-     * configured=1 from BROM-session leftovers and never reset the
-     * MUSB core, leaving EP0 wedged after dirty sessions. The host
-     * bus-resets on connect anyway; start clean and unconfigured. */
     usb_configured = 0u;
     tx_online = 0u;
     pending_addr = 0u;
     ep0_state = 0u;
+    ep0_need_zlp = 0u;
     {
         /* Cold-boot USB PHY + UPLL + MUSB init (brom.bin @ 0x04b0, 0x1466, 0x1500) */
         UPLL_CON0 |= 1u;
-        /* BROM PHY-enable (brom.bin 0x1466) only CLEARs CON4 bit15.
-         * Setting bits[18:17]=3 here (old code, from a MAUI citation)
-         * breaks enumeration on cold boots — verified 2026-12-08:
-         * warm boots (BROM config inherited) always worked, cold
-         * boots (drain) never enumerated. Match BROM exactly. */
         USB_PHY_CON4 &= ~(1u << 15);
         USB_PHY_CON0 |= (1u << 11);
-        for (volatile uint32_t w = 0; w < 600000u; w++) {
+        uint32_t t0 = GPT4_DAT;
+        uint32_t g = 1000000u;
+        while ((uint32_t)(GPT4_DAT - t0) < (10u * GPT4_TICKS_MS) && g--) {
         }
         USB_CTRL_RSTCTRL = 0x80u;
         USB_CTRL_RSTCTRL = 0x00u;
@@ -500,63 +581,94 @@ void usb_serial_init(void) {
     usb_poll();
 }
 
-static void usb_putc_raw(char c, int flush_now) {
-    if (!tx_online && USB_CTRL_FADDR != 0u) {
-        tx_online = 1u;
-    }
-    if (!tx_online) {
+static void usb_putc_raw_locked(char c, int flush_now) {
+    if (!tx_online || USB_CTRL_FADDR == 0u) {
         return;
     }
     USB_CTRL_INDEX = 1u;   /* never write the EP0 FIFO by stale INDEX (F6) */
     REG8(USB_CTRL_EP1_FIFO_DB0) = (uint8_t)c;
     send_cur++;
     if (flush_now || send_cur >= 64) {
-        usb_flush();
+        usb_flush_locked();
     }
 }
 
 void usb_putc(char c) {
+    uint32_t cpsr = hal_irq_save();
     if (c == '\n') {
-        usb_putc_raw('\r', 0);
+        usb_putc_raw_locked('\r', 0);
     }
-    usb_putc_raw(c, 1);
+    usb_putc_raw_locked(c, 1);
+    hal_irq_restore(cpsr);
 }
 
-/* Binary-safe raw write: no '\n' expansion, packets flushed at 64 B by
- * usb_putc_raw. For dump/probe payloads that stream non-text data. */
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+/* Binary-safe raw write: no '\n' expansion, packets flushed at 64 B,
+ * with ZLP termination on exact 64-byte multiples. */
 void usb_write_raw(const uint8_t *data, uint32_t len) {
+    uint32_t cpsr = hal_irq_save();
     for (uint32_t i = 0; i < len; i++) {
-        usb_putc_raw((char)data[i], 0);
+        usb_putc_raw_locked((char)data[i], 0);
     }
-    usb_flush();
+    usb_flush_locked();
+    if (len > 0u && (len % 64u) == 0u && tx_online && USB_CTRL_FADDR != 0u) {
+        usb_set_mode(1u, USB_MODE_IN);
+        USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_INPKTRDY;
+        uint32_t t0 = GPT4_DAT;
+        uint32_t guard = 200000u;
+        while ((uint32_t)(GPT4_DAT - t0) < (10u * GPT4_TICKS_MS) && guard--) {
+            if (!(USB_CTRL_EP_INCSR1 & USB_EP_INCSR1_INPKTRDY)) break;
+        }
+        usb_set_mode(1u, USB_MODE_OUT);
+    }
+    hal_irq_restore(cpsr);
 }
+#endif
 
 void usb_puts(const char *s) {
+    uint32_t cpsr = hal_irq_save();
     while (*s) {
         if (*s == '\n') {
-            usb_putc_raw('\r', 0);
+            usb_putc_raw_locked('\r', 0);
         }
-        usb_putc_raw(*s++, 0);
+        usb_putc_raw_locked(*s++, 0);
     }
-    usb_flush();
+    usb_flush_locked();
+    hal_irq_restore(cpsr);
 }
 
 int usb_available(void) {
-    if (recv_size == 0) {
+    if (rx_count == 0u) {
         usb_poll();
     }
-    return recv_size > 0;
+    return rx_count > 0u;
+}
+
+int usb_rx_take_reset(void) {
+    uint32_t cpsr = hal_irq_save();
+    int r = rx_reset_pending ? 1 : 0;
+    rx_reset_pending = 0u;
+    hal_irq_restore(cpsr);
+    return r;
 }
 
 int usb_getc(void) {
-    /* GPT4-timeboxed (audit B6/perf #13): ~5 ms max spin. */
     uint32_t t0 = GPT4_DAT;
-    while (recv_size == 0) {
+    uint32_t guard = 200000u;
+    while (rx_count == 0u) {
         usb_poll();
-        if ((uint32_t)(GPT4_DAT - t0) >= 5u * GPT4_TICKS_MS) return -1;
+        if ((uint32_t)(GPT4_DAT - t0) >= 5u * GPT4_TICKS_MS || guard-- == 0u) return -1;
     }
-    recv_size--;
-    return (int)recv_bfr[recv_offset++];
+    uint32_t cpsr = hal_irq_save();
+    if (rx_count == 0u) {
+        hal_irq_restore(cpsr);
+        return -1;
+    }
+    uint8_t b = recv_ring[rx_head];
+    rx_head = (uint16_t)((rx_head + 1u) % USB_RX_RING_CAP);
+    rx_count--;
+    hal_irq_restore(cpsr);
+    return (int)b;
 }
 
 static void print_uint(uint32_t val, uint32_t base, int width, char pad, int upper) {
@@ -569,23 +681,24 @@ static void print_uint(uint32_t val, uint32_t base, int width, char pad, int upp
     } while (val != 0u && n < (int)sizeof(buf));
 
     for (int i = n; i < width; i++) {
-        usb_putc_raw(pad, 0);
+        usb_putc_raw_locked(pad, 0);
     }
     while (n > 0) {
-        usb_putc_raw(buf[--n], 0);
+        usb_putc_raw_locked(buf[--n], 0);
     }
 }
 
 void usb_printf(const char *fmt, ...) {
+    uint32_t cpsr = hal_irq_save();
     va_list ap;
     va_start(ap, fmt);
 
     while (*fmt) {
         if (*fmt != '%') {
             if (*fmt == '\n') {
-                usb_putc_raw('\r', 0);
+                usb_putc_raw_locked('\r', 0);
             }
-            usb_putc_raw(*fmt++, 0);
+            usb_putc_raw_locked(*fmt++, 0);
             continue;
         }
         fmt++;
@@ -596,28 +709,29 @@ void usb_printf(const char *fmt, ...) {
             fmt++;
         }
         while (*fmt >= '0' && *fmt <= '9') {
-            width = width * 10 + (*fmt - '0');
+            if (width < 32) width = width * 10 + (*fmt - '0');
             fmt++;
         }
+        if (width > 32) width = 32;
         switch (*fmt) {
         case 'c': {
             char c = (char)va_arg(ap, int);
-            usb_putc_raw(c, 0);
+            usb_putc_raw_locked(c, 0);
             break;
         }
         case 's': {
             const char *s = va_arg(ap, const char *);
             if (!s) s = "(null)";
             while (*s) {
-                if (*s == '\n') usb_putc_raw('\r', 0);
-                usb_putc_raw(*s++, 0);
+                if (*s == '\n') usb_putc_raw_locked('\r', 0);
+                usb_putc_raw_locked(*s++, 0);
             }
             break;
         }
         case 'd': {
             int32_t v = va_arg(ap, int32_t);
             if (v < 0) {
-                usb_putc_raw('-', 0);
+                usb_putc_raw_locked('-', 0);
                 print_uint((uint32_t)(-(v + 1)) + 1u, 10u,
                            width > 0 ? width - 1 : 0, pad, 0);
             } else {
@@ -635,37 +749,43 @@ void usb_printf(const char *fmt, ...) {
             print_uint(va_arg(ap, uint32_t), 16u, width, pad, 1);
             break;
         case '%':
-            usb_putc_raw('%', 0);
+            usb_putc_raw_locked('%', 0);
             break;
         case '\0':
             fmt--;
             break;
         default:
-            usb_putc_raw('%', 0);
-            usb_putc_raw(*fmt, 0);
+            usb_putc_raw_locked('%', 0);
+            usb_putc_raw_locked(*fmt, 0);
             break;
         }
         fmt++;
     }
 
     va_end(ap);
-    usb_flush();
+    usb_flush_locked();
+    hal_irq_restore(cpsr);
 }
 
 #if defined(FLASH_BUILD)
 void usb_debug_dump(void) {
+    uint32_t cpsr = hal_irq_save();
     USB_CTRL_INDEX = 1u;
+    uint8_t in1 = USB_CTRL_EP_INCSR1;
+    uint8_t in2 = USB_CTRL_EP_INCSR2;
+    uint8_t out1 = USB_CTRL_EP_OUTCSR1;
+    uint8_t cnt1 = USB_CTRL_EP_COUNT1;
+    hal_irq_restore(cpsr);
     usb_printf("USB FADDR=%02X CFG=%u TX_ON=%u CON=%08X PWR=%02X\n",
                (uint32_t)USB_CTRL_FADDR, (uint32_t)usb_configured, (uint32_t)tx_online,
                USB_CTRL_CON, (uint32_t)USB_CTRL_POWER);
     usb_printf("USB INCSR=%02X/%02X OUTCSR=%02X CNT=%u RST=%u EP0=%u TX=%u RX=%u\n",
-               (uint32_t)USB_CTRL_EP_INCSR1, (uint32_t)USB_CTRL_EP_INCSR2,
-               (uint32_t)USB_CTRL_EP_OUTCSR1, (uint32_t)USB_CTRL_EP_COUNT1,
+               (uint32_t)in1, (uint32_t)in2, (uint32_t)out1, (uint32_t)cnt1,
                usb_rst_cnt, usb_ep0_cnt, usb_tx_cnt, usb_rx_cnt);
 #if !defined(RAM_SCHED_TEST)
     usb_printf("USBQ pend=%u ep0st=%u cur=%u rem=%d fldrop=%u/%u rxdrop=%u/%u\n",
                (uint32_t)pending_addr, (uint32_t)ep0_state,
-               (uint32_t)send_cur, recv_size,
+               (uint32_t)send_cur, (int)rx_count,
                usb_flush_drop_cnt, usb_flush_drop_bytes,
                usb_rx_drop_cnt, usb_rx_drop_bytes);
 #endif

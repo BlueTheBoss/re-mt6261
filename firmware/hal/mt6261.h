@@ -406,9 +406,9 @@ static inline uint32_t gpt4_now(void) {
     return GPT4_DAT;
 }
 
-static inline uint32_t gpt4_now_ms(void) {
-    return GPT4_DAT / GPT4_TICKS_MS;
-}
+uint32_t gpt4_now_ms(void);
+uint32_t hal_irq_save(void);
+void hal_irq_restore(uint32_t cpsr);
 
 void delay_ms(uint32_t ms);
 

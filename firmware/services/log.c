@@ -26,7 +26,7 @@ static void out_str(log_out_t *o, const char *s) {
     while (*s) out_ch(o, *s++);
 }
 
-static void out_uint(log_out_t *o, uint32_t val, uint32_t base, int width, char pad, int upper) {
+static void out_uint(log_out_t *o, uint32_t val, uint32_t base, int width, char pad, int upper, int neg) {
     char tmp[16];
     const char *digs = upper ? "0123456789ABCDEF" : "0123456789abcdef";
     int n = 0;
@@ -34,34 +34,37 @@ static void out_uint(log_out_t *o, uint32_t val, uint32_t base, int width, char 
         tmp[n++] = digs[val % base];
         val /= base;
     } while (val != 0u && n < (int)sizeof(tmp));
-    for (int i = n; i < width; i++) out_ch(o, pad);
+    int total = n + (neg ? 1 : 0);
+    if (neg && pad == '0') out_ch(o, '-');
+    for (int i = total; i < width; i++) out_ch(o, pad);
+    if (neg && pad != '0') out_ch(o, '-');
     while (n > 0) out_ch(o, tmp[--n]);
 }
 
 void os_log_init(void) {
-    log_t0 = GPT4_DAT;
+    uint32_t cpsr = hal_irq_save();
+    log_t0 = gpt4_now_ms();
     log_head = 0u;
     log_cnt = 0u;
+    hal_irq_restore(cpsr);
 }
 
 void os_log_clear(void) {
+    uint32_t cpsr = hal_irq_save();
     log_head = 0u;
     log_cnt = 0u;
+    hal_irq_restore(cpsr);
 }
 
 void os_log(const char *tag, const char *fmt, ...) {
-    /* NOTE: IRQ-off critical section (audit P8.3) tried here and
-     * reverted for boot-wedge bisect — suspected of hanging the
-     * boot at the first os_log call. Re-add via portENTER_CRITICAL
-     * (kernel) once diagnosed. */
-    char *slot = log_buf[log_head];
-    log_out_t o = { slot, 0u, OS_LOG_LEN };
+    char tmp_line[OS_LOG_LEN];
+    log_out_t o = { tmp_line, 0u, OS_LOG_LEN };
 
-    /* Timestamp in tenths of a second since boot */
-    uint32_t dt_ms = (uint32_t)(GPT4_DAT - log_t0) / GPT4_TICKS_MS;
+    /* Timestamp in tenths of a second since boot (wrap-safe gpt4_now_ms) */
+    uint32_t dt_ms = (uint32_t)(gpt4_now_ms() - log_t0);
     uint32_t sec = dt_ms / 1000u;
     uint32_t tenth = (dt_ms % 1000u) / 100u;
-    out_uint(&o, sec % 1000u, 10u, 3, '0', 0);
+    out_uint(&o, sec % 1000u, 10u, 3, '0', 0, 0);
     out_ch(&o, '.');
     out_ch(&o, (char)('0' + tenth));
     out_ch(&o, ' ');
@@ -82,7 +85,7 @@ void os_log(const char *tag, const char *fmt, ...) {
         int width = 0;
         if (*fmt == '0') { pad = '0'; fmt++; }
         while (*fmt >= '0' && *fmt <= '9') {
-            width = width * 10 + (*fmt - '0');
+            if (width < 32) width = width * 10 + (*fmt - '0');
             fmt++;
         }
         switch (*fmt) {
@@ -95,21 +98,20 @@ void os_log(const char *tag, const char *fmt, ...) {
         case 'd': {
             int32_t v = va_arg(ap, int32_t);
             if (v < 0) {
-                out_ch(&o, '-');
-                out_uint(&o, (uint32_t)(-(v + 1)) + 1u, 10u, width > 0 ? width - 1 : 0, pad, 0);
+                out_uint(&o, (uint32_t)(-(v + 1)) + 1u, 10u, width, pad, 0, 1);
             } else {
-                out_uint(&o, (uint32_t)v, 10u, width, pad, 0);
+                out_uint(&o, (uint32_t)v, 10u, width, pad, 0, 0);
             }
             break;
         }
         case 'u':
-            out_uint(&o, va_arg(ap, uint32_t), 10u, width, pad, 0);
+            out_uint(&o, va_arg(ap, uint32_t), 10u, width, pad, 0, 0);
             break;
         case 'x':
-            out_uint(&o, va_arg(ap, uint32_t), 16u, width, pad, 0);
+            out_uint(&o, va_arg(ap, uint32_t), 16u, width, pad, 0, 0);
             break;
         case 'X':
-            out_uint(&o, va_arg(ap, uint32_t), 16u, width, pad, 1);
+            out_uint(&o, va_arg(ap, uint32_t), 16u, width, pad, 1, 0);
             break;
         case '%':
             out_ch(&o, '%');
@@ -125,14 +127,20 @@ void os_log(const char *tag, const char *fmt, ...) {
         fmt++;
     }
     va_end(ap);
-    slot[o.pos] = '\0';
+    tmp_line[o.pos] = '\0';
 
+    uint32_t cpsr = hal_irq_save();
+    char *slot = log_buf[log_head];
+    for (uint16_t i = 0u; i <= o.pos; i++) {
+        slot[i] = tmp_line[i];
+    }
     log_head = (uint16_t)((log_head + 1u) % OS_LOG_CAP);
     if (log_cnt < OS_LOG_CAP) log_cnt++;
     log_seq_next++;
+    hal_irq_restore(cpsr);
 
     if (usb_is_connected()) {
-        usb_printf("[%s]\n", slot);
+        usb_printf("[%s]\n", tmp_line);
     }
 }
 

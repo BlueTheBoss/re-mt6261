@@ -35,6 +35,8 @@ static inline void vListInitialise(List_t *pxList) {
     pxList->xListEnd.pxNext = &pxList->xListEnd;
     pxList->xListEnd.pxPrevious = &pxList->xListEnd;
     pxList->xListEnd.xItemValue = portMAX_DELAY;
+    pxList->xListEnd.pvOwner = NULL;
+    pxList->xListEnd.pvContainer = pxList;
 }
 
 #endif /* LIST_H */

@@ -5,7 +5,7 @@ ENTRY(_start)
 
 MEMORY
 {
-    FLASH (rx) : ORIGIN = 0x1000A5B0, LENGTH = 0x0020AA50   /* ends 0x2B0000: settings pool reserved above */
+    FLASH (rx) : ORIGIN = 0x1000A5B0, LENGTH = 0x002A5A50   /* ends 0x2B0000: settings pool reserved above */
     /* MT6261 BROM SYSRAM ceiling is 0x7000B000 */
     SRAM  (rwx) : ORIGIN = 0x70008000, LENGTH = 0x00003000
     /* PSRAM window (EMI_REMAP=3, see docs/FLASH_MAP.md sec.3): UI
@@ -62,12 +62,17 @@ SECTIONS
     } > SRAM
 
     _stack_top = ORIGIN(SRAM) + LENGTH(SRAM);
-    /* Per-mode stacks carved below the SVC stack top (audit P0.1:
-     * all modes previously shared _stack_top). FIQ reuses UND slot. */
-    _stack_irq_top = _stack_top - 512;
-    _stack_abt_top = _stack_irq_top - 128;
+    /* Per-mode stacks carved below _stack_top (ARM stacks grow downward).
+     * FIQ reuses the UND slot; SVC sits strictly below UND. */
+    _stack_irq_top = _stack_top;
+    _stack_abt_top = _stack_irq_top - 512;
     _stack_und_top = _stack_abt_top - 128;
+    _stack_svc_top = _stack_und_top - 128;
+
+    /DISCARD/ : {
+        *(.ARM.exidx* .ARM.extab*)
+    }
 }
-ASSERT((_stack_und_top - _noinit_end) >= 1024, "Insufficient SVC stack budget (disjoint mode carves)");
+ASSERT(_stack_svc_top >= _noinit_end && (_stack_svc_top - _noinit_end) >= 1024, "Insufficient SVC stack budget (disjoint mode carves)");
 ASSERT(_start == 0x1000A5B0, ".text start drifted from GFH entry (alignment bug class)");
 ASSERT(_psram_end <= 0x003FB000, "PSRAM buffers overrun into modem staging area (top 20 KB)");

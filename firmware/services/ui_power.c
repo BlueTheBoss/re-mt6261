@@ -70,9 +70,8 @@ static uint16_t        s_wake_time_ms;
 #define KPD_F_MODE_SHIFT   4u
 #define KPD_LED_AUTO_HOLD_MS 3000u /* AUTO: lit within this of last keypress */
 static uint8_t         s_kpd_flags;
-/* Low 16 bits of the last keypress ms: the 3000 ms AUTO window
- * is computed mod 2^16, exact for any elapsed < 65536 ms. */
-static uint16_t        s_last_kpd_press_ms;
+/* Last keypress ms: full 32-bit epoch for smooth wrap-safe comparisons. */
+static uint32_t        s_last_kpd_press_ms;
 
 static uint8_t kpd_mode_get(void)
 {
@@ -150,6 +149,20 @@ sys_cfg_t *ui_cfg(void)
     return &s_cfg;
 }
 
+static void cfg_sanitize(sys_cfg_t *c)
+{
+    if (c->brightness > 10u)      c->brightness = 7u;
+    if (c->timeout_idx > 4u)      c->timeout_idx = 2u;
+    if (c->theme_idx > 3u)        c->theme_idx = 0u;
+    if (c->anim_mode > 2u)        c->anim_mode = 0u;
+    if (c->launcher_mode > 1u)    c->launcher_mode = 0u;
+    if (c->auto_lock_mode > 2u)   c->auto_lock_mode = 0u;
+    if (c->bat_readout > 2u)      c->bat_readout = 1u;
+    if (c->usb_mode > 2u)         c->usb_mode = 2u;
+    if (c->volume > 10u)          c->volume = 6u;
+    if (c->key_repeat_speed > 2u) c->key_repeat_speed = 1u;
+}
+
 bool sys_cfg_load(sys_cfg_t *out)
 {
     sys_cfg_t slot[2];
@@ -177,6 +190,7 @@ bool sys_cfg_load(sys_cfg_t *out)
     }
 
     if (best >= 0) {
+        cfg_sanitize(&slot[best]);
         s_cfg       = slot[best];
         s_last_seq  = slot[best].seq_num;
         s_last_slot = best;
@@ -209,6 +223,7 @@ bool sys_cfg_save(const sys_cfg_t *cfg)
     if (cfg != &s_cfg) {
         s_cfg = *cfg;
     }
+    cfg_sanitize(&s_cfg);
     rec            = s_cfg;
     rec.magic      = SYS_CFG_MAGIC;
     rec.version    = SYS_CFG_VERSION;
@@ -216,23 +231,19 @@ bool sys_cfg_save(const sys_cfg_t *cfg)
     rec.crc32      = 0u;
     rec.crc32      = ui_cfg_crc32((const uint8_t *)&rec,
                                   (uint32_t)offsetof(sys_cfg_t, crc32));
-    /* RAM stays authoritative either way: the internal copy
-     * carries the new seq/CRC even if the flash write fails. */
+    /* RAM stays authoritative either way. */
     s_cfg          = rec;
-    s_last_seq     = rec.seq_num;
 
-    /* Inactive slot: the other half of the A/B pair, slot 0 when
-     * nothing valid was ever loaded. */
     target = (s_last_slot == 0) ? 1 : 0;
     off    = NOR_POOL_OFF + (uint32_t)target * SYS_CFG_SLOT_SIZE;
 
-    /* hal/nor.c: NOR writes are disabled by design (return -1)
-     * until the SFI program path is proven on hardware, and
-     * must not be enabled from here. This call is the whole
-     * write attempt; when the HAL enables programming, saves
-     * persist with no changes in this file. */
-    rc = nor_program(off, &rec, (uint32_t)sizeof(rec));
+    /* Erase target sector before programming when HAL NOR writes are enabled. */
+    rc = nor_sector_erase(off);
     if (rc == 0) {
+        rc = nor_program(off, &rec, (uint32_t)sizeof(rec));
+    }
+    if (rc == 0) {
+        s_last_seq    = rec.seq_num;
         s_last_slot   = target;
         s_save_failed = false;
         return true;
@@ -299,13 +310,14 @@ static void sample_battery(uint32_t now_ms)
     }
     s_bat.vbat_filt_mv = (uint16_t)filt;
 
-    /* Charge-done evidence: hal/mt6261.h names only the
-     * charger-detect bit (PMU_CHRDET_BIT, CHR_CON0 bit5);
-     * PMU_CHR_CON1 exists as a register but no bit in it is
-     * named anywhere in the tree, so there is no done bit to
-     * read. Proxy per spec 5.2 fallback: charger attached and
-     * filtered voltage at/above 4150 mV counts as full. */
-    s_bat.charge_done = (s_bat.charging && filt >= BAT_DONE_PROXY_MV);
+    /* Charge-done proxy with 50 mV hysteresis (set >= 4150 mV, clear < 4100 mV). */
+    if (!s_bat.charging) {
+        s_bat.charge_done = false;
+    } else if (filt >= BAT_DONE_PROXY_MV) {
+        s_bat.charge_done = true;
+    } else if (filt < (BAT_DONE_PROXY_MV - 50u)) {
+        s_bat.charge_done = false;
+    }
 
     if (s_bat.charging && !s_bat.charge_done) {
         adjusted = (filt > BAT_CHARGE_OFF_MV) ? filt - BAT_CHARGE_OFF_MV : 0u;
@@ -326,7 +338,8 @@ static void sample_battery(uint32_t now_ms)
     } else if (s_bat.charging) {
         pct = (pct_raw > prev) ? pct_raw : prev; /* never fall while charging */
     } else {
-        pct = (pct_raw < prev) ? pct_raw : prev; /* never rise on battery */
+        /* Allow upward recovery beyond 3% hysteresis if load sag clears */
+        pct = (pct_raw < prev || pct_raw > (uint8_t)(prev + 3u)) ? pct_raw : prev;
     }
     s_bat.percent = pct;
     s_pct_valid   = true;
@@ -336,7 +349,7 @@ static void sample_battery(uint32_t now_ms)
         s_lowbat_pending = true;
     }
 
-    if (adjusted <= BAT_CLAMP_MIN_MV) {
+    if (!s_bat.charging && adjusted <= BAT_CLAMP_MIN_MV) {
         if (!s_below_tracking) {
             s_below_tracking  = true;
             s_below_since_ms  = now_ms;
@@ -360,7 +373,7 @@ static uint32_t kpd_now_hint(void)
 
 static void kpd_note_press_at(uint32_t now_ms)
 {
-    s_last_kpd_press_ms = (uint16_t)now_ms;
+    s_last_kpd_press_ms = now_ms;
     s_kpd_flags |= KPD_F_PRESS_VALID;
 }
 
@@ -380,7 +393,7 @@ bool ui_kpd_led_should_be_on(void)
         (s_kpd_flags & KPD_F_PRESS_VALID) == 0u) {
         return false;
     }
-    return (uint16_t)(kpd_now_hint() - s_last_kpd_press_ms) <
+    return (uint32_t)(kpd_now_hint() - s_last_kpd_press_ms) <
            KPD_LED_AUTO_HOLD_MS;
 }
 
@@ -433,6 +446,7 @@ static void enter_dimmed(void)
 static void enter_sleep(uint32_t now_ms)
 {
     s_state = PWR_SLEEP;
+    s_swallow_active = false;
     /* s_last_activity_ms doubles as the fade start while in
      * PWR_SLEEP (nothing reads it in SLEEP: timeouts only run
      * in ACTIVE/DIMMED, and wake re-stamps it). Saves a stamp. */
@@ -553,10 +567,17 @@ void ui_power_tick(uint32_t now_ms)
     s_bat.charging     = (g_charger != 0u);
     s_bat.vbus_present = (g_charger != 0u);
 
-    /* (a) battery: sample g_vbat_mv every 2 s */
-    if (!s_sample_started ||
-        (uint32_t)(now_ms - s_last_sample_ms) >= BAT_SAMPLE_MS) {
+    /* (a) battery: sample g_vbat_mv every 2 s (retry immediately if still 0) */
+    if (!s_filt_valid && g_vbat_mv != 0u) {
         s_sample_started = true;
+        s_last_sample_ms = now_ms;
+        sample_battery(now_ms);
+    } else if (!s_sample_started && g_vbat_mv != 0u) {
+        s_sample_started = true;
+        s_last_sample_ms = now_ms;
+        sample_battery(now_ms);
+    } else if (s_sample_started &&
+               (uint32_t)(now_ms - s_last_sample_ms) >= BAT_SAMPLE_MS) {
         s_last_sample_ms = now_ms;
         sample_battery(now_ms);
     }
@@ -571,6 +592,10 @@ void ui_power_tick(uint32_t now_ms)
     if (s_offcharge_enabled) {
         if (s_filt_valid && s_bat.vbat_filt_mv >= OFFCHARGE_EXIT_MV) {
             s_offcharge_enabled = false;
+            /* Off-charge peek timeout may have called lcd_display_off() directly;
+             * lcd_display_on() is idempotent and ensures panel is lit on recovery. */
+            lcd_display_on();
+            s_kpd_flags &= (uint8_t)~KPD_F_PANEL_OFF;
             wake_display(now_ms);
         } else {
             s_state       = s_bat.charging ? PWR_OFF_CHARGING
@@ -641,9 +666,7 @@ void ui_power_force_sleep(uint32_t now_ms)
 
 void ui_power_note_activity(uint32_t now_ms)
 {
-    /* NOTE: in PWR_SLEEP this timestamp is the sleep-fade start
-     * (see enter_sleep); calling this while asleep would defer
-     * the panel-off step. The shell does not call it in SLEEP. */
+    if (s_state == PWR_SLEEP) return;
     s_last_activity_ms = now_ms;
     s_activity_init    = true;
 }
@@ -708,17 +731,21 @@ void ui_power_set_offcharge(bool on)
         s_bat.charging     = (g_charger != 0u);
         s_bat.vbus_present = (g_charger != 0u);
         if (!(s_filt_valid && s_bat.vbat_filt_mv >= OFFCHARGE_EXIT_MV)) {
+            lcd_display_on();
+            s_kpd_flags &= (uint8_t)~KPD_F_PANEL_OFF;
+            ui_backlight_fade_to(s_cfg.brightness, (uint16_t)WAKE_FADE_MS);
             s_state = s_bat.charging ? PWR_OFF_CHARGING
                                      : PWR_NO_POWER_TRICKLE;
             s_swallow_active = false;
         }
     } else if (s_state == PWR_OFF_CHARGING ||
                s_state == PWR_NO_POWER_TRICKLE) {
-        if ((s_kpd_flags & KPD_F_PANEL_OFF) != 0u) {
-            lcd_display_on(); /* panel first, then fade (as wake) */
-            s_kpd_flags &= (uint8_t)~KPD_F_PANEL_OFF;
-        }
-        kpd_note_press_at(kpd_now_hint());
+        uint32_t now_ms = kpd_now_hint();
+        lcd_display_on(); /* idempotent panel on first, then fade */
+        s_kpd_flags &= (uint8_t)~KPD_F_PANEL_OFF;
+        kpd_note_press_at(now_ms);
+        s_last_activity_ms = now_ms;
+        s_activity_init    = true;
         ui_backlight_fade_to(s_cfg.brightness, (uint16_t)WAKE_FADE_MS);
         s_state = PWR_ACTIVE;
     }
@@ -736,9 +763,9 @@ bool ui_power_filter_key(ui_key_t key, ui_key_ev_t ev, uint32_t now_ms)
     }
 
     /* Tail of the waking key's sequence: swallow press, repeat,
-     * long and release alike, except the END power-menu hold. */
+     * long and release alike, except the unlocked END power-menu hold. */
     if (s_swallow_active && key == s_swallow_key) {
-        if (key == KEY_END && ev != EV_RELEASE &&
+        if (!s_locked && key == KEY_END && ev != EV_RELEASE &&
             (uint16_t)(now_ms - s_wake_time_ms) >= END_MENU_HOLD_MS) {
             s_swallow_active = false;
             return false; /* shell opens the power menu */
@@ -803,7 +830,7 @@ void ui_power_clean_shutdown(void)
     s_kpd_flags = (uint8_t)((s_kpd_flags | KPD_F_HW_VALID) &
                             ~KPD_F_HW_ON);
 
-    RTC_BBPU &= (uint16_t)~0x000Cu;
+    RTC_BBPU = (uint16_t)(((RTC_BBPU & 0x00FFu) & (uint16_t)~0x000Cu) | 0x4300u);
     RTC_WRTGR = 1u;
     guard = 100000u;
     while ((RTC_BBPU & 0x0040u) && guard-- > 0u) {

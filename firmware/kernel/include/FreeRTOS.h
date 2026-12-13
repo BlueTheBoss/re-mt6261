@@ -20,7 +20,7 @@
 #define configMAX_PRIORITIES        5u
 #define configMINIMAL_STACK_SIZE    64u    /* words */
 #ifndef configTOTAL_HEAP_SIZE
-#define configTOTAL_HEAP_SIZE       4096u  /* bytes (was 512 - too small for 4 tasks) */
+#define configTOTAL_HEAP_SIZE       4608u  /* bytes */
 #endif
 /* Cooperative contract (audit P1-8): tasks switch ONLY at vTaskDelay
  * yields; the tick ISR never switches. Conservatively advertised as
@@ -66,7 +66,7 @@ TickType_t xTaskGetTickCount(void);
 /* Called from the tick ISR */
 BaseType_t xTaskIncrementTick(void);
 
-/* Convert milliseconds to tick count */
-#define pdMS_TO_TICKS( xTimeInMs ) ( (TickType_t) ( ( (uint32_t) ( xTimeInMs ) * (uint32_t) configTICK_RATE_HZ ) / (uint32_t) 1000u ) )
+/* Convert milliseconds to tick count (overflow-safe) */
+#define pdMS_TO_TICKS( xTimeInMs ) ( (TickType_t) ( ( (uint64_t) ( xTimeInMs ) * (uint64_t) configTICK_RATE_HZ ) / (uint64_t) 1000u ) )
 
 #endif /* FREERTOS_H */

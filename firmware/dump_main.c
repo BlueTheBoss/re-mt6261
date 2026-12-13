@@ -11,19 +11,20 @@
  *   -> "HISTREADY remap=%04X\n"          (device, waits for sync byte)
    <- 'G'                                (host go)
  *   -> "HIST1 len=0017F8E0\n" + raw bytes + "\nHISTEND fnv=%08X\n"
- *   -> "SCRATCH1\n" + 256 raw bytes @0x1024C800 + "\nSCRATCHEND\n"
+ *   -> "SEG2READY\n" + raw bytes @0x1024C800 + "\nSEG2END fnv=%08X\n"
  */
 #include <stdint.h>
 #include "hal/mt6261.h"
 #include "hal/usb_serial.h"
 
-/* start.S fault path stores into crash_rec (.noinit, as in main.c). */
+/* start.S fault path stores into crash_rec (.noinit, 92 bytes max). */
 struct {
     uint32_t magic;
     uint32_t spsr;
     uint32_t lr;
     uint32_t pc;
     uint32_t sp;
+    uint32_t pad[18];
 } crash_rec __attribute__((section(".noinit"), used));
 
 void delay_ms(uint32_t ms) {
@@ -74,6 +75,13 @@ static void rtc_latch_power(void) {
 int main(void) {
     ANALOG_CG_CLR0 = ANALOG_CG_PMU_F26M;
     rtc_latch_power();
+
+    /* Leave USBDL download mode so battery hold survives PWRKEY release. */
+    REG16(PMU_BASE + 0x0A80u) &= (uint16_t)~(1u << 4);
+    PMIC_CTRL10 = (uint16_t)((PMIC_CTRL10 & ~(1u << 15)) | (1u << 14));
+    PMIC_CTRL9 = (uint16_t)((PMIC_CTRL9 & 0xFF00u) | 0x0037u);
+    REG16(PMU_BASE + 0x0A88u) =
+        (uint16_t)((REG16(PMU_BASE + 0x0A88u) & 0xFF00u) | 0x010Du);
 
     usb_serial_init();
 
@@ -151,20 +159,20 @@ int main(void) {
         usb_flush();
         for (uint32_t off = 0; off < HIST_LEN; off += 1024u) {
             uint8_t buf[1024];
-            uint32_t words = (HIST_LEN - off) / 4u;
-            if (words > 256u) words = 256u;
+            uint32_t rem = HIST_LEN - off;
+            if (rem > 1024u) rem = 1024u;
+            uint32_t words = (rem + 3u) / 4u;
             for (uint32_t i = 0; i < words; i++) {
                 uint32_t w = seg2[off / 4u + i];
                 buf[i * 4u + 0u] = (uint8_t)(w & 0xFFu);
                 buf[i * 4u + 1u] = (uint8_t)((w >> 8) & 0xFFu);
                 buf[i * 4u + 2u] = (uint8_t)((w >> 16) & 0xFFu);
                 buf[i * 4u + 3u] = (uint8_t)((w >> 24) & 0xFFu);
-                fnv2 = (fnv2 ^ (w & 0xFFu)) * 16777619u;
-                fnv2 = (fnv2 ^ ((w >> 8) & 0xFFu)) * 16777619u;
-                fnv2 = (fnv2 ^ ((w >> 16) & 0xFFu)) * 16777619u;
-                fnv2 = (fnv2 ^ ((w >> 24) & 0xFFu)) * 16777619u;
             }
-            usb_write_raw(buf, words * 4u);
+            for (uint32_t i = 0; i < rem; i++) {
+                fnv2 = (fnv2 ^ buf[i]) * 16777619u;
+            }
+            usb_write_raw(buf, rem);
             usb_service();
         }
         usb_printf("\nSEG2END fnv=%08X\n", (uint32_t)fnv2);

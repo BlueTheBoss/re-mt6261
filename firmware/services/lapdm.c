@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include "services/lapdm.h"
 
 /* LAPDm implementation — see services/lapdm.h for the wire format
@@ -46,11 +47,15 @@ static uint8_t lapdm_addr(const lapdm_ctx_t *ctx, uint8_t cr) {
 
 void lapdm_init(lapdm_ctx_t *ctx, uint8_t sapi, uint8_t total_len,
                 uint8_t random_pad, lapdm_send_fn send, void *priv) {
+    if (ctx == NULL) return;
     ctx->sapi = sapi;
     ctx->state = LAPDM_IDLE;
     ctx->vs = 0u;
     ctx->vr = 0u;
     ctx->va = 0u;
+    ctx->peer_rnr = 0u;
+    ctx->tx_valid = 0u;
+    ctx->tx_len = 0u;
     ctx->t200_ms = 0u;
     ctx->n200_cnt = 0u;
     ctx->total_len = (total_len == 21u) ? 21u : 23u;
@@ -60,27 +65,29 @@ void lapdm_init(lapdm_ctx_t *ctx, uint8_t sapi, uint8_t total_len,
     ctx->ev_len = 0u;
 }
 
-static void lapdm_send_u(lapdm_ctx_t *ctx, uint8_t ctrl) {
-    (void)lapdm_emit(ctx, lapdm_addr(ctx, 0u), ctrl, (const uint8_t *)0, 0u);
+static void lapdm_send_u(lapdm_ctx_t *ctx, uint8_t cr, uint8_t ctrl) {
+    (void)lapdm_emit(ctx, lapdm_addr(ctx, cr), ctrl, (const uint8_t *)0, 0u);
 }
 
 void lapdm_establish(lapdm_ctx_t *ctx) {
-    if (ctx->state != LAPDM_IDLE) return;
+    if (ctx == NULL || ctx->state != LAPDM_IDLE) return;
     ctx->vs = 0u;
     ctx->vr = 0u;
     ctx->va = 0u;
+    ctx->peer_rnr = 0u;
+    ctx->tx_valid = 0u;
     ctx->n200_cnt = 0u;
     ctx->t200_ms = 0u;
     ctx->state = LAPDM_SABM_SENT;
-    lapdm_send_u(ctx, 0x3Fu);          /* SABM, P=1 */
+    lapdm_send_u(ctx, 0u, 0x3Fu);          /* SABM, P=1 */
 }
 
 void lapdm_release(lapdm_ctx_t *ctx) {
-    if (ctx->state == LAPDM_IDLE) return;
+    if (ctx == NULL || ctx->state == LAPDM_IDLE) return;
     ctx->state = LAPDM_DISC_SENT;
     ctx->t200_ms = 0u;
     ctx->n200_cnt = 0u;
-    lapdm_send_u(ctx, 0x43u);          /* DISC, P=1 */
+    lapdm_send_u(ctx, 0u, 0x53u);          /* DISC, P=1 */
 }
 
 /* Emit an I-frame and retain a verbatim copy in ctx->tx_buf for
@@ -106,6 +113,7 @@ static uint32_t lapdm_emit_keep(lapdm_ctx_t *ctx, uint8_t addr, uint8_t ctrl,
 }
 
 int lapdm_send_i(lapdm_ctx_t *ctx, const uint8_t *data, uint32_t len) {
+    if (ctx == NULL || (len > 0u && data == NULL) || ctx->send == NULL) return -1;
     if (ctx->state != LAPDM_CONNECTED) return -1;
     uint32_t max_info = (ctx->total_len >= 3u) ? (uint32_t)ctx->total_len - 3u : 0u;
     if (len > max_info) return -2;
@@ -121,6 +129,7 @@ int lapdm_send_i(lapdm_ctx_t *ctx, const uint8_t *data, uint32_t len) {
 }
 
 int lapdm_send_ui(lapdm_ctx_t *ctx, const uint8_t *data, uint32_t len) {
+    if (ctx == NULL || (len > 0u && data == NULL) || ctx->send == NULL) return -1;
     uint32_t max_info = (ctx->total_len >= 3u) ? (uint32_t)ctx->total_len - 3u : 0u;
     if (len > max_info) return -2;
     return lapdm_emit(ctx, lapdm_addr(ctx, 0u), 0x03u, data, len) ? 0 : -1;
@@ -134,91 +143,105 @@ static int lapdm_nr_valid(const lapdm_ctx_t *ctx, uint8_t nr) {
 }
 
 lapdm_ev_t lapdm_rx(lapdm_ctx_t *ctx, const uint8_t *frame, uint32_t len) {
+    if (ctx == NULL || frame == NULL) return LAPDM_EV_NONE;
     ctx->ev_len = 0u;
     if (len < 3u) return LAPDM_EV_NONE;
     uint8_t addr = frame[0];
     uint8_t ctrl = frame[1];
-    /* SAPI check: bits[4:2] of addr octet. EA(0)/LPD(7) not validated
-     * (stock RX parser still U; documented simplification). */
     if (((addr >> 2) & 7u) != ctx->sapi) return LAPDM_EV_NONE;
     uint32_t info_len = (uint32_t)(frame[2] >> 2);
     uint32_t max_info = (ctx->total_len >= 3u) ? (uint32_t)ctx->total_len - 3u : 0u;
     if (info_len > max_info || 3u + info_len > len) {
-        return LAPDM_EV_NONE;   /* malformed: drop silently (no FRMR impl) */
+        return LAPDM_EV_NONE;   /* malformed: drop silently */
     }
-    for (uint32_t i = 0; i < info_len; i++) ctx->ev_buf[i] = frame[3u + i];
-    ctx->ev_len = (uint8_t)info_len;
 
     if ((ctrl & 1u) == 0u) {
+        if (ctx->state != LAPDM_CONNECTED) return LAPDM_EV_NONE;
         /* I-frame: Ns bits[3:1], Nr bits[7:5]. */
         uint8_t ns = (ctrl >> 1) & 7u;
         uint8_t nr = (ctrl >> 5) & 7u;
         if (!lapdm_nr_valid(ctx, nr)) return LAPDM_EV_NONE;
+        if (nr != ctx->va) ctx->t200_ms = 0u;
         ctx->va = nr;
         if (nr == ctx->vs) ctx->tx_valid = 0u;
-        ctx->t200_ms = 0u;
         ctx->peer_rnr = 0u;
-        if (ctx->state != LAPDM_CONNECTED) return LAPDM_EV_NONE;
         if (ns != ctx->vr) {
             uint8_t rr = (uint8_t)((ctx->vr << 5) | 1u);
             (void)lapdm_emit(ctx, lapdm_addr(ctx, 1u), rr, (const uint8_t *)0, 0u);
             return LAPDM_EV_NONE;
         }
+        for (uint32_t i = 0; i < info_len; i++) ctx->ev_buf[i] = frame[3u + i];
+        ctx->ev_len = (uint8_t)info_len;
         ctx->vr = (uint8_t)((ctx->vr + 1u) & 7u);
         uint8_t rr = (uint8_t)(((ctx->vr & 7u) << 5) | 1u);
         (void)lapdm_emit(ctx, lapdm_addr(ctx, 1u), rr, (const uint8_t *)0, 0u);
         return LAPDM_EV_I_FRAME;
     }
     if ((ctrl & 3u) == 1u) {
+        if (ctx->state != LAPDM_CONNECTED || info_len != 0u) return LAPDM_EV_NONE;
         /* S-frame: low5 = RR 00001, RNR 00101, REJ 01001. */
         uint8_t nr = (ctrl >> 5) & 7u;
         uint8_t kind = ctrl & 0x1Fu;
-        if (kind == 0x09u) {   /* REJ: rewind and resend retained frame */
-            if (lapdm_nr_valid(ctx, nr)) {
-                ctx->va = nr;
+        if (!lapdm_nr_valid(ctx, nr)) return LAPDM_EV_NONE;
+        if (kind == 0x09u) {   /* REJ */
+            ctx->peer_rnr = 0u;
+            if (nr != ctx->va) ctx->t200_ms = 0u;
+            ctx->va = nr;
+            if (nr == ctx->vs) {
+                ctx->tx_valid = 0u;
+            } else if (ctx->tx_valid && ctx->send != NULL) {
                 ctx->vs = nr;
-                if (ctx->tx_valid) {
-                    ctx->send(ctx->tx_buf, ctx->tx_len, ctx->priv);
-                    ctx->vs = (uint8_t)((ctx->vs + 1u) & 7u);
-                    ctx->t200_ms = 0u;
-                }
+                ctx->send(ctx->tx_buf, ctx->tx_len, ctx->priv);
+                ctx->vs = (uint8_t)((ctx->vs + 1u) & 7u);
+                ctx->t200_ms = 0u;
             }
             return LAPDM_EV_NONE;
         }
-        if (!lapdm_nr_valid(ctx, nr)) return LAPDM_EV_NONE;
+        if (nr != ctx->va) ctx->t200_ms = 0u;
         ctx->va = nr;
         if (nr == ctx->vs) ctx->tx_valid = 0u;
-        ctx->t200_ms = 0u;
         ctx->peer_rnr = (kind == 0x05u) ? 1u : 0u;
         return LAPDM_EV_NONE;
     }
     /* U-frames. */
-    switch (ctrl & 0xEFu) {   /* mask P bit (0x10) */
+    uint8_t f_bit = (uint8_t)(ctrl & 0x10u);
+    switch (ctrl & 0xEFu) {   /* mask P/F bit (0x10) */
     case 0x03u:               /* UI */
+        for (uint32_t i = 0; i < info_len; i++) ctx->ev_buf[i] = frame[3u + i];
+        ctx->ev_len = (uint8_t)info_len;
         return LAPDM_EV_UI_FRAME;
     case 0x63u:               /* UA */
+        if (info_len != 0u) return LAPDM_EV_NONE;
         if (ctx->state == LAPDM_SABM_SENT) {
             ctx->state = LAPDM_CONNECTED;
             ctx->n200_cnt = 0u;
             ctx->tx_valid = 0u;
+            ctx->peer_rnr = 0u;
             return LAPDM_EV_ESTAB;
         }
         if (ctx->state == LAPDM_DISC_SENT) {
             ctx->state = LAPDM_IDLE;
+            ctx->tx_valid = 0u;
+            ctx->peer_rnr = 0u;
             return LAPDM_EV_REL;
         }
         return LAPDM_EV_NONE;
     case 0x0Fu:               /* DM */
+        if (info_len != 0u) return LAPDM_EV_NONE;
         ctx->state = LAPDM_IDLE;
         ctx->tx_valid = 0u;
+        ctx->peer_rnr = 0u;
         return LAPDM_EV_DISC;
-    case 0x43u:               /* DISC from peer: reply UA, link down */
-        (void)lapdm_emit(ctx, lapdm_addr(ctx, 1u), 0x63u, (const uint8_t *)0, 0u);
+    case 0x43u:               /* DISC from peer: reply UA with F=P, link down */
+        if (info_len != 0u) return LAPDM_EV_NONE;
+        (void)lapdm_emit(ctx, lapdm_addr(ctx, 1u), (uint8_t)(0x63u | f_bit), (const uint8_t *)0, 0u);
         ctx->state = LAPDM_IDLE;
         ctx->tx_valid = 0u;
+        ctx->peer_rnr = 0u;
         return LAPDM_EV_DISC;
-    case 0x2Fu:               /* SABM P=0 */
-        (void)lapdm_emit(ctx, lapdm_addr(ctx, 1u), 0x63u, (const uint8_t *)0, 0u);
+    case 0x2Fu:               /* SABM: reply UA with F=P */
+        if (info_len != 0u) return LAPDM_EV_NONE;
+        (void)lapdm_emit(ctx, lapdm_addr(ctx, 1u), (uint8_t)(0x63u | f_bit), (const uint8_t *)0, 0u);
         ctx->state = LAPDM_CONNECTED;
         ctx->vs = 0u;
         ctx->vr = 0u;
@@ -232,15 +255,17 @@ lapdm_ev_t lapdm_rx(lapdm_ctx_t *ctx, const uint8_t *frame, uint32_t len) {
 }
 
 void lapdm_tick(lapdm_ctx_t *ctx, uint32_t elapsed_ms) {
+    if (ctx == NULL) return;
     ctx->t200_ms += elapsed_ms;
     if (ctx->state == LAPDM_SABM_SENT || ctx->state == LAPDM_DISC_SENT) {
         if (ctx->t200_ms >= LAPDM_T200_MS) {
             ctx->t200_ms = 0u;
             if (ctx->n200_cnt < LAPDM_N200_MAX) {
                 ctx->n200_cnt++;
-                lapdm_send_u(ctx, ctx->state == LAPDM_SABM_SENT ? 0x3Fu : 0x43u);
+                lapdm_send_u(ctx, 0u, ctx->state == LAPDM_SABM_SENT ? 0x3Fu : 0x53u);
             } else {
                 ctx->state = LAPDM_IDLE;
+                ctx->tx_valid = 0u;
             }
         }
     } else if (ctx->state == LAPDM_CONNECTED && ctx->tx_valid) {
@@ -248,9 +273,11 @@ void lapdm_tick(lapdm_ctx_t *ctx, uint32_t elapsed_ms) {
             ctx->t200_ms = 0u;
             if (ctx->n200_cnt < LAPDM_N200_MAX) {
                 ctx->n200_cnt++;
-                ctx->send(ctx->tx_buf, ctx->tx_len, ctx->priv);   /* resend I-frame */
+                if (ctx->send != NULL) {
+                    ctx->send(ctx->tx_buf, ctx->tx_len, ctx->priv);   /* resend I-frame */
+                }
             } else {
-                lapdm_send_u(ctx, 0x0Fu);   /* DM: give up */
+                lapdm_send_u(ctx, 1u, 0x0Fu);   /* DM response: give up */
                 ctx->state = LAPDM_IDLE;
                 ctx->tx_valid = 0u;
             }

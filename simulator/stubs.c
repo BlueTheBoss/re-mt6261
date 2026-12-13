@@ -20,6 +20,9 @@
 /* Globals owned by main.c in the real firmware. */
 uint32_t g_vbat_mv = 0;
 uint8_t g_charger = 0;
+extern uint32_t sim_now_ms;
+
+uint32_t gpt4_now_ms(void) { return sim_now_ms; }
 
 /* crash_rec: layout mirrors main.c/ui_shell.c shell_crash_t; zeroed
  * (magic=0) matches post-boot state after main.c copies+clears it. */

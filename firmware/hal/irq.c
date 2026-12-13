@@ -1,10 +1,9 @@
+#include <stddef.h>
 #include "hal/irq.h"
 #include "hal/mt6261.h"
 #include "hal/usb_serial.h"
 #include "hal/lcd.h"
 #include "services/log.h"
-
-#include "FreeRTOS.h"
 
 /* FreeRTOS tick ISR - defined in kernel/port/port.c */
 extern void vPortTickISR(void);
@@ -50,7 +49,7 @@ __attribute__((naked)) static void swi_handler(void) {
         "stmfd sp!, {r0-r3, r12, lr}\n"
         "bl swi_handler_c\n"
         "ldmfd sp!, {r0-r3, r12, lr}\n"
-        "mov pc, lr\n"
+        "movs pc, lr\n"
         ".thumb\n"
     );
 }
@@ -100,6 +99,7 @@ static const uint32_t vector_table[16] = {
  */
 
 static void (*gpt_handler)(void) = 0;
+#ifndef RAM_SCHED_TEST
 static void (*usb_handler)(void) = 0;
 static void (*lcd_dma_handler)(void) = 0;
 
@@ -107,22 +107,25 @@ static void (*lcd_dma_handler)(void) = 0;
 #define EV_QUEUE_SIZE 16
 static volatile ev_t ev_queue[EV_QUEUE_SIZE];   /* published via volatile head: queue must be volatile too */
 static volatile uint8_t ev_head = 0, ev_tail = 0;
+#endif
 
 volatile uint32_t gpt_irq_cnt = 0u;   /* DIAG: GPT IRQ dispatch count */
-static void irq_dispatch(uint32_t src) {
+static int irq_dispatch(uint32_t src) {
     switch (src) {
         case IRQ_GPT_CODE:   /* 0x17; 0x12 hedge removed (that code is IRQ_SIM_CODE) */
             gpt_irq_cnt++;
-            if (gpt_handler) gpt_handler();
-            break;
+            if (gpt_handler) { gpt_handler(); return 1; }
+            return 0;
+#ifndef RAM_SCHED_TEST
         case IRQ_USB_CODE:
-            if (usb_handler) usb_handler();
-            break;
+            if (usb_handler) { usb_handler(); return 1; }
+            return 0;
         case IRQ_LCD_CODE:
-            if (lcd_dma_handler) lcd_dma_handler();
-            break;
+            if (lcd_dma_handler) { lcd_dma_handler(); return 1; }
+            return 0;
+#endif
         default:
-            break;
+            return 0;
     }
 }
 
@@ -134,9 +137,13 @@ __attribute__((used, noinline)) static void swi_handler_c(void) {
 __attribute__((used, noinline)) static void irq_handler_c(void) {
     uint32_t raw;
     uint32_t guard = 64u;
-    while (guard-- != 0u && (raw = IRQ_STA2) != NOIRQ) {
+    while (guard-- != 0u && ((raw = IRQ_STA2) & NOIRQ) == 0u) {
         uint32_t src = raw & IRQMASK;
-        irq_dispatch(src);
+        if (!irq_dispatch(src)) {
+            /* Mask unhandled IRQ source so a level-triggered storm cannot lock up. */
+            if (src < 32u) IRQ_MASK_SET0 = (1u << src);
+            else if (src < 64u) IRQ_MASK_SET1 = (1u << (src - 32u));
+        }
         IRQ_EOI2 = src;
     }
 }
@@ -160,67 +167,44 @@ void gpt_tick_isr(void) {
     vPortTickISR();                 /* FreeRTOS tick: may trigger context switch */
 }
 
-/* USB ISR: services EP0 control transfers, bus reset/suspend/resume,
- * and EP1 OUT receive.  Pushes EV_USB_RX when endpoint 1 has data. */
+#ifndef RAM_SCHED_TEST
+/* USB ISR: services EP0 control transfers and EP1 OUT receive (without blocking flush). */
 void usb_isr(void) {
     usb_service();
-    if (usb_available()) {
-        ev_push(EV_USB_RX, 0);
-    }
+    ev_push(EV_USB_RX, 0);
 }
 
-/* LCD-DMA ISR stub: fires when LCD layer DMA completes.  Pushes
- * EV_LCD_DMA_DONE for the main loop to flip buffers. */
+/* LCD-DMA ISR: acknowledge LCD_INTSTAT and push EV_LCD_DMA_DONE. */
 void lcd_dma_isr(void) {
+    (void)LCD_INTSTAT;
     ev_push(EV_LCD_DMA_DONE, 0);
 }
+#endif
 
 /* ---- Public API ---- */
 
 extern void _start(void);
 extern void fault_entry(void);
 
-void irq_init(void) {
-    usb_printf("[IRQ] enter mode=%04X\n", (uint32_t)EMI_REMAP);
-    /* NOTE: do NOT blind-write 0xA00500E0=0x001F0000 here. That register
-     * is a BROM PSRAM delay-calibration field (step 1 of a sweep), not
-     * an EMI enable; overwriting it can decalibrate PSRAM. In the
-     * simple_da RAM-boot path nobody initializes EMI timing — the fix
-     * is transplanting the flash-boot EMI register state (harvest via
-     * console `pA00500xx`), see docs/STOCK_RE.md §14.2 / overnight log. */
-/* EMI transplant DISABLED (bisect): writing 0xA0050060/70/88/90 in
- * the download path appears to stall the bus before any print
- * (device stayed in BROM enumerate flap). Suspect the EMI block is
- * unclocked at that point. Re-enable behind a clock-gate ungate
- * once identified. Harvest values: +60=0x1001 +70=0x11 +88=0x1
- * +90=0x100F0010 (docs/OVERNIGHT.md). */
-    /* 1. Ensure PSRAM is mapped at 0x0 (EMI_REMAP = 3), preserving other bits. */
-    EMI_REMAP = (uint16_t)((EMI_REMAP & ~3u) | 3u);
-    usb_printf("[IRQ] remapped mode=%04X\n", (uint32_t)EMI_REMAP);
+#ifdef IRQ_DEBUG
+#define irq_dbg(...) usb_printf(__VA_ARGS__)
+#else
+#define irq_dbg(...) ((void)0)
+#endif
 
-    /* 2. Install vector instructions, then patch handler addresses.
-     * Naked thunk bodies are ARM code in a Thumb TU (odd symbols), so
-     * clear bit0 on every slot or LDR PC enters Thumb and garbles them. */
-    /* volatile + opaque address are LOAD-BEARING: a store through a
-     * provably-null pointer is UB and GCC deletes the whole copy
-     * (proven in fw_ram_sched.bin: STR r5,[r5] + UDF, no wrote0 —
-     * even with volatile alone, GCC folds the known-null address).
-     * The empty asm makes the address unprovable to the optimizer. */
+void irq_init(void) {
+    uint32_t saved = hal_irq_save();
+    irq_dbg("[IRQ] enter mode=%04X\n", (uint32_t)EMI_REMAP);
+    EMI_REMAP = (uint16_t)((EMI_REMAP & ~3u) | 3u);
+    irq_dbg("[IRQ] remapped mode=%04X\n", (uint32_t)EMI_REMAP);
+
     uint32_t vec_addr = 0u;
     __asm__ volatile("" : "+r"(vec_addr));
     volatile uint32_t *vt = (volatile uint32_t *)(uintptr_t)vec_addr;
-    usb_printf("[IRQ] pre-copy\n");
-    vt[0] = vector_table[0];
-    usb_printf("[IRQ] wrote0 v=%08X\n", (uint32_t)vt[0]);
-    vt[1] = vector_table[1];
-    usb_printf("[IRQ] wrote1\n");
-    for (uint32_t i = 2u; i < 8u; i++) {
+    for (uint32_t i = 0u; i < 8u; i++) {
         vt[i] = vector_table[i];
     }
-    usb_printf("[IRQ] copied\n");
     vt[8]  = (uint32_t)_start & ~1u;
-    /* Fault vectors go to fault_entry (records crash_rec, WDT resets)
-     * instead of parking forever in the C handlers. */
     vt[9]  = (uint32_t)fault_entry & ~1u;
     vt[10] = (uint32_t)swi_handler & ~1u;
     vt[11] = (uint32_t)fault_entry & ~1u;
@@ -228,7 +212,7 @@ void irq_init(void) {
     vt[13] = (uint32_t)fault_entry & ~1u;
     vt[14] = (uint32_t)irq_handler & ~1u;
     vt[15] = (uint32_t)fiq_handler & ~1u;
-    usb_printf("[IRQ] vectors\n");
+    irq_dbg("[IRQ] vectors\n");
 
     /* 3. Initialize CIRQ controller (from DZ09 NVIC_Initialize) */
     IRQ_MASK_SET0 = IRQ_MASK0_ALL;
@@ -239,19 +223,11 @@ void irq_init(void) {
     ADIE_EINT_MASK_SET = ADIE_EINT_MASK_ALL;
     ADIE_EINT_D0EN = 0;
 
-    /* IRQ_SEL identity routing removed: stock never writes IRQ_SEL
-     * (identity is the POR default) and the writes may hit unmapped
-     * CIRQ registers in flash context (bus-hang suspect). */
-
-    usb_printf("[IRQ] cirq sta=%08X\n", (uint32_t)IRQ_STA2);
-    /* 4. Clear any pending IRQs (compare raw status: NOIRQ is bit8,
-     * outside IRQMASK, so masking first would loop forever).  Bounded:
-     * if the idle readback is not exactly NOIRQ on this silicon, an
-     * unbounded loop would hang boot (observed as CSTAGE freeze). */
+    irq_dbg("[IRQ] cirq sta=%08X\n", (uint32_t)IRQ_STA2);
     {
         uint32_t raw;
         uint32_t guard = 64u;
-        while (guard-- != 0u && (raw = IRQ_STA2) != NOIRQ) {
+        while (guard-- != 0u && ((raw = IRQ_STA2) & NOIRQ) == 0u) {
             IRQ_EOI2 = raw & IRQMASK;
         }
         (void)raw;
@@ -262,21 +238,14 @@ void irq_init(void) {
     EINT_INTACK = EINT_MASK_ALL;
     ADIE_EINT_INTACK = ADIE_EINT_MASK_ALL;
 
-    usb_printf("[IRQ] cleared sta=%08X\n", (uint32_t)IRQ_STA2);
-    /* 5. Configure GPT1 as a ~200 Hz periodic tick timer (5 ms period).
-     * GPT1 clock = 16384 Hz with prescaler 0.  Match value = 16384/200 - 1 = 80.
-     * Auto-reload so it fires continuously. */
+    irq_dbg("[IRQ] cleared sta=%08X\n", (uint32_t)IRQ_STA2);
     GPT1_CON = 0u;                       /* disable while configuring */
-    /* GPT1 prescaler: POR default runs ~16x slow (tick=79ms, HB
-     * delay stretched to ~8s — measured XTK=24 after ~2s). Stock
-     * never writes PS. A full-register PS=0 write apparently kills
-     * GPT4 (shared PS fields), so RMW-clear ONLY GPT1's prescaler
-     * nibble (bits[3:0]) and preserve the rest. */
     GPT1_PS &= ~0xFu;
     GPT1_DAT = 80u;                      /* ~5 ms period at POR prescaler */
     GPT_STA;                             /* read-clear any pending GPT1_TO */
     GPT1_CON = GPT_ARepeat | GPT_Enable; /* start auto-repeating */
-    usb_printf("[IRQ] gpt-started\n");
+    irq_dbg("[IRQ] gpt-started\n");
+    hal_irq_restore(saved);
 }
 
 /* Interrupt mask control via port.c naked helpers (the old inline
@@ -294,41 +263,60 @@ void irq_disable(void) {
 }
 
 void irq_register_gpt(void (*fn)(void)) {
+    uint32_t saved = hal_irq_save();
     gpt_handler = fn;
     IRQ_SENS_SET0 = (1u << IRQ_GPT_CODE);  /* level-sensitive (stock SetSensitivity writes SENS_SET) */
     IRQ_MASK_CLR0 = (1u << IRQ_GPT_CODE);
     IRQ_FSEL0 &= ~(1u << IRQ_GPT_CODE);  /* IRQ mode, not FIQ */
+    hal_irq_restore(saved);
 }
 
+#ifndef RAM_SCHED_TEST
 void irq_register_usb(void (*fn)(void)) {
+    uint32_t saved = hal_irq_save();
     usb_handler = fn;
     IRQ_SENS_SET0 = (1u << IRQ_USB_CODE);
     IRQ_MASK_CLR0 = (1u << IRQ_USB_CODE);
     IRQ_FSEL0 &= ~(1u << IRQ_USB_CODE);
+    hal_irq_restore(saved);
 }
 
 void irq_register_lcd_dma(void (*fn)(void)) {
+    uint32_t saved = hal_irq_save();
     lcd_dma_handler = fn;
     IRQ_SENS_SET0 = (1u << IRQ_LCD_CODE);
     IRQ_MASK_CLR0 = (1u << IRQ_LCD_CODE);
     IRQ_FSEL0 &= ~(1u << IRQ_LCD_CODE);
+    hal_irq_restore(saved);
 }
 
 uint8_t ev_push(ev_type_t type, uint32_t data) {
+    uint32_t saved = hal_irq_save();
     uint8_t next = (ev_head + 1u) % EV_QUEUE_SIZE;
-    if (next == ev_tail) return 0;  /* full */
+    if (next == ev_tail) {
+        hal_irq_restore(saved);
+        return 0;  /* full */
+    }
     ev_queue[ev_head].type = type;
     ev_queue[ev_head].data = data;
-    __asm__ volatile ("" ::: "memory");   /* barrier: stores land before head publish */
+    __asm__ volatile ("" ::: "memory");
     ev_head = next;
+    hal_irq_restore(saved);
     return 1;
 }
 
 uint8_t ev_pop(ev_t *out) {
-    if (ev_head == ev_tail) return 0;  /* empty */
+    if (out == NULL) return 0;
+    uint32_t saved = hal_irq_save();
+    if (ev_head == ev_tail) {
+        hal_irq_restore(saved);
+        return 0;  /* empty */
+    }
     *out = ev_queue[ev_tail];
     ev_tail = (ev_tail + 1u) % EV_QUEUE_SIZE;
+    hal_irq_restore(saved);
     return 1;
 }
+#endif
 
 #endif /* FLASH_BUILD */

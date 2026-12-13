@@ -27,14 +27,12 @@ static int nor_in_pool(uint32_t off, uint32_t len) {
 }
 
 int nor_sector_erase(uint32_t off) {
-    /* Range-check promised by nor.h (was absent — the trap that fires
-     * the day writes are enabled). Erase unit 0x1000 (audit round 3). */
-    if (!nor_in_pool(off, 0x1000u)) return -2;
+    /* Range-check + 4 KB sector alignment check (erase stays disabled). */
+    if ((off & 0xFFFu) != 0u || !nor_in_pool(off, 0x1000u)) return -2;
     return -1;   /* disabled: see header */
 }
 
 int nor_program(uint32_t off, const void *buf, uint32_t len) {
-    (void)buf;
-    if (!nor_in_pool(off, len)) return -2;
+    if (buf == NULL || len == 0u || !nor_in_pool(off, len)) return -2;
     return -1;   /* disabled: see header */
 }

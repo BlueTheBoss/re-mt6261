@@ -49,7 +49,9 @@ extern void vPortFree(void *pv);
 
 /* Task switching (called from SWI handler in port.c) */
 volatile uint32_t g_spin_polls = 0u;   /* DIAG: all-delayed spin fallback checks */
+#ifndef RAM_SCHED_TEST
 volatile uint32_t g_tick_from_spin = 0u;   /* DIAG: ticks advanced by GPT4 fallback (audit P0-1) */
+#endif
 volatile uint32_t g_tick_from_isr = 0u;    /* DIAG: ticks advanced by GPT1 ISR (port.c) */
 extern volatile uint32_t g_switches;   /* DIAG (main.c) */
 __attribute__((used)) void vTaskSwitchContext(void) {
@@ -75,6 +77,8 @@ __attribute__((used)) void vTaskSwitchContext(void) {
         }
     }
 
+    uint32_t ulLastTickPoll = GPT4_DAT;
+    uint32_t ulTickAtPoll = xTickCount;
     for (;;) {
         for (uxPrio = configMAX_PRIORITIES; uxPrio > 0u; uxPrio--) {
             if (xReadyTasksList[uxPrio - 1u].uxNumberOfItems > 0u) {
@@ -85,20 +89,11 @@ __attribute__((used)) void vTaskSwitchContext(void) {
         if (uxPrio > 0u) {
             break;
         }
-        /* All tasks are delayed: wait with IRQs ENABLED (audit
-         * P0-1/P0-2). GPT1 ISR is the sole tick source; the GPT4
-         * fallback fires only if the tick count has not advanced
-         * in >=5 ms (masked re-check). The old masked spin
-         * incremented unconditionally and the latched GPT1 IRQ
-         * double-counted on unmask (delays ran ~33% fast). */
         {
-            static uint32_t ulLastTickPoll = 0u;
-            static uint32_t ulTickAtPoll = 0u;
             extern volatile uint32_t g_spin_polls;     /* DIAG */
-            extern volatile uint32_t g_tick_from_spin; /* DIAG */
             portEnableInterrupts();
             uint32_t now = GPT4_DAT;
-            if ((uint32_t)(now - ulLastTickPoll) >= 5u * GPT4_TICKS_MS) {
+            if ((uint32_t)(now - ulLastTickPoll) >= 6u * GPT4_TICKS_MS) {
                 ulLastTickPoll = now;
                 g_spin_polls++;
                 uint32_t saved = portSetInterruptMask();
@@ -150,12 +145,13 @@ __attribute__((used)) void vTaskSwitchContext(void) {
  *  List insert helper
  * ======================================================================== */
 
+/* Insert before pxIndex (standard FreeRTOS tail insert for round-robin / FIFO) */
 void vListInsertEnd(List_t *pxList, ListItem_t *pxNewListItem) {
     ListItem_t *pxIndex = pxList->pxIndex;
-    pxNewListItem->pxNext = pxIndex->pxNext;
-    pxNewListItem->pxPrevious = pxIndex;
-    pxIndex->pxNext->pxPrevious = pxNewListItem;
-    pxIndex->pxNext = pxNewListItem;
+    pxNewListItem->pxNext = pxIndex;
+    pxNewListItem->pxPrevious = pxIndex->pxPrevious;
+    pxIndex->pxPrevious->pxNext = pxNewListItem;
+    pxIndex->pxPrevious = pxNewListItem;
     pxNewListItem->pvContainer = pxList;
     pxList->uxNumberOfItems++;
 }
@@ -223,7 +219,7 @@ BaseType_t xTaskCreate(TaskFunction_t pxTaskCode,
 
     pxNewTCB->uxPriority = uxPriority;
     pxNewTCB->pxStack = pxStack;
-    pxNewTCB->pxTopOfStack = pxPortInitialiseStack(pxStack + usStackDepth - 1u,
+    pxNewTCB->pxTopOfStack = pxPortInitialiseStack(pxStack + usStackDepth,
                                                     pxTaskCode, pvParameters);
     pxNewTCB->ulNotifiedValue = 0u;
     pxNewTCB->ucNotifyState = 0u;
@@ -241,6 +237,7 @@ BaseType_t xTaskCreate(TaskFunction_t pxTaskCode,
     pxNewTCB->ulMaxWakeLateness = 0u;
     pxNewTCB->xLastWakeTick = 0u;
 #endif
+    portENTER_CRITICAL();
 #ifndef RAM_SCHED_TEST
     if (ucRegistryCount < 8u) {
         apxRegistry[ucRegistryCount++] = pxNewTCB;
@@ -259,20 +256,8 @@ BaseType_t xTaskCreate(TaskFunction_t pxTaskCode,
     pxNewTCB->xStateListItem.xItemValue = (TickType_t)uxPriority;
     pxNewTCB->xEventListItem.pvOwner = pxNewTCB;
 
-    if (xSchedulerRunning == pdFALSE) {
-        ListItem_t *pxItem = &xReadyTasksList[uxPriority].xListEnd;
-        while (pxItem->pxNext != &xReadyTasksList[uxPriority].xListEnd) {
-            pxItem = pxItem->pxNext;
-        }
-        pxNewTCB->xStateListItem.pxNext = &xReadyTasksList[uxPriority].xListEnd;
-        pxNewTCB->xStateListItem.pxPrevious = pxItem;
-        pxNewTCB->xStateListItem.pvContainer = &xReadyTasksList[uxPriority];
-        pxItem->pxNext->pxPrevious = &pxNewTCB->xStateListItem;
-        pxItem->pxNext = &pxNewTCB->xStateListItem;
-        xReadyTasksList[uxPriority].uxNumberOfItems++;
-    } else {
-        vListInsertEnd(&xReadyTasksList[uxPriority], &pxNewTCB->xStateListItem);
-    }
+    vListInsertEnd(&xReadyTasksList[uxPriority], &pxNewTCB->xStateListItem);
+    portEXIT_CRITICAL();
 
     if (pxCreatedTask != NULL) {
         *pxCreatedTask = (TaskHandle_t)pxNewTCB;
@@ -403,7 +388,7 @@ void vTaskDelay(TickType_t xTicksToDelay) {
         pxCurrentTCB->ulDelayCount++;
         pxCurrentTCB->xLastWakeTick = xWakeTime;
 #endif
-        vListInsertEnd(pxDelayedTaskList, &pxCurrentTCB->xStateListItem);
+        vListInsertEnd(pxDelayedTaskList, (ListItem_t *)&pxCurrentTCB->xStateListItem);
         portEXIT_CRITICAL();
 
         portYIELD();
@@ -445,7 +430,7 @@ uint32_t kernel_task_snapshot(kernel_task_info_t *out, uint32_t max) {
         inf->pcName[ni] = '\0';
         inf->uxPriority = t->uxPriority;
         inf->pxStack = t->pxStack;
-        inf->pxTopOfStack = t->pxTopOfStack;
+        inf->pxTopOfStack = (StackType_t *)t->pxTopOfStack;
         inf->usStackDepth = t->usStackDepth;
         inf->ulRunCount = t->ulRunCount;
         inf->ulMaxLoopPeriodGPT4 = t->ulMaxLoopPeriodGPT4;
@@ -514,13 +499,14 @@ void vTaskDelayUntil(TickType_t *pxPrevWakeTime, TickType_t xPeriodTicks) {
         pxCurrentTCB->xStateListItem.xItemValue = xWakeTime;
         pxCurrentTCB->ulDelayCount++;
         pxCurrentTCB->xLastWakeTick = xWakeTime;
-        vListInsertEnd(pxDelayedTaskList, &pxCurrentTCB->xStateListItem);
+        vListInsertEnd(pxDelayedTaskList, (ListItem_t *)&pxCurrentTCB->xStateListItem);
         *pxPrevWakeTime = xWakeTime;
         portEXIT_CRITICAL();
         portYIELD();
     } else {
-        *pxPrevWakeTime = xTickCount;   /* overdue: resync, no burst */
+        *pxPrevWakeTime = xTickCount;   /* overdue: resync and yield so lower-prio tasks cannot starve */
         portEXIT_CRITICAL();
+        portYIELD();
     }
 }
 #endif /* !RAM_SCHED_TEST */
@@ -532,6 +518,7 @@ void vTaskDelayUntil(TickType_t *pxPrevWakeTime, TickType_t xPeriodTicks) {
 
 #ifndef RAM_SCHED_TEST
 uint32_t kernel_watchdog_trips(void) {
+    if (wd_health.magic != 0x57444348u) return 0u;
     return wd_health.trips;
 }
 
@@ -544,6 +531,7 @@ uint32_t kernel_watchdog_health(uint32_t *out_tick, uint32_t *out_gpt4, uint32_t
 }
 #endif
 
+#ifndef RAM_SCHED_TEST
 /* ========================================================================
  *  Binary semaphore + queue (minimal blocking implementations).
  *  Blocking pattern: xEventListItem joins the wait list, xStateListItem
@@ -576,14 +564,14 @@ static void sem_list_init(List_t *pxList) {
 }
 
 static TickType_t sem_wake_tick(TickType_t xTimeout) {
-    if (xTimeout == portMAX_DELAY) {
-        return xTickCount + 0x3FFFFFFFu;
+    if (xTimeout > 0x7FFFFFFFu) {
+        xTimeout = 0x7FFFFFFFu;
     }
     return xTickCount + xTimeout;
 }
 
-static void sem_block_current(List_t *pxWaitList, TickType_t xWakeTick) {
-    portENTER_CRITICAL();
+/* Caller MUST already hold portENTER_CRITICAL(); exits critical and yields. */
+static void sem_block_current_locked(List_t *pxWaitList, TickType_t xWakeTick) {
     vListInsertEnd(pxWaitList, (ListItem_t *)&pxCurrentTCB->xEventListItem);
     (void)uxListRemove((ListItem_t *)&pxCurrentTCB->xStateListItem);
     pxCurrentTCB->xStateListItem.xItemValue = xWakeTick;
@@ -593,24 +581,24 @@ static void sem_block_current(List_t *pxWaitList, TickType_t xWakeTick) {
 }
 
 /* Wake the longest-waiting (FIFO) task on a list. Caller holds
- * critical. vListInsertEnd inserts after pxIndex, so End->pxPrevious
- * is the FIRST inserted (oldest waiter). A candidate whose state
- * item is no longer in the delayed list already timed out via the
- * tick (tick moved it to ready; it unlinks its own event item when
- * it next runs) - skip it so a late Give sets the count instead of
- * handing the token to a task about to report timeout. */
-static BaseType_t sem_wake_one(List_t *pxWaitList) {
-    ListItem_t *pxItem = pxWaitList->xListEnd.pxPrevious;
+ * critical. vListInsertEnd inserts before pxIndex (xListEnd), so
+ * End->pxNext is the FIRST inserted (oldest waiter). */
+static BaseType_t sem_wake_one(List_t *pxWaitList, BaseType_t *pxHigherPrioWoken) {
+    ListItem_t *pxItem = pxWaitList->xListEnd.pxNext;
     while (pxItem != &pxWaitList->xListEnd) {
         tskTCB *pxWoken = (tskTCB *)pxItem->pvOwner;
-        ListItem_t *pxPrev = pxItem->pxPrevious;
+        ListItem_t *pxNext = pxItem->pxNext;
         if (pxWoken->xStateListItem.pvContainer == (void *)pxDelayedTaskList) {
             (void)uxListRemove(pxItem);
             (void)uxListRemove(&pxWoken->xStateListItem);
             vListInsertEnd(&xReadyTasksList[pxWoken->uxPriority], &pxWoken->xStateListItem);
+            if (pxHigherPrioWoken != NULL && pxCurrentTCB != NULL &&
+                pxWoken->uxPriority > pxCurrentTCB->uxPriority) {
+                *pxHigherPrioWoken = pdTRUE;
+            }
             return pdTRUE;
         }
-        pxItem = pxPrev;
+        pxItem = pxNext;
     }
     return pdFALSE;
 }
@@ -665,8 +653,7 @@ BaseType_t xSemaphoreTake(SemaphoreHandle_t xSemaphore, TickType_t xTicksToWait)
             portEXIT_CRITICAL();
             return pdFALSE;
         }
-        portEXIT_CRITICAL();
-        sem_block_current(&pxSem->xWaitList, xDeadline);
+        sem_block_current_locked(&pxSem->xWaitList, xDeadline);
         if (sem_block_result(&pxSem->xWaitList) == pdFALSE) {
             return pdFALSE;   /* timeout */
         }
@@ -675,11 +662,11 @@ BaseType_t xSemaphoreTake(SemaphoreHandle_t xSemaphore, TickType_t xTicksToWait)
     }
 }
 
-BaseType_t xSemaphoreGive(SemaphoreHandle_t xSemaphore) {
+static BaseType_t sem_give_impl(SemaphoreHandle_t xSemaphore, BaseType_t *pxHigherPrioWoken) {
     sem_cb_t *pxSem = (sem_cb_t *)xSemaphore;
     if (pxSem == NULL) return pdFALSE;
     portENTER_CRITICAL();
-    if (sem_wake_one(&pxSem->xWaitList) == pdTRUE) {
+    if (sem_wake_one(&pxSem->xWaitList, pxHigherPrioWoken) == pdTRUE) {
         portEXIT_CRITICAL();
         return pdTRUE;
     }
@@ -692,13 +679,15 @@ BaseType_t xSemaphoreGive(SemaphoreHandle_t xSemaphore) {
     return pdTRUE;
 }
 
+BaseType_t xSemaphoreGive(SemaphoreHandle_t xSemaphore) {
+    return sem_give_impl(xSemaphore, NULL);
+}
+
 BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t xSemaphore, BaseType_t *pxHigherPriorityTaskWoken) {
-    /* Cooperative kernel: no yield from ISR context; woken task runs
-     * at the next yield point. Same list surgery as Give (tick ISR
-     * already does equivalent surgery in xTaskIncrementTick). */
-    BaseType_t xRes = xSemaphoreGive(xSemaphore);
+    BaseType_t xHigher = pdFALSE;
+    BaseType_t xRes = sem_give_impl(xSemaphore, &xHigher);
     if (pxHigherPriorityTaskWoken != NULL) {
-        *pxHigherPriorityTaskWoken = pdFALSE;
+        *pxHigherPriorityTaskWoken = xHigher;
     }
     return xRes;
 }
@@ -706,7 +695,8 @@ BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t xSemaphore, BaseType_t *pxHig
 /* ---- queue ---- */
 
 QueueHandle_t xQueueCreate(uint32_t uxQueueLength, uint32_t ulItemSize) {
-    if (uxQueueLength == 0u || ulItemSize == 0u) return NULL;
+    if (uxQueueLength == 0u || ulItemSize == 0u ||
+        uxQueueLength > (0xFFFFFFFFu / ulItemSize)) return NULL;
     queue_cb_t *pxQ = (queue_cb_t *)pvPortMalloc(sizeof(queue_cb_t));
     if (pxQ == NULL) return NULL;
     pxQ->pucBuffer = (uint8_t *)pvPortMalloc(uxQueueLength * ulItemSize);
@@ -724,9 +714,11 @@ QueueHandle_t xQueueCreate(uint32_t uxQueueLength, uint32_t ulItemSize) {
     return (QueueHandle_t)pxQ;
 }
 
-static BaseType_t queue_send_impl(QueueHandle_t xQueue, const void *pvItemToQueue, TickType_t xTicksToWait, int from_isr) {
+static BaseType_t queue_send_impl(QueueHandle_t xQueue, const void *pvItemToQueue,
+                                  TickType_t xTicksToWait, int from_isr,
+                                  BaseType_t *pxHigherPrioWoken) {
     queue_cb_t *pxQ = (queue_cb_t *)xQueue;
-    if (pxQ == NULL || pvItemToQueue == NULL || pxCurrentTCB == NULL) return pdFALSE;
+    if (pxQ == NULL || pvItemToQueue == NULL || (!from_isr && pxCurrentTCB == NULL)) return pdFALSE;
     TickType_t xDeadline = sem_wake_tick(xTicksToWait);
     for (;;) {
         portENTER_CRITICAL();
@@ -735,17 +727,16 @@ static BaseType_t queue_send_impl(QueueHandle_t xQueue, const void *pvItemToQueu
                            (const uint8_t *)pvItemToQueue, pxQ->uxItemSize);
             pxQ->uxTail = (pxQ->uxTail + 1u) % pxQ->uxCapacity;
             pxQ->uxCount++;
-            (void)sem_wake_one(&pxQ->xRecvWait);
+            BaseType_t woken = sem_wake_one(&pxQ->xRecvWait, pxHigherPrioWoken);
             portEXIT_CRITICAL();
-            if (!from_isr) portYIELD();
+            if (!from_isr && woken == pdTRUE) portYIELD();
             return pdTRUE;
         }
-        if (xTicksToWait == 0u || (int32_t)(xTickCount - xDeadline) >= 0) {
+        if (from_isr || xTicksToWait == 0u || (int32_t)(xTickCount - xDeadline) >= 0) {
             portEXIT_CRITICAL();
             return pdFALSE;
         }
-        portEXIT_CRITICAL();
-        sem_block_current(&pxQ->xSendWait, xDeadline);
+        sem_block_current_locked(&pxQ->xSendWait, xDeadline);
         if (sem_block_result(&pxQ->xSendWait) == pdFALSE) {
             return pdFALSE;   /* timeout */
         }
@@ -754,22 +745,23 @@ static BaseType_t queue_send_impl(QueueHandle_t xQueue, const void *pvItemToQueu
 }
 
 BaseType_t xQueueSend(QueueHandle_t xQueue, const void *pvItemToQueue, TickType_t xTicksToWait) {
-    return queue_send_impl(xQueue, pvItemToQueue, xTicksToWait, 0);
+    return queue_send_impl(xQueue, pvItemToQueue, xTicksToWait, 0, NULL);
 }
 
-/* ISR entry: never blocks (zero timeout), never yields - the woken
- * task runs at the next cooperative yield point. */
 BaseType_t xQueueSendFromISR(QueueHandle_t xQueue, const void *pvItemToQueue, BaseType_t *pxHigherPriorityTaskWoken) {
-    BaseType_t xRes = queue_send_impl(xQueue, pvItemToQueue, 0u, 1);
+    BaseType_t xHigher = pdFALSE;
+    BaseType_t xRes = queue_send_impl(xQueue, pvItemToQueue, 0u, 1, &xHigher);
     if (pxHigherPriorityTaskWoken != NULL) {
-        *pxHigherPriorityTaskWoken = pdFALSE;
+        *pxHigherPriorityTaskWoken = xHigher;
     }
     return xRes;
 }
 
-static BaseType_t queue_recv_impl(QueueHandle_t xQueue, void *pvBuffer, TickType_t xTicksToWait, int from_isr) {
+static BaseType_t queue_recv_impl(QueueHandle_t xQueue, void *pvBuffer,
+                                  TickType_t xTicksToWait, int from_isr,
+                                  BaseType_t *pxHigherPrioWoken) {
     queue_cb_t *pxQ = (queue_cb_t *)xQueue;
-    if (pxQ == NULL || pvBuffer == NULL || pxCurrentTCB == NULL) return pdFALSE;
+    if (pxQ == NULL || pvBuffer == NULL || (!from_isr && pxCurrentTCB == NULL)) return pdFALSE;
     TickType_t xDeadline = sem_wake_tick(xTicksToWait);
     for (;;) {
         portENTER_CRITICAL();
@@ -779,17 +771,16 @@ static BaseType_t queue_recv_impl(QueueHandle_t xQueue, void *pvBuffer, TickType
                            pxQ->uxItemSize);
             pxQ->uxHead = (pxQ->uxHead + 1u) % pxQ->uxCapacity;
             pxQ->uxCount--;
-            (void)sem_wake_one(&pxQ->xSendWait);
+            BaseType_t woken = sem_wake_one(&pxQ->xSendWait, pxHigherPrioWoken);
             portEXIT_CRITICAL();
-            if (!from_isr) portYIELD();
+            if (!from_isr && woken == pdTRUE) portYIELD();
             return pdTRUE;
         }
-        if (xTicksToWait == 0u || (int32_t)(xTickCount - xDeadline) >= 0) {
+        if (from_isr || xTicksToWait == 0u || (int32_t)(xTickCount - xDeadline) >= 0) {
             portEXIT_CRITICAL();
             return pdFALSE;
         }
-        portEXIT_CRITICAL();
-        sem_block_current(&pxQ->xRecvWait, xDeadline);
+        sem_block_current_locked(&pxQ->xRecvWait, xDeadline);
         if (sem_block_result(&pxQ->xRecvWait) == pdFALSE) {
             return pdFALSE;   /* timeout */
         }
@@ -798,13 +789,15 @@ static BaseType_t queue_recv_impl(QueueHandle_t xQueue, void *pvBuffer, TickType
 }
 
 BaseType_t xQueueReceive(QueueHandle_t xQueue, void *pvBuffer, TickType_t xTicksToWait) {
-    return queue_recv_impl(xQueue, pvBuffer, xTicksToWait, 0);
+    return queue_recv_impl(xQueue, pvBuffer, xTicksToWait, 0, NULL);
 }
 
 BaseType_t xQueueReceiveFromISR(QueueHandle_t xQueue, void *pvBuffer, BaseType_t *pxHigherPriorityTaskWoken) {
-    BaseType_t xRes = queue_recv_impl(xQueue, pvBuffer, 0u, 1);
+    BaseType_t xHigher = pdFALSE;
+    BaseType_t xRes = queue_recv_impl(xQueue, pvBuffer, 0u, 1, &xHigher);
     if (pxHigherPriorityTaskWoken != NULL) {
-        *pxHigherPriorityTaskWoken = pdFALSE;
+        *pxHigherPriorityTaskWoken = xHigher;
     }
     return xRes;
 }
+#endif /* !RAM_SCHED_TEST */

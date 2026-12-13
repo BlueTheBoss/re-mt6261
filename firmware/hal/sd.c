@@ -29,6 +29,7 @@
 #define GPIO_MODE3        REG32(GPIO_BASE + 0x0C30u)
 
 sd_info_t g_sd;
+static uint32_t sd_scratch32[128] __attribute__((section(".psram_bss"), aligned(4)));
 
 static void sd_delay_us(uint32_t us) {
     uint32_t ticks = us * 26u;
@@ -105,35 +106,50 @@ static int sd_read_sector_pio(uint32_t lba, uint8_t *buf512) {
     uint32_t addr = g_sd.sdhc ? lba : (lba << 9);
     msdc_clear_fifo();
     SDC_CFG = (SDC_CFG & ~0xFFFu) | 512u;   /* BLKLEN explicit (was init side-effect) */
-    if (sdc_cmd(16u, 512u, 1u, 0u, 0u) != 0) {
-        /* SDHC fixes block size at 512 (CMD16 failure tolerated);
-         * on a standard-capacity card it must fail closed (F7). */
-        os_log("SD", "CMD16 fail sdhc=%u", (uint32_t)g_sd.sdhc);
-        if (!g_sd.sdhc) return -1;
+    if (!g_sd.sdhc) {
+        if (sdc_cmd(16u, 512u, 1u, 0u, 0u) != 0) {
+            os_log("SD", "CMD16 fail sdhc=0");
+            return -1;
+        }
     }
     if (sdc_cmd(17u, addr, 1u, 512u, 1u) != 0) return -2;
 
-    uint32_t *dst = (uint32_t *)buf512;
+    int aligned = (((uintptr_t)buf512 & 3u) == 0u) ? 1 : 0;
+    uint32_t *dst = (uint32_t *)(uintptr_t)buf512;
     uint8_t datrdy = 0u;
+    uint32_t t0 = GPT4_DAT;
+    uint32_t timeout_ticks = 50u * GPT4_TICKS_MS;
     for (uint32_t i = 0; i < 128u; i++) {
-        uint32_t g = 20000u;
-        while ((MSDC_STA & 0x02u) && !(MSDC_STA & 0x04u) && g > 0u) {
-            g--;
+        uint32_t guard = 400000u;
+        while ((MSDC_STA & 0x02u) && !(MSDC_STA & 0x04u)) {
             uint32_t dsta = SDC_DATSTA;
             if (dsta & 0x01u) datrdy = 1u;
-            if (dsta & 0x06u) return -3;
+            if (dsta & 0x06u) { msdc_clear_fifo(); return -3; }
+            if ((uint32_t)(GPT4_DAT - t0) >= timeout_ticks || guard-- == 0u) {
+                msdc_clear_fifo();
+                return -4;
+            }
         }
-        if (g == 0u) return -4;
-        dst[i] = MSDC_DAT;
+        uint32_t w = MSDC_DAT;
+        if (aligned) {
+            dst[i] = w;
+        } else {
+            buf512[i * 4u + 0u] = (uint8_t)(w & 0xFFu);
+            buf512[i * 4u + 1u] = (uint8_t)((w >> 8) & 0xFFu);
+            buf512[i * 4u + 2u] = (uint8_t)((w >> 16) & 0xFFu);
+            buf512[i * 4u + 3u] = (uint8_t)((w >> 24) & 0xFFu);
+        }
     }
-    uint32_t g2 = 20000u;
-    while (((SDC_STA & 0x01u) || !datrdy) && g2 > 0u) {
-        g2--;
+    uint32_t guard2 = 400000u;
+    while ((SDC_STA & 0x01u) || !datrdy) {
         uint32_t dsta = SDC_DATSTA;
         if (dsta & 0x01u) datrdy = 1u;
-        if (dsta & 0x06u) return -5;
+        if (dsta & 0x06u) { msdc_clear_fifo(); return -5; }
+        if ((uint32_t)(GPT4_DAT - t0) >= timeout_ticks || guard2-- == 0u) {
+            msdc_clear_fifo();
+            return -6;
+        }
     }
-    if (g2 == 0u) return -6;
     return 0;
 }
 
@@ -162,32 +178,37 @@ __attribute__((unused)) static int sd_read_sector_dma(uint32_t lba, uint8_t *buf
     if (sdc_cmd(17u, addr, 1u, 512u, 1u) != 0) {
         os_log("SDDMA", "c17 fail sta=%08X gdma=%08X", SDC_STA, REG32(GDMA_BASE));
         MSDC_CFG &= ~(1u << 17);
+        gd[0x18u / 4u] = 0u;
+        gd[0x20u / 4u] = 0x8000u;
+        msdc_clear_fifo();
         return -2;
     }
     /* GDMA done: status bit ((chan-1)*2) clears when finished. */
-    uint32_t g = 200000u;
-    while (g-- > 0u) {
-        if ((REG32(GDMA_BASE) & (1u << ((SD_GDMA_CHAN - 1u) * 2u))) == 0u) break;
+    uint32_t t0 = GPT4_DAT;
+    uint32_t gdma_mask = 1u << ((SD_GDMA_CHAN - 1u) * 2u);
+    while ((REG32(GDMA_BASE) & gdma_mask) != 0u &&
+           (uint32_t)(GPT4_DAT - t0) < 50u * GPT4_TICKS_MS) {
     }
-    if (g == 0u) {
+    if ((REG32(GDMA_BASE) & gdma_mask) != 0u) {
         MSDC_CFG &= ~(1u << 17);
+        gd[0x18u / 4u] = 0u;
+        gd[0x20u / 4u] = 0x8000u;
+        msdc_clear_fifo();
         return -7;
     }
-    /* Data done: DATSTA low16 nonzero (stock 0x10010DE0). */
-    g = 300000u;
+    /* Data done: DATSTA low16 nonzero. */
     uint32_t dsta = 0u;
-    while (g-- > 0u) {
-        dsta = SDC_DATSTA;
-        if (dsta & 0xFFFFu) break;
+    while (((dsta = SDC_DATSTA) & 0xFFFFu) == 0u &&
+           (uint32_t)(GPT4_DAT - t0) < 50u * GPT4_TICKS_MS) {
     }
     MSDC_CFG &= ~(1u << 17);
-    if (g == 0u) return -8;
-    if (dsta & 0x02u) return -9;
-    if (dsta & 0x03FCu) return -10;
-    /* Post-read: SDC_STA bit4 clear (stock spins 262144 iterations). */
-    g = 262144u;
-    while (g-- > 0u) {
-        if ((SDC_STA & 0x10u) == 0u) break;
+    if ((dsta & 0xFFFFu) == 0u) { msdc_clear_fifo(); return -8; }
+    if (dsta & 0x02u) { msdc_clear_fifo(); return -9; }
+    if (dsta & 0xFCFCu) { msdc_clear_fifo(); return -10; }
+    if ((dsta & 0x01u) == 0u) { msdc_clear_fifo(); return -12; }
+    /* Post-read: SDC_STA bit4 clear. */
+    while ((SDC_STA & 0x10u) != 0u &&
+           (uint32_t)(GPT4_DAT - t0) < 50u * GPT4_TICKS_MS) {
     }
     return 0;
 }
@@ -214,13 +235,7 @@ static uint32_t rd32(const uint8_t *p) {
 }
 
 static void parse_fat32(void) {
-    /* Static, not stack: 512 B would overflow task stacks (vUSBTask
-     * calls sd_init via console). Single-threaded console use only.
-     * PSRAM: freed 512 B of SRAM for the SVC assert; every use is
-     * rewritten by sd_read_sector before reading, and sd_init only
-     * runs after irq_init mapped PSRAM (EMI_REMAP=3). */
-    static uint32_t sec32[128] __attribute__((section(".psram_bss"), aligned(4)));
-    uint8_t *sec = (uint8_t *)sec32;
+    uint8_t *sec = (uint8_t *)sd_scratch32;
     if (sd_read_sector(0u, sec) != 0) { g_sd.err = 10u; return; }
     g_sd.w0 = rd32(&sec[0]);
     g_sd.sig = rd16(&sec[510]);
@@ -229,23 +244,32 @@ static void parse_fat32(void) {
     uint32_t base = 0u;
     /* Check if sector 0 is MBR (partition table) or VBR (FAT32 BPB) */
     if (sec[0] != 0xEBu && sec[0] != 0xE9u) {
-        uint8_t ptype = sec[446u + 4u];
-        if (ptype == 0u) { g_sd.err = 12u; return; }
-        base = rd32(&sec[446u + 8u]);
+        for (uint32_t p = 0u; p < 4u; p++) {
+            uint32_t poff = 446u + p * 16u;
+            if (sec[poff + 4u] != 0u) {
+                base = rd32(&sec[poff + 8u]);
+                break;
+            }
+        }
+        if (base == 0u) { g_sd.err = 12u; return; }
         if (sd_read_sector(base, sec) != 0) { g_sd.err = 13u; return; }
+        if (rd16(&sec[510]) != 0xAA55u) { g_sd.err = 13u; return; }
     }
 
     uint16_t bps = rd16(&sec[11]);
     uint8_t spc = sec[13];
     uint16_t rsvd = rd16(&sec[14]);
     uint8_t nfats = sec[16];
+    uint16_t fatsz16 = rd16(&sec[22]);
     uint32_t tot32 = rd32(&sec[32]);
     if (tot32 == 0u) tot32 = rd16(&sec[19]);
     uint32_t fatsz = rd32(&sec[36]);
     uint32_t rootc = rd32(&sec[44]);
 
-    if (bps != 512u || spc == 0u || fatsz == 0u || rootc < 2u ||
-        nfats < 1u || rsvd < 1u) {
+    if (bps != 512u || spc == 0u || fatsz16 != 0u || fatsz == 0u ||
+        rootc < 2u || nfats < 1u || rsvd < 1u ||
+        fatsz > (0xFFFFFFFFu / (uint32_t)nfats) ||
+        (rootc - 2u) > (0xFFFFFFFFu / (uint32_t)spc)) {
         g_sd.err = 14u;
         return;
     }
@@ -257,8 +281,7 @@ static void parse_fat32(void) {
     g_sd.root_clus = rootc;
     g_sd.mb_total = tot32 >> 11; /* sectors * 512 / 1048576 */
 
-    /* Read first sector of root directory BEFORE claiming mounted
-     * (F7: previously mounted=1 with err=0 on root-read failure). */
+    /* Read first sector of root directory BEFORE claiming mounted */
     uint32_t root_lba = g_sd.data_lba + (rootc - 2u) * spc;
     if (sd_read_sector(root_lba, sec) != 0) { g_sd.err = 15u; return; }
     g_sd.mounted = 1u;
@@ -291,7 +314,16 @@ static void parse_fat32(void) {
     }
 }
 
+static void sd_power_down(void) {
+    PMU_VMC_CON0 &= (uint16_t)~0x0001u;
+    CLKGATE_CTL1_SET = CLKGATE_CTL1_MSDC;
+}
+
 int sd_init(void) {
+    /* sd_scratch32 lives in .psram_bss (PSRAM window at 0x00080000). */
+    if ((EMI_REMAP & 3u) != 3u) {
+        EMI_REMAP = (uint16_t)((EMI_REMAP & ~3u) | 3u);
+    }
     g_sd.present = 0u;
     g_sd.mounted = 0u;
     g_sd.sig = 0u;
@@ -299,6 +331,11 @@ int sd_init(void) {
     g_sd.sdhc = 0u;
     g_sd.err = 0u;
     g_sd.mb_total = 0u;
+    g_sd.part_lba = 0u;
+    g_sd.fat_lba = 0u;
+    g_sd.data_lba = 0u;
+    g_sd.sec_per_clus = 0u;
+    g_sd.root_clus = 0u;
     g_sd.file_cnt = 0u;
 
     /* 1. Un-gate MSDC0 clock + enable CLK_CONDD bit 0 (dump.bin @ 0x10010656) + VMC LDO + mux MC0 pins */
@@ -343,6 +380,7 @@ int sd_init(void) {
         sd_delay_us(1000u);
         os_log("SD", "CMD0 fail s=%08X cs=%08X", SDC_STA, SDC_CMDSTA);
         g_sd.err = 1u;
+        sd_power_down();
         return -1;
     }
     sd_delay_us(1000u);
@@ -350,9 +388,9 @@ int sd_init(void) {
     /* 4. CMD8: SEND_IF_COND (2.7-3.6V, 0xAA check) */
     uint8_t v2 = (sdc_cmd(8u, 0x000001AAu, 1u, 0u, 0u) == 0 && (SDC_RESP0 & 0xFFu) == 0xAAu) ? 1u : 0u;
 
-    /* 5. ACMD41: SD_SEND_OP_COND */
+    /* 5. ACMD41: SD_SEND_OP_COND (up to 1000 ms per SD spec) */
     uint32_t ocr = 0u;
-    for (uint8_t tries = 0u; tries < 50u; tries++) {
+    for (uint8_t tries = 0u; tries < 100u; tries++) {
         if (sdc_cmd(55u, 0u, 1u, 0u, 0u) != 0) { sd_delay_us(10000u); continue; }
         uint32_t arg = v2 ? 0x40300000u : 0x00300000u;
         if (sdc_cmd(41u, arg, 3u, 0u, 0u) == 0) {
@@ -361,37 +399,28 @@ int sd_init(void) {
         }
         sd_delay_us(10000u);
     }
-    if (!(ocr & (1u << 31))) { g_sd.err = 2u; os_log("SD", "ACMD41 fail ocr=%08X", ocr); return -2; }
+    if (!(ocr & (1u << 31))) { g_sd.err = 2u; os_log("SD", "ACMD41 fail ocr=%08X", ocr); sd_power_down(); return -2; }
     g_sd.sdhc = (ocr & (1u << 30)) ? 1u : 0u;
 
     /* 6. CMD2 (ALL_SEND_CID), CMD3 (SEND_RELATIVE_ADDR), CMD7 (SELECT_CARD) */
-    if (sdc_cmd(2u, 0u, 2u, 0u, 0u) != 0) { g_sd.err = 3u; os_log("SD", "CMD2 fail"); return -3; }
-    if (sdc_cmd(3u, 0u, 1u, 0u, 0u) != 0) { g_sd.err = 4u; os_log("SD", "CMD3 fail"); return -4; }
+    if (sdc_cmd(2u, 0u, 2u, 0u, 0u) != 0) { g_sd.err = 3u; os_log("SD", "CMD2 fail"); sd_power_down(); return -3; }
+    if (sdc_cmd(3u, 0u, 1u, 0u, 0u) != 0) { g_sd.err = 4u; os_log("SD", "CMD3 fail"); sd_power_down(); return -4; }
     uint32_t rca = SDC_RESP0 & 0xFFFF0000u;
     g_sd.rca = rca;
-    if (sdc_cmd(7u, rca, 7u, 0u, 0u) != 0) { g_sd.err = 5u; os_log("SD", "CMD7 fail"); return -5; }
+    if (sdc_cmd(7u, rca, 7u, 0u, 0u) != 0) { g_sd.err = 5u; os_log("SD", "CMD7 fail"); sd_power_down(); return -5; }
     os_log("SD", "rca=%08X ocr=%08X", rca, ocr);
 
     if (!g_sd.sdhc) {
         (void)sdc_cmd(16u, 512u, 1u, 0u, 0u);
     }
 
-    /* Keep slow reliable clock for 1-bit sector reads. NOTE: do NOT
-     * clear SDC_CFG bit16 here — stock keeps it SET for transfers
-     * (11EE0 init sets it; only clock-change callbacks toggle it).
-     * Clearing it was a prime CMD17-hang suspect (CMD0-7 ran with
-     * bit16 set by the first set_clock and worked). */
     msdc_set_clock(64u);
     g_sd.present = 1u;
     g_sd.iocon_lo = 0u;
-    /* Clock trial (audit round 3): fastest divider whose sector-0 read
-     * verifies the 0xAA55 signature; fall back to 64 on any failure.
-     * At divider 64 a sector read costs ~2.6-10 ms; the fastest working
-     * divider should be 10-60x quicker. SDC_CFG bit16 kept set (stock). */
+    /* Try safe divider 32 first (HW-verified), falling back to 64 on failure. */
     {
         static const uint8_t divs[5] = {32u, 16u, 8u, 4u, 2u};
-        static uint32_t sec32[128] __attribute__((section(".psram_bss"), aligned(4)));
-        uint8_t *sec = (uint8_t *)sec32;
+        uint8_t *sec = (uint8_t *)sd_scratch32;
         uint8_t chosen = 64u;
         for (uint32_t i = 0; i < 5u; i++) {
             msdc_set_clock(divs[i]);
@@ -427,7 +456,8 @@ int sd_read_file_head(uint8_t file_idx, uint8_t *buf512) {
     if (buf512 == NULL) return -2;
     if (!g_sd.mounted || file_idx >= g_sd.file_cnt) return -1;
     uint32_t clus = g_sd.files[file_idx].first_clus;
-    if (clus < 2u) return -2;
+    if (clus < 2u || g_sd.sec_per_clus == 0u ||
+        (clus - 2u) > (0xFFFFFFFFu / g_sd.sec_per_clus)) return -2;
     uint32_t lba = g_sd.data_lba + (clus - 2u) * g_sd.sec_per_clus;
     return sd_read_sector(lba, buf512);
 }

@@ -31,11 +31,11 @@ extern void portEnableInterrupts(void);
 #define portCLEAR_INTERRUPT_MASK(x) portClearInterruptMask(x)
 
 #define portENTER_CRITICAL()   do { \
+                                    uint32_t _saved = portSET_INTERRUPT_MASK(); \
                                     if (ulCriticalNesting == 0u) { \
-                                        ulSavedInterruptMask = portSET_INTERRUPT_MASK(); \
+                                        ulSavedInterruptMask = _saved; \
                                     } \
-                                    ulCriticalNesting++; \
-                                    portDISABLE_INTERRUPTS(); } while(0)
+                                    ulCriticalNesting++; } while(0)
 #define portEXIT_CRITICAL()    do { \
                                     if (ulCriticalNesting > 0u) { \
                                         if (--ulCriticalNesting == 0u) { \

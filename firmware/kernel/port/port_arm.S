@@ -20,9 +20,13 @@ portSetInterruptMask:
 
 	.global	portClearInterruptMask
 	.type	portClearInterruptMask, %function
-/* void portClearInterruptMask(uint32_t saved_cpsr) */
+/* void portClearInterruptMask(uint32_t saved_cpsr): restore ONLY I-bit (0x80), preserving mode/F/T. */
 portClearInterruptMask:
-	msr	cpsr_c, r0
+	mrs	r1, cpsr
+	bic	r1, r1, #0x80
+	and	r0, r0, #0x80
+	orr	r1, r1, r0
+	msr	cpsr_c, r1
 	bx	lr
 
 	.global	portEnableInterrupts

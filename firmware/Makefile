@@ -81,7 +81,7 @@ build/fw_flash_gfh.bin: build/fw_flash.bin ../dump.bin boot/mk_gfh.py
 	python3 boot/mk_gfh.py ../dump.bin $< $@
 
 build/fw_dump.elf: $(DUMP_SRCS) boot/flash.ld | build
-	$(CC) $(CFLAGS) -DFLASH_BUILD -T boot/flash.ld $(DUMP_SRCS) -o $@ $(LDFLAGS)
+	$(CC) $(CFLAGS) -DFLASH_BUILD -DDUMP_BUILD -T boot/flash.ld $(DUMP_SRCS) -o $@ $(LDFLAGS)
 
 build/fw_dump.bin: build/fw_dump.elf
 	$(OBJCOPY) -O binary $< $@

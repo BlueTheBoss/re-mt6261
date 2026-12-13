@@ -68,11 +68,12 @@ int btif_rx_avail(void) {
 
 int btif_send(const uint8_t *buf, uint32_t len) {
     if (buf == NULL) return -2;
+    uint32_t ticks = 50u * GPT4_TICKS_MS;
     for (uint32_t i = 0; i < len; i++) {
-        uint32_t to = BTIF_POLL_LOOPS;
-        while (to-- && !btif_tx_ready()) {
+        uint32_t t0 = GPT4_DAT;
+        while (!btif_tx_ready()) {
+            if ((uint32_t)(GPT4_DAT - t0) >= ticks) return -1;
         }
-        if (to == 0u) return -1;
         BTIF_DATA = buf[i];
     }
     return 0;
@@ -81,11 +82,18 @@ int btif_send(const uint8_t *buf, uint32_t len) {
 int btif_recv(uint8_t *buf, uint32_t len, uint32_t timeout_loops) {
     if (buf == NULL) return -1;
     uint32_t got = 0u;
-    uint32_t to = timeout_loops;
-    while (got < len && to > 0u) {
-        to--;
+    /* Preserve parameter unit compatibility: treat timeout_loops as ~iterations,
+     * converted to a bounded GPT4 wait (2000000 loops ~ 50 ms at 260 MHz). */
+    uint32_t ms = (timeout_loops + 39999u) / 40000u;
+    if (ms == 0u) ms = 1u;
+    if (ms > 200u) ms = 200u;
+    uint32_t t0 = GPT4_DAT;
+    uint32_t ticks = ms * GPT4_TICKS_MS;
+    while (got < len) {
         if (btif_rx_avail()) {
             buf[got++] = (uint8_t)BTIF_DATA;
+        } else if ((uint32_t)(GPT4_DAT - t0) >= ticks) {
+            break;
         }
     }
     return (int)got;
@@ -135,8 +143,12 @@ int bt_hci_script_run(const uint8_t *params47) {
 #define BT_PATCH_CHUNK  240u
 
 int bt_patch_download(void) {
-    static uint8_t chunk_buf[BT_PATCH_CHUNK + 16u];   /* hdr(9)+240 data: +8 overflowed by 1 (bug hunt F1) */
+    static uint8_t chunk_buf[BT_PATCH_CHUNK + 16u];   /* hdr(9)+240 data */
     const uint8_t *src = (const uint8_t *)(uintptr_t)BT_PATCH_BASE;
+    /* Guard against missing patch in custom-flash image (erased/unrelated flash). */
+    if (*(const uint32_t *)(uintptr_t)BT_PATCH_BASE == 0xFFFFFFFFu) {
+        return -10;
+    }
     uint32_t offset = 0u;
     uint8_t type = 0u;
     while (offset < BT_PATCH_LEN) {
@@ -156,8 +168,6 @@ int bt_patch_download(void) {
             chunk_buf[9u + i] = src[offset + i];
         }
         if (type == 0u) {
-            /* Stock zeroes the first 4 data bytes of chunk 0 under
-             * its first-download flag (semantics per extraction). */
             chunk_buf[9] = 0u;
             chunk_buf[10] = 0u;
             chunk_buf[11] = 0u;
@@ -165,10 +175,23 @@ int bt_patch_download(void) {
         }
         int rc = btif_send(chunk_buf, n + 9u);
         if (rc != 0) return rc;
+        /* Flow control: wait for HCI Command Complete / event between chunks. */
+        uint8_t ev = 0u, ev_buf[16];
+        uint32_t ev_len = 0u;
+        rc = hci_recv_event(&ev, ev_buf, sizeof(ev_buf), &ev_len);
+        if (rc != 0) return rc;
         offset += n;
         type = 1u;
     }
     return 0;
+}
+
+static void btif_drain_all(void) {
+    uint32_t n = 0u;
+    while (btif_rx_avail() && n < 512u) {
+        (void)BTIF_DATA;
+        n++;
+    }
 }
 
 static void btif_drain(uint32_t n) {
@@ -184,14 +207,21 @@ int hci_recv_event(uint8_t *code_out, uint8_t *buf, uint32_t cap,
                    uint32_t *len_out) {
     uint8_t hdr[3];   /* type=0x04, event code, param length */
     if (code_out == NULL || len_out == NULL || (cap > 0u && buf == NULL)) return -5;
-    if (btif_recv(hdr, 3u, BTIF_POLL_LOOPS) != 3) return -1;
+    if (btif_recv(hdr, 3u, BTIF_POLL_LOOPS) != 3) {
+        btif_drain_all();
+        return -1;
+    }
     btif_last_hdr[0] = hdr[0];
     btif_last_hdr[1] = hdr[1];
     btif_last_hdr[2] = hdr[2];
-    if (hdr[0] != 0x04u) return -2;   /* not an event packet: payload can't be framed, bail */
+    if (hdr[0] != 0x04u) {
+        btif_drain_all();
+        return -2;
+    }
     uint32_t plen = hdr[2];
     if (plen > cap) { btif_drain(plen); return -3; }   /* drain: stale payload would desync next header */
     if (plen > 0u && btif_recv(buf, plen, BTIF_POLL_LOOPS) != (int)plen) {
+        btif_drain_all();
         return -4;
     }
     *code_out = hdr[1];
