@@ -88,21 +88,41 @@ SFI_CODE static int sfi_wait(volatile uint32_t *reg, uint32_t mask, uint32_t wan
     return 0;
 }
 
-/* Trigger one MAC transaction on already-packed GPRAM. */
+/* Trigger one MAC transaction on already-packed GPRAM.
+ *
+ * Sequence follows the DA that actually flashes this phone
+ * (mediatek_flash/payload/sfi.h:sfi_cmd) and DZ09 SFI_MACEnable/Trigger/
+ * Leave: mask AHB ch2, poll CH2 idle + REQ_IDLE, write MAC_EN, then
+ * TRIG|MAC_EN, poll WIP_READY/WIP, clear TRIG/SIO/SEL, MAC_EN off.
+ *
+ * MAC_SIO_SEL (bit4) MUST stay clear for single-line commands. The stock
+ * EXT tables set DIRECT_CTL bit31=1 for the EF7016 (CMD1=0xEB quad read),
+ * and the transcribed MACEnable copies that into bit4 -- but the DA and
+ * mtk_dump send every MAC command (9F/05/03/06/20/02) with bit4 clear and
+ * that is the only sequence proven to work on this hardware. With bit4
+ * set the command is framed for 4 data lines, the flash never responds,
+ * and GPRAM reads back all-FF. */
 SFI_CODE static int sfi_go(uint32_t outl, uint32_t inl) {
+    uint32_t v;
     SFI_MAC_OUTL = outl;
     SFI_MAC_INL = inl;
     SFI_MISC_CTL3 |= (1u << 9);                          /* mask AHB ch2 */
+    v = SFI_MAC_CTL & ~0x1Cu;                            /* SPI: no SIO/SEL */
+    v |= (1u << 3);                                      /* MAC_EN */
     if (sfi_wait(&SFI_MISC_CTL3, 1u << 13, 1u << 13) != 0 ||   /* CH2 idle */
         sfi_wait(&SFI_MISC_CTL, 1u << 8, 1u << 8) != 0) {      /* REQ_IDLE */
         return -1;
     }
-    SFI_MAC_CTL |= 0x0Cu;                                /* TRIG | MAC_EN (SPI) */
-    if (sfi_wait(&SFI_MAC_CTL, 0x02u, 0x02u) != 0 ||     /* WIP_READY */
-        sfi_wait(&SFI_MAC_CTL, 0x01u, 0x00u) != 0) {     /* WIP done */
+    SFI_MAC_CTL = v;
+    SFI_MAC_CTL |= 0x0Cu;                                /* TRIG | MAC_EN */
+    if (sfi_wait(&SFI_MAC_CTL, 0x02u, 0x02u) != 0 ||     /* WIP_READY set */
+        sfi_wait(&SFI_MAC_CTL, 0x01u, 0x00u) != 0) {     /* WIP clear */
         return -1;
     }
-    SFI_MAC_CTL &= ~0x1Cu;
+    SFI_MAC_CTL &= 0xEFFFFFEBu;                          /* clear TRIG/SIO/SEL */
+    if (sfi_wait(&SFI_MAC_CTL, 0x02u, 0x00u) != 0) return -1;
+    SFI_MAC_CTL &= ~(1u << 3);                           /* MAC_EN off */
+    if (sfi_wait(&SFI_MAC_CTL, 0x08u, 0x00u) != 0) return -1;
     SFI_MISC_CTL3 &= ~(1u << 9);
     return 0;
 }
@@ -167,32 +187,48 @@ SFI_CODE static int sfi_program_page(uint32_t addr, const uint8_t *data,
     return sfi_go(n, 0u);
 }
 
-SFI_CODE static void sfi_hw_init(void) {
-    SFI_MAC_CTL = SFI_CFG_MAC;
-    SFI_DIRECT_CTL = SFI_CFG_DIRECT;
-    SFI_MISC_CTL = SFI_CFG_MISC;
-    SFI_MISC_CTL2 = SFI_CFG_MISC2;
-    SFI_DLY_CTL2 = SFI_CFG_DLY2;
-    SFI_DLY_CTL3 = SFI_CFG_DLY3;
-    for (uint32_t i = 0u; i < 3u; i++) {
-        SFIO_CFG(i) = (SFIO_CFG(i) & 0xFFF8FFF8u) | SFI_CFG_DRV;
-    }
-}
-
+/* No register re-initialisation here on purpose.
+ *
+ * The stock bootloader has already programmed the EF7016 COMBO_MEM_SFI
+ * table (MAC=0x00010000, DIRECT=0xEB0B57F0, MISC=0x52F8xxxx, MISC2=1,
+ * DLY2=0, DLY3=0x24000024, DRIVING=0x00020002) before it starts us, and
+ * the DA never writes them either -- it only packs GPRAM and triggers.
+ * Rewriting them (and especially the stock pre/post status-register
+ * sequences from ef7016_dfconfig.c) risks block-protect/quad bits and
+ * gains nothing for MAC transfer.  To restore writes after a manual
+ * experiment, cold-boot the phone so the bootloader reloads the table. */
 SFI_CODE static int sfi_ensure_init(void) {
     static uint8_t sfi_ready = 0u;   /* enabled build only */
-    /* Stock pre/type3 sequences (ef7016_dfconfig.c §B.3) as stack
-     * locals: they must stay readable while the NOR is busy. The 8-byte
-     * type3 payload beyond SR1/SR2 is U, so it is sent verbatim in SPI
-     * mode. */
-    uint8_t pre[4]  = { 0x50, 0x01, 0x02, 0x02 };
-    uint8_t post[8] = { 0x01, 0x11, 0x01, 0x11, 0x00, 0x00, 0x00, 0x40 };
     if (sfi_ready) return 0;
-    if (sfi_xfer(pre, 1u, 0u) != 0) return -1;          /* 0x50 */
-    if (sfi_xfer(pre + 1, 3u, 0u) != 0) return -1;      /* 0x01 02 02 */
-    if (sfi_xfer(post, sizeof(post), 0u) != 0) return -1;
-    sfi_hw_init();
     sfi_ready = 1u;
+    return 0;
+}
+
+/* Diagnostic: three independent single-line MAC transfers, all issued
+ * exactly like the DA (no QPI bit, no config rewrite).
+ * out[0]=rc(JEDEC) out[1]=GRAM word, out[2]=rc(RDSR) out[3]=SR1,
+ * out[4]=rc(READ 0x03 @0) out[5]=first data word,
+ * out[6]=MAC_CTL out[7]=DIRECT_CTL out[8]=MISC_CTL out[9]=MISC_CTL3. */
+SFI_CODE int nor_sfi_probe(uint32_t out[10]) {
+    uint8_t cmd;
+    uint32_t cpsr;
+    uint8_t rd[4];
+    if (!out) return -2;
+    cpsr = hal_irq_save();
+    cmd = 0x9Fu;
+    out[0] = (uint32_t)sfi_xfer(&cmd, 1u, 3u);
+    out[1] = SFI_GRAM[0];
+    cmd = 0x05u;
+    out[2] = (uint32_t)sfi_xfer(&cmd, 1u, 1u);
+    out[3] = (SFI_GRAM[0] >> 8) & 0xFFu;
+    rd[0] = 0x03u; rd[1] = 0x00u; rd[2] = 0x00u; rd[3] = 0x00u;
+    out[4] = (uint32_t)sfi_xfer(rd, 4u, 4u);
+    out[5] = SFI_GRAM[1];   /* rx starts at GPRAM + outlen (4) */
+    out[6] = SFI_MAC_CTL;
+    out[7] = SFI_DIRECT_CTL;
+    out[8] = SFI_MISC_CTL;
+    out[9] = SFI_MISC_CTL3;
+    hal_irq_restore(cpsr);
     return 0;
 }
 
@@ -221,6 +257,10 @@ SFI_CODE uint32_t nor_jedec(void) {
 #if !NOR_WRITE_ENABLE
 uint32_t nor_jedec(void) {
     return 0u;   /* write driver disabled (make NOR_WRITE=1) */
+}
+int nor_sfi_probe(uint32_t out[10]) {
+    (void)out;
+    return -1;
 }
 #endif
 

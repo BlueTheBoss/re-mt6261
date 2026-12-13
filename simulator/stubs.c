@@ -211,6 +211,23 @@ int sd_read_file_head(uint8_t file_idx, uint8_t *buf512)
     return 0;
 }
 
+#define SIM_STORE_N  8u
+#define SIM_STORE_SZ 1024u
+typedef struct {
+    char name[16];
+    uint32_t size;
+    uint8_t data[SIM_STORE_SZ];
+    uint8_t used;
+} sim_store_t;
+static sim_store_t sim_store[SIM_STORE_N];
+uint32_t sim_store_creates = 0;
+uint32_t sim_store_updates = 0;
+uint32_t sim_store_deletes = 0;
+uint32_t sim_renames = 0;
+uint32_t sim_formats = 0;
+char sim_rename_from[16];
+char sim_rename_to[16];
+
 int sd_read_clus_range(uint32_t first_clus, uint32_t size, uint32_t off,
                        uint8_t *buf, uint32_t len)
 {
@@ -221,6 +238,16 @@ int sd_read_clus_range(uint32_t first_clus, uint32_t size, uint32_t off,
     (void)size;
     (void)first_clus;
     sim_range_calls++;
+    if (first_clus >= 100u && first_clus < 100u + SIM_STORE_N &&
+        sim_store[first_clus - 100u].used) {
+        uint32_t idx = first_clus - 100u;
+        uint32_t avail = sim_store[idx].size;
+        if (buf == NULL || !g_sd.mounted) return -1;
+        if (off >= avail) return 0;
+        if (len > avail - off) len = avail - off;
+        memcpy(buf, sim_store[idx].data + off, len);
+        return (int)len;
+    }
     if (buf == NULL || !g_sd.mounted) return -1;
     if (off >= size) return 0;
     if (len > size - off) len = size - off;
@@ -248,22 +275,6 @@ int sd_read_file_range(uint8_t file_idx, uint32_t off, uint8_t *buf, uint32_t le
 }
 
 /* ---------------- Writable fake-card store (write-path tests) ---------------- */
-#define SIM_STORE_N  8u
-#define SIM_STORE_SZ 1024u
-typedef struct {
-    char name[16];
-    uint32_t size;
-    uint8_t data[SIM_STORE_SZ];
-    uint8_t used;
-} sim_store_t;
-static sim_store_t sim_store[SIM_STORE_N];
-uint32_t sim_store_creates = 0;
-uint32_t sim_store_updates = 0;
-uint32_t sim_store_deletes = 0;
-uint32_t sim_renames = 0;
-uint32_t sim_formats = 0;
-char sim_rename_from[16];
-char sim_rename_to[16];
 
 int sim_store_find(const char *name) {
     for (uint32_t i = 0; i < SIM_STORE_N; i++) {
@@ -411,6 +422,15 @@ int sd_list_dir(uint32_t dir_clus, sd_file_t *out, uint8_t max_out)
     }
     uint8_t n = (g_sd.file_cnt < max_out) ? g_sd.file_cnt : max_out;
     for (uint8_t i = 0u; i < n; i++) out[i] = g_sd.files[i];
+    for (uint32_t i = 0u; i < SIM_STORE_N && n < max_out; i++) {
+        if (!sim_store[i].used) continue;
+        memset(&out[n], 0, sizeof(out[n]));
+        strncpy(out[n].name, sim_store[i].name, sizeof(out[n].name) - 1);
+        out[n].size = sim_store[i].size;
+        out[n].first_clus = 100u + i;
+        out[n].is_dir = 0u;
+        n++;
+    }
     return (int)n;
 }
 

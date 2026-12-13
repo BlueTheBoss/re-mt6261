@@ -120,8 +120,7 @@ void ui_cfg_defaults(sys_cfg_t *out)
     out->volume           = 6u;
     out->key_repeat_speed = 1u;
     out->flags            = (uint8_t)(SYS_CFG_FLAG_DIM | SYS_CFG_FLAG_KPD_LED |
-                                      SYS_CFG_FLAG_CLICKS | SYS_CFG_FLAG_VIBE |
-                                      SYS_CFG_FLAG_24H);
+                                      SYS_CFG_FLAG_CLICKS | SYS_CFG_FLAG_VIBE) /* 12H default */;
     for (i = 0u; i < 4u; i++) {
         out->dpad_shortcut[i] = 0xFFu;
     }
@@ -137,7 +136,7 @@ static void cfg_sanitize(sys_cfg_t *c)
 {
     if (c->brightness > 10u)      c->brightness = 7u;
     if (c->timeout_idx > 4u)      c->timeout_idx = 2u;
-    if (c->theme_idx > 3u)        c->theme_idx = 0u;
+    if (c->theme_idx >= UI_THEME_COUNT) c->theme_idx = 0u;
     if (c->anim_mode > 2u)        c->anim_mode = 0u;
     if (c->launcher_mode > 1u)    c->launcher_mode = 0u;
     if (c->auto_lock_mode > 2u)   c->auto_lock_mode = 0u;

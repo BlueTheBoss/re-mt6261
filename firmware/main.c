@@ -2113,6 +2113,20 @@ static int usb_handle_line_v2(char *line) {
 #endif
         return 1;
     }
+    if (V2_IS("sfiprobe")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        uint32_t p[10] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+        int rc = nor_sfi_probe(p);
+        usb_printf("SFIPROBE rc=%d ID=%d,%08X SR=%d,%02X RD=%d,%08X MAC=%08X DIR=%08X MISC=%08X M3=%08X\n",
+                   rc, (int)p[0], (unsigned)p[1], (int)p[2], (unsigned)p[3],
+                   (int)p[4], (unsigned)p[5], (unsigned)p[6], (unsigned)p[7],
+                   (unsigned)p[8], (unsigned)p[9]);
+        v2_end(cmd, rc == 0 ? 0 : -1);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
     if (V2_IS("nortest")) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         /* NOR write-path probe (NOR_WRITE=1 builds): JEDEC, erase the

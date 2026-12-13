@@ -20,6 +20,7 @@
 int nor_read(uint32_t off, void *buf, uint32_t len);
 /* JEDEC id via SFI (EF7016 expected); 0 when NOR_WRITE_ENABLE=0. */
 uint32_t nor_jedec(void);
+int nor_sfi_probe(uint32_t out[10]);  /* JEDEC/SR/read diagnostic (0 when disabled) */
 /* Erase/program (pool range-checked). Return -1 in default builds until
  * NOR_WRITE=1 is HW-proven (see `nortest` probe in main.c). */
 int nor_sector_erase(uint32_t off);

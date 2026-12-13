@@ -19,7 +19,7 @@
 #define UI_SCENE_STACK_MAX   8
 #define UI_MAX_BG_SERVICES   4
 
-#define UI_THEME_COUNT       4
+#define UI_THEME_COUNT       20
 #define UI_FB_PIXELS         (UI_W * UI_H)
 #define UI_DIRTY_COLLAPSE_PX 13300 /* >65% of 128x160 collapses to full flush */
 
@@ -100,7 +100,7 @@ extern const ui_theme_t ui_themes[UI_THEME_COUNT];
 
 int ui_theme_index(void);
 const ui_theme_t *ui_theme_cur(void);
-void ui_theme_set(int idx); /* clamps idx to 0..3, recomputes AA LUTs */
+void ui_theme_set(int idx); /* clamps idx to 0..19, recomputes AA LUTs */
 
 /* Fonts */
 typedef enum { FONT_MICRO = 0, FONT_BODY = 1, FONT_HERO = 2 } ui_font_t;

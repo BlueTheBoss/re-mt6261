@@ -13,20 +13,30 @@ LD_RWX_FLAG := $(shell $(LD) --help 2>/dev/null | grep -q -- '--no-warn-rwx-segm
 # sags during these operations.  Sources include their layer explicitly
 # ("hal/lcd.h"), so the only include root is the firmware directory itself.
 CFLAGS  := -march=armv5te -mthumb -mthumb-interwork -Os -flto -Wall -Wextra -ffreestanding -nostdlib -fno-builtin -I. -Ikernel/include
+# SFI NOR write driver. Its code runs from PSRAM (.psram_text), so
+# NOR_WRITE=1 costs no SRAM. Enabled by default so settings persist
+# (ui_power A/B slots); writes stay pool-range-checked, and a failed
+# SFI sequence fails safe (save reports NOT SAVED, RAM stays in charge).
+# Override for read-only builds: make NOR_WRITE=0
+# NOTE: the define lives in the per-image CFLAGS below, not in CFLAGS:
+# (:= capture meant a post-capture CFLAGS += silently never reached the
+# compile). Flash-window images (flash.ld: PSRAM region + irq_init copy
+# path + mem.S) take NOR_WRITE_ENABLE=$(NOR_WRITE). RAM-window images
+# (ram.ld, fw_ram/fw_ram_sched) pin it to 0: they have no PSRAM
+# mapping/copy path, and with =1 LTO inlines sfi_ensure_init (via the
+# nor_jedec() call in main.c) into .text -- dragging in a memcpy the
+# RAM link cannot resolve and ~0.8 KB that blows the 512 B SVC stack
+# assert. Their NOR probes are FLASH_BUILD-guarded; nor_read works and
+# nor_jedec() returns the stub 0 there, as before.
+NOR_WRITE ?= 1
 # Flash (XIP) images get -O2: the slot has ~2 MB spare and uncached XIP
 # makes instruction count matter. The 10 KB SRAM bring-up images stay
 # -Os (they overflow at -O2); RAM-sched appends -Oz.
 # -fno-strict-aliasing: the HAL does register/pointer casts.
-FLASH_CFLAGS := $(CFLAGS) -O2 -fno-strict-aliasing
-RAM_CFLAGS := $(CFLAGS)
+FLASH_CFLAGS := $(CFLAGS) -O2 -fno-strict-aliasing -DNOR_WRITE_ENABLE=$(NOR_WRITE)
+RAM_CFLAGS := $(CFLAGS) -DNOR_WRITE_ENABLE=0
 LDFLAGS := -nostdlib -lgcc -flto $(LD_RWX_FLAG)
 RAM_LDFLAGS := $(LDFLAGS)
-
-# SFI NOR write driver (HW-unproven, default off). Its code runs from
-# PSRAM (.psram_text), so NOR_WRITE=1 costs no SRAM:
-#   make NOR_WRITE=1
-NOR_WRITE ?= 0
-CFLAGS += -DNOR_WRITE_ENABLE=$(NOR_WRITE)
 
 # Layer 1 + 2 glue: CPU/boot bring-up and the superloop (main.c is
 # the composition root). Hardware drivers come from hal/.
@@ -39,19 +49,20 @@ FLASH_SRCS := $(RAM_SRCS) \
               hal/sd.c hal/audio.c hal/audio_pcm.c hal/irq.c services/log.c services/lapdm.c \
               services/audio_wav.c services/inflate.c services/img_dec.c \
               services/ui_core.c services/ui_input.c services/ui_power.c services/ui_shell.c \
+              services/sha1.c services/auth2fa.c services/alarm.c services/pomodoro.c \
               kernel/port/port.c kernel/port/port_arm.S kernel/port/mem.S kernel/tasks.c kernel/queue.c kernel/semaphore.c
 
 # RAM scheduler test: FLASH_BUILD code linked into the SRAM window with a
 # trimmed heap/log so it fits 10 KB.  Excludes sd/audio/fonts/queue stubs.
 RAM_SCHED_SRCS := boot/start.S hal/usb_serial.c hal/irq.c \
                   kernel/port/port.c kernel/port/port_arm.S kernel/port/mem.S kernel/tasks.c main.c
-RAM_SCHED_CFLAGS := $(CFLAGS) -DFLASH_BUILD -DRAM_SCHED_TEST -DENABLE_SCHEDULER -DconfigTOTAL_HEAP_SIZE=512u -DSCHED_STACK_HB=40u -DSCHED_STACK_USB=40u -Oz
+RAM_SCHED_CFLAGS := $(CFLAGS) -DFLASH_BUILD -DRAM_SCHED_TEST -DENABLE_SCHEDULER -DNOR_WRITE_ENABLE=0 -DconfigTOTAL_HEAP_SIZE=512u -DSCHED_STACK_HB=40u -DSCHED_STACK_USB=40u -Oz
 
 # One-shot PSRAM history dumper (docs/STOCK_RE.md §14): flash-booted payload
 # that streams the LZMA preset-dict history buffer over USB. Not in `all`.
 DUMP_SRCS := boot/start.S hal/usb_serial.c dump_main.c
 
-.PHONY: all clean check-layers test-lfn test-cfg test-ftl test-img
+.PHONY: all clean check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp
 
 HOSTCC ?= gcc
 # Host unit test for the LFN assembler (hal/fat_lfn.h) -- runs on the PC,
@@ -76,6 +87,19 @@ test-img: | build
 	$(HOSTCC) -std=c99 -Wall -Wextra -I. tools/test_img_dec.c \
 		services/inflate.c services/img_dec.c -o build/test_img_dec
 	./build/test_img_dec
+
+# Host unit test for the alarm + pomodoro logic (services/alarm.c,
+# services/pomodoro.c). Not linked into any firmware image yet.
+test-apps: | build
+	$(HOSTCC) -std=c99 -Wall -Wextra -I. tools/test_apps.c \
+		services/alarm.c services/pomodoro.c -o build/test_apps
+	./build/test_apps
+
+# Host unit test for SHA-1 + 2FA/TOTP (services/sha1.c, services/auth2fa.c).
+test-totp: | build
+	$(HOSTCC) -std=c99 -Wall -Wextra -I. tools/test_totp.c \
+		services/sha1.c services/auth2fa.c -o build/test_totp
+	./build/test_totp
 
 all: check-layers build/fw_ram.bin build/fw_flash_gfh.bin
 
@@ -102,7 +126,7 @@ build/fw_flash.elf: $(FLASH_SRCS) boot/flash.ld | build
 
 # Retained fallback: pre-scheduler superloop image (same sources, no define).
 build/fw_superloop.elf: $(FLASH_SRCS) boot/flash.ld | build
-	$(CC) $(CFLAGS) -DFLASH_BUILD -T boot/flash.ld $(FLASH_SRCS) -o $@ $(LDFLAGS)
+	$(CC) $(CFLAGS) -DNOR_WRITE_ENABLE=$(NOR_WRITE) -DFLASH_BUILD -T boot/flash.ld $(FLASH_SRCS) -o $@ $(LDFLAGS)
 
 build/fw_superloop.bin: build/fw_superloop.elf
 	$(OBJCOPY) -O binary $< $@
