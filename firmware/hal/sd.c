@@ -30,6 +30,8 @@
 
 sd_info_t g_sd;
 static uint32_t sd_scratch32[128] __attribute__((section(".psram_bss"), aligned(4)));
+static uint32_t sd_fat_cache32[128] __attribute__((section(".psram_bss"), aligned(4)));
+static uint32_t sd_fat_cache_lba = 0xFFFFFFFFu;
 
 static void sd_delay_us(uint32_t us) {
     uint32_t ticks = us * 26u;
@@ -236,6 +238,32 @@ static uint32_t rd32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+static int fat_parse_dirent(const uint8_t *ent, sd_file_t *f) {
+    uint8_t first = ent[0];
+    if (first == 0x00u) return -1; /* end of dir */
+    if (first == 0xE5u || first == '.') return 0; /* deleted or . / .. */
+    uint8_t attr = ent[11];
+    if (attr == 0x0Fu || (attr & 0x08u)) return 0; /* LFN or volume ID */
+
+    uint8_t p = 0u;
+    for (uint8_t i = 0u; i < 8u; i++) {
+        char c = (char)ent[i];
+        if (c != ' ') f->name[p++] = c;
+    }
+    if (ent[8] != ' ') {
+        f->name[p++] = '.';
+        for (uint8_t i = 8u; i < 11u; i++) {
+            char c = (char)ent[i];
+            if (c != ' ') f->name[p++] = c;
+        }
+    }
+    f->name[p] = '\0';
+    f->is_dir = (attr & 0x10u) ? 1u : 0u;
+    f->first_clus = ((uint32_t)rd16(&ent[20]) << 16) | rd16(&ent[26]);
+    f->size = rd32(&ent[28]);
+    return 1;
+}
+
 static void parse_fat32(void) {
     uint8_t *sec = (uint8_t *)sd_scratch32;
     if (sd_read_sector(0u, sec) != 0) { g_sd.err = 10u; return; }
@@ -290,29 +318,10 @@ static void parse_fat32(void) {
 
     g_sd.file_cnt = 0u;
     for (uint16_t off = 0u; off < 512u && g_sd.file_cnt < SD_MAX_ROOT_FILES; off += 32u) {
-        uint8_t first = sec[off];
-        if (first == 0x00u) break;
-        if (first == 0xE5u) continue;
-        uint8_t attr = sec[off + 11u];
-        if (attr == 0x0Fu || (attr & 0x08u)) continue; /* LFN or volume ID */
-
-        sd_file_t *f = &g_sd.files[g_sd.file_cnt++];
-        uint8_t p = 0u;
-        for (uint8_t i = 0u; i < 8u; i++) {
-            char c = (char)sec[off + i];
-            if (c != ' ') f->name[p++] = c;
-        }
-        if (sec[off + 8u] != ' ') {
-            f->name[p++] = '.';
-            for (uint8_t i = 8u; i < 11u; i++) {
-                char c = (char)sec[off + i];
-                if (c != ' ') f->name[p++] = c;
-            }
-        }
-        f->name[p] = '\0';
-        f->is_dir = (attr & 0x10u) ? 1u : 0u;
-        f->first_clus = ((uint32_t)rd16(&sec[off + 20u]) << 16) | rd16(&sec[off + 26u]);
-        f->size = rd32(&sec[off + 28u]);
+        sd_file_t tmp;
+        int rc = fat_parse_dirent(&sec[off], &tmp);
+        if (rc < 0) break;
+        if (rc > 0) g_sd.files[g_sd.file_cnt++] = tmp;
     }
 }
 
@@ -339,6 +348,7 @@ int sd_init(void) {
     g_sd.sec_per_clus = 0u;
     g_sd.root_clus = 0u;
     g_sd.file_cnt = 0u;
+    sd_fat_cache_lba = 0xFFFFFFFFu;
 
     /* 1. Un-gate MSDC0 clock + enable CLK_CONDD bit 0 (dump.bin @ 0x10010656) + VMC LDO + mux MC0 pins */
     CLKGATE_CTL1_CLR = CLKGATE_CTL1_MSDC;
@@ -462,4 +472,162 @@ int sd_read_file_head(uint8_t file_idx, uint8_t *buf512) {
         (clus - 2u) > (0xFFFFFFFFu / g_sd.sec_per_clus)) return -2;
     uint32_t lba = g_sd.data_lba + (clus - 2u) * g_sd.sec_per_clus;
     return sd_read_sector(lba, buf512);
+}
+
+static char sd_toupper(char c) {
+    return (c >= 'a' && c <= 'z') ? (char)(c - ('a' - 'A')) : c;
+}
+
+static int sd_name_eq(const char *a, const char *b) {
+    while (*a && *b) {
+        if (sd_toupper(*a++) != sd_toupper(*b++)) return 0;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static uint32_t clus_to_lba(uint32_t clus) {
+    if (clus < 2u || g_sd.sec_per_clus == 0u ||
+        (clus - 2u) > (0xFFFFFFFFu / g_sd.sec_per_clus)) return 0u;
+    return g_sd.data_lba + (clus - 2u) * g_sd.sec_per_clus;
+}
+
+uint32_t sd_fat_next_clus(uint32_t clus) {
+    if (!g_sd.mounted || clus < 2u) return 0u;
+    uint32_t fat_sec = g_sd.fat_lba + (clus >> 7);
+    if (fat_sec != sd_fat_cache_lba) {
+        if (sd_read_sector(fat_sec, (uint8_t *)sd_fat_cache32) != 0) {
+            sd_fat_cache_lba = 0xFFFFFFFFu;
+            return 0u;
+        }
+        sd_fat_cache_lba = fat_sec;
+    }
+    uint32_t next = sd_fat_cache32[clus & 127u] & 0x0FFFFFFFu;
+    if (next < 2u || next >= 0x0FFFFFF7u) return 0u;
+    return next;
+}
+
+int sd_list_dir(uint32_t dir_clus, sd_file_t *out, uint8_t max_out) {
+    if (!g_sd.mounted || !out || max_out == 0u) return -1;
+    uint32_t clus = dir_clus ? dir_clus : g_sd.root_clus;
+    uint8_t *sec = (uint8_t *)sd_scratch32;
+    uint8_t count = 0u;
+
+    for (uint8_t clus_hops = 0u; clus >= 2u && clus_hops < 8u && count < max_out; clus_hops++) {
+        uint32_t base_lba = clus_to_lba(clus);
+        if (base_lba == 0u) break;
+        for (uint32_t s = 0u; s < g_sd.sec_per_clus && count < max_out; s++) {
+            if (sd_read_sector(base_lba + s, sec) != 0) return -2;
+            for (uint16_t off = 0u; off < 512u && count < max_out; off += 32u) {
+                sd_file_t tmp;
+                int rc = fat_parse_dirent(&sec[off], &tmp);
+                if (rc < 0) return (int)count;
+                if (rc > 0) out[count++] = tmp;
+            }
+        }
+        clus = sd_fat_next_clus(clus);
+    }
+    return (int)count;
+}
+
+int sd_find_entry(uint32_t dir_clus, const char *name_83, sd_file_t *out) {
+    if (!g_sd.mounted || !name_83 || !out) return -1;
+    uint32_t clus = dir_clus ? dir_clus : g_sd.root_clus;
+    uint8_t *sec = (uint8_t *)sd_scratch32;
+
+    for (uint8_t clus_hops = 0u; clus >= 2u && clus_hops < 8u; clus_hops++) {
+        uint32_t base_lba = clus_to_lba(clus);
+        if (base_lba == 0u) break;
+        for (uint32_t s = 0u; s < g_sd.sec_per_clus; s++) {
+            if (sd_read_sector(base_lba + s, sec) != 0) return -2;
+            for (uint16_t off = 0u; off < 512u; off += 32u) {
+                sd_file_t tmp;
+                int rc = fat_parse_dirent(&sec[off], &tmp);
+                if (rc < 0) return -3;
+                if (rc > 0 && sd_name_eq(tmp.name, name_83)) {
+                    *out = tmp;
+                    return 0;
+                }
+            }
+        }
+        clus = sd_fat_next_clus(clus);
+    }
+    return -3;
+}
+
+int sd_open_clus(sd_open_file_t *f, uint32_t first_clus, uint32_t size) {
+    if (!f || !g_sd.mounted || first_clus < 2u) return -1;
+    f->first_clus  = first_clus;
+    f->cur_clus    = first_clus;
+    f->size        = size;
+    f->pos         = 0u;
+    f->sec_in_clus = 0u;
+    return 0;
+}
+
+int sd_open_path(sd_open_file_t *f, const char *path) {
+    if (!f || !path || !g_sd.mounted) return -1;
+    uint32_t dir_clus = g_sd.root_clus;
+    char seg[13];
+    const char *p = path;
+
+    while (*p == '/' || *p == '\\') p++;
+    while (*p) {
+        uint8_t len = 0u;
+        while (*p && *p != '/' && *p != '\\') {
+            if (len < 12u) seg[len++] = *p;
+            p++;
+        }
+        seg[len] = '\0';
+        while (*p == '/' || *p == '\\') p++;
+
+        if (len == 0u) continue;
+        sd_file_t ent;
+        if (sd_find_entry(dir_clus, seg, &ent) != 0) return -2;
+        if (*p == '\0') {
+            if (ent.is_dir) return -3;
+            return sd_open_clus(f, ent.first_clus, ent.size);
+        }
+        if (!ent.is_dir) return -4;
+        dir_clus = ent.first_clus;
+    }
+    return -5;
+}
+
+int sd_read_next_sector(sd_open_file_t *f, uint8_t *buf512) {
+    if (!f || !buf512 || !g_sd.mounted) return -1;
+    if (f->pos >= f->size) return 0; /* EOF */
+    if (f->cur_clus < 2u || g_sd.sec_per_clus == 0u) return -2;
+
+    if (f->sec_in_clus >= g_sd.sec_per_clus) {
+        f->cur_clus = sd_fat_next_clus(f->cur_clus);
+        f->sec_in_clus = 0u;
+        if (f->cur_clus < 2u) return -3;
+    }
+    uint32_t lba = clus_to_lba(f->cur_clus);
+    if (lba == 0u) return -4;
+    if (sd_read_sector(lba + f->sec_in_clus, buf512) != 0) return -5;
+
+    f->sec_in_clus++;
+    uint32_t rem = f->size - f->pos;
+    uint32_t got = (rem < 512u) ? rem : 512u;
+    f->pos += got;
+    return (int)got;
+}
+
+int sd_seek_sector(sd_open_file_t *f, uint32_t byte_off) {
+    if (!f || !g_sd.mounted || g_sd.sec_per_clus == 0u) return -1;
+    if (byte_off > f->size) byte_off = f->size;
+    uint32_t sec_idx = byte_off >> 9;
+    uint32_t clus_hops = sec_idx / g_sd.sec_per_clus;
+    uint32_t sec_rem = sec_idx % g_sd.sec_per_clus;
+
+    uint32_t clus = f->first_clus;
+    for (uint32_t i = 0u; i < clus_hops; i++) {
+        clus = sd_fat_next_clus(clus);
+        if (clus < 2u) return -2;
+    }
+    f->cur_clus    = clus;
+    f->sec_in_clus = sec_rem;
+    f->pos         = sec_idx << 9;
+    return 0;
 }

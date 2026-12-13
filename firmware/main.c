@@ -13,6 +13,8 @@
 #include "hal/fm.h"
 #include "hal/i2c.h"
 #include "hal/audio.h"
+#include "hal/audio_pcm.h"
+#include "services/audio_wav.h"
 #endif
 #include "hal/nor.h"
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
@@ -1941,6 +1943,101 @@ static int usb_handle_line_v2(char *line) {
         usb_printf("AUDAFE en=%u mcu=%04X/%04X amcu=%04X/%04X vmcu=%04X/%04X r1c=%04X dac=%04X\n",
                    (unsigned)a, (unsigned)r[0], (unsigned)r[1], (unsigned)r[2], (unsigned)r[3],
                    (unsigned)r[4], (unsigned)r[5], (unsigned)r[6], (unsigned)r[7]);
+        v2_end(cmd, rc == 0 ? 0 : -1);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("auddsp")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        int rc = 0;
+        if (ntok >= 2) {
+            uint32_t mode = 0u;
+            if (!v2_parse_dec(tok[1], tlen[1], &mode) || mode > 30u) { v2_err(cmd, "BADARG"); return 1; }
+            rc = audio_pcm_dsp_boot_handshake((uint16_t)mode);
+        }
+        uint16_t p[10];
+        audio_pcm_dsp_probe(p);
+        usb_printf("AUDDSP rc=%d off=%04X len=%04X bnk=%04X cur=%04X c58=%04X c5a=%04X dca=%04X ack=%04X ctl=%04X tdma=%04X\n",
+                   rc, (unsigned)p[0], (unsigned)p[1], (unsigned)p[2], (unsigned)p[3],
+                   (unsigned)p[4], (unsigned)p[5], (unsigned)p[6], (unsigned)p[7],
+                   (unsigned)p[8], (unsigned)p[9]);
+        v2_end(cmd, rc == 0 ? 0 : -1);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("audsine")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        uint32_t freq = 440u, dur = 500u;
+        if (ntok >= 2 && (!v2_parse_dec(tok[1], tlen[1], &freq) || freq == 0u || freq > 4000u)) { v2_err(cmd, "BADARG"); return 1; }
+        if (ntok >= 3 && (!v2_parse_dec(tok[2], tlen[2], &dur) || dur == 0u || dur > 5000u)) { v2_err(cmd, "BADARG"); return 1; }
+        if (ntok >= 6) {
+            uint32_t bnk, off, cnt;
+            if (!v2_parse_hex(tok[3], tlen[3], &bnk) || !v2_parse_hex(tok[4], tlen[4], &off) ||
+                !v2_parse_dec(tok[5], tlen[5], &cnt) || cnt == 0u || cnt > AUDIO_PCM_MAX_FRAME) {
+                v2_err(cmd, "BADARG"); return 1;
+            }
+            audio_pcm_set_window((uint16_t)bnk, (uint16_t)off, (uint16_t)cnt);
+        }
+        int sent = audio_pcm_sine_test((uint16_t)freq, (uint16_t)dur);
+        const audio_pcm_state_t *st = audio_pcm_state();
+        usb_printf("AUDSINE freq=%u dur=%u sent=%d bnk=%u off=%04X/%04X cnt=%u dsp_ok=%u\n",
+                   (unsigned)freq, (unsigned)dur, sent, (unsigned)st->bank,
+                   (unsigned)st->off0, (unsigned)st->off1, (unsigned)st->count,
+                   (unsigned)st->dsp_geom_ok);
+        v2_end(cmd, sent > 0 ? 0 : -1);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("audwav")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        if (ntok < 2 || v2_tok_eq(tok[1], tlen[1], "stat")) {
+            const audio_wav_info_t *wi = audio_wav_info();
+            usb_printf("AUDWAV st=%u file=%s rate=%u->%u ch=%u bits=%u sec=%u/%u err=%d\n",
+                       (unsigned)wi->state, wi->name[0] ? wi->name : "-",
+                       (unsigned)wi->src_rate, (unsigned)wi->dst_rate,
+                       (unsigned)wi->channels, (unsigned)wi->bits_per_sample,
+                       (unsigned)wi->elapsed_sec, (unsigned)wi->total_sec, (int)wi->err);
+            v2_end(cmd, 0);
+            return 1;
+        }
+        if (v2_tok_eq(tok[1], tlen[1], "stop")) {
+            audio_wav_stop();
+            v2_end(cmd, 0);
+            return 1;
+        }
+        if (v2_tok_eq(tok[1], tlen[1], "pause")) {
+            const audio_wav_info_t *wi = audio_wav_info();
+            audio_wav_pause(wi->state == AUDIO_WAV_PLAYING ? 1 : 0);
+            v2_end(cmd, 0);
+            return 1;
+        }
+        if (v2_tok_eq(tok[1], tlen[1], "list")) {
+            static sd_file_t list[16] __attribute__((section(".psram_bss"), aligned(4)));
+            uint8_t from_aud = 0u;
+            int n = audio_wav_scan(list, 16u, &from_aud);
+            usb_printf("WAVLIST n=%d dir=%s\n", n, from_aud ? "/AUDIO" : "/");
+            for (int i = 0; i < n; i++) {
+                usb_printf("WAV %d %s %u\n", i, list[i].name, (unsigned)list[i].size);
+            }
+            v2_end(cmd, n >= 0 ? 0 : -1);
+            return 1;
+        }
+        char path[32];
+        uint8_t plen = (tlen[1] < sizeof(path) - 1u) ? tlen[1] : (uint8_t)(sizeof(path) - 1u);
+        for (uint8_t i = 0u; i < plen; i++) path[i] = tok[1][i];
+        path[plen] = '\0';
+        int rc = audio_wav_play_path(path);
+        const audio_wav_info_t *wi = audio_wav_info();
+        usb_printf("AUDWAV rc=%d file=%s rate=%u ch=%u bits=%u sec=%u\n",
+                   rc, wi->name, (unsigned)wi->src_rate,
+                   (unsigned)wi->channels, (unsigned)wi->bits_per_sample,
+                   (unsigned)wi->total_sec);
         v2_end(cmd, rc == 0 ? 0 : -1);
 #else
         v2_err(cmd, "UNAVAIL");

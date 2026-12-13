@@ -14,6 +14,8 @@
 #include <sys/stat.h>
 
 #include "sim_harness.h"
+#include "hal/audio_pcm.h"
+#include "services/audio_wav.h"
 #include "hal/mt6261.h"
 #include "services/ui_app.h"
 #include "services/ui_core.h"
@@ -44,6 +46,7 @@ void sim_advance(uint32_t ms)
         uint32_t step = ms >= 10u ? 10u : ms;
         sim_now_ms += step;
         GPT4_DAT = sim_now_ms * GPT4_TICKS_MS;
+        audio_pcm_sim_advance_ms(step);
         ui_app_tick();
         ms -= step;
     }
@@ -584,7 +587,22 @@ int main(void)
     sim_set_battery(3940u, 0u);
     sim_advance(2000);
 
-    printf("done: t=%ums beeps=%d usb_capture=%u bytes\n",
-           sim_now_ms, sim_beep_count, sim_usb_capture_len);
+    /* Music (idx 14): browse \Audio\ WAVs, play SONG.WAV, verify DPRAM sink writes */
+    sim_tap(KPD_KEY_LSK);
+    for (int i = 0; i < 14; i++) sim_tap(KPD_KEY_DOWN);
+    sim_tap(KPD_KEY_OK);
+    sim_advance(300);
+    sim_shot("67_music_list");
+    sim_tap(KPD_KEY_OK); /* play SONG.WAV */
+    sim_advance(350);
+    sim_shot("68_music_playing");
+    uint32_t dpram_writes = audio_pcm_sim_write_count();
+    sim_tap(KPD_KEY_LSK); /* STOP */
+    sim_advance(100);
+    sim_tap(KPD_KEY_END);
+    sim_advance(300);
+
+    printf("done: t=%ums beeps=%d dpram_writes=%u usb_capture=%u bytes\n",
+           sim_now_ms, sim_beep_count, dpram_writes, sim_usb_capture_len);
     return 0;
 }

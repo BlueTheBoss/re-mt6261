@@ -25,7 +25,8 @@ RAM_SRCS := boot/start.S hal/usb_serial.c hal/lcd.c hal/torch.c hal/nor.c main.c
 FLASH_SRCS := $(RAM_SRCS) \
               hal/headset.c \
               hal/keypad.c hal/i2c.c hal/btif.c hal/fm.c \
-              hal/sd.c hal/audio.c hal/irq.c services/log.c services/lapdm.c \
+              hal/sd.c hal/audio.c hal/audio_pcm.c hal/irq.c services/log.c services/lapdm.c \
+              services/audio_wav.c \
               services/ui_core.c services/ui_input.c services/ui_power.c services/ui_shell.c \
               kernel/port/port.c kernel/port/port_arm.S kernel/port/mem.S kernel/tasks.c kernel/queue.c kernel/semaphore.c
 

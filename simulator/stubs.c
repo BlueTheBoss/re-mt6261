@@ -196,6 +196,124 @@ int sd_read_file_head(uint8_t file_idx, uint8_t *buf512)
     return 0;
 }
 
+static uint8_t sim_wav_file[44u + 32000u];
+static int sim_wav_ready = 0;
+
+static void sim_ensure_wav(void)
+{
+    if (sim_wav_ready) return;
+    sim_wav_ready = 1;
+    uint32_t data_sz = 32000u;
+    uint32_t riff_sz = 36u + data_sz;
+    uint8_t hdr[44] = {
+        'R','I','F','F',
+        (uint8_t)(riff_sz), (uint8_t)(riff_sz >> 8), (uint8_t)(riff_sz >> 16), (uint8_t)(riff_sz >> 24),
+        'W','A','V','E',
+        'f','m','t',' ',
+        16,0,0,0, 1,0, 1,0,
+        0x80,0x3E,0,0, 0x00,0x7D,0,0, 2,0, 16,0,
+        'd','a','t','a',
+        (uint8_t)(data_sz), (uint8_t)(data_sz >> 8), (uint8_t)(data_sz >> 16), (uint8_t)(data_sz >> 24)
+    };
+    memcpy(sim_wav_file, hdr, 44u);
+    for (uint32_t i = 0u; i < 16000u; i++) {
+        int16_t s = ((i % 36u) < 18u) ? 4000 : -4000;
+        sim_wav_file[44u + i * 2u]     = (uint8_t)((uint16_t)s & 0xFFu);
+        sim_wav_file[44u + i * 2u + 1u] = (uint8_t)(((uint16_t)s >> 8) & 0xFFu);
+    }
+}
+
+uint32_t sd_fat_next_clus(uint32_t clus) { (void)clus; return 0u; }
+
+int sd_list_dir(uint32_t dir_clus, sd_file_t *out, uint8_t max_out)
+{
+    if (!g_sd.mounted || !out || max_out == 0u) return -1;
+    sim_ensure_wav();
+    if (dir_clus == 200u) {
+        strcpy(out[0].name, "SONG.WAV");
+        out[0].size = (uint32_t)sizeof(sim_wav_file);
+        out[0].first_clus = 300u;
+        out[0].is_dir = 0u;
+        if (max_out > 1u) {
+            strcpy(out[1].name, "CHIME.WAV");
+            out[1].size = (uint32_t)sizeof(sim_wav_file);
+            out[1].first_clus = 301u;
+            out[1].is_dir = 0u;
+            return 2;
+        }
+        return 1;
+    }
+    uint8_t n = (g_sd.file_cnt < max_out) ? g_sd.file_cnt : max_out;
+    for (uint8_t i = 0u; i < n; i++) out[i] = g_sd.files[i];
+    return (int)n;
+}
+
+int sd_find_entry(uint32_t dir_clus, const char *name_83, sd_file_t *out)
+{
+    if (!g_sd.mounted || !name_83 || !out) return -1;
+    if (dir_clus == g_sd.root_clus && strcmp(name_83, "AUDIO") == 0) {
+        strcpy(out->name, "AUDIO");
+        out->size = 0u;
+        out->first_clus = 200u;
+        out->is_dir = 1u;
+        return 0;
+    }
+    if (dir_clus == 200u && (strcmp(name_83, "SONG.WAV") == 0 || strcmp(name_83, "CHIME.WAV") == 0)) {
+        sim_ensure_wav();
+        strcpy(out->name, name_83);
+        out->size = (uint32_t)sizeof(sim_wav_file);
+        out->first_clus = 300u;
+        out->is_dir = 0u;
+        return 0;
+    }
+    return -3;
+}
+
+int sd_open_clus(sd_open_file_t *f, uint32_t first_clus, uint32_t size)
+{
+    if (!f || !g_sd.mounted || first_clus < 2u) return -1;
+    sim_ensure_wav();
+    f->first_clus = first_clus;
+    f->cur_clus = first_clus;
+    f->size = size;
+    f->pos = 0u;
+    f->sec_in_clus = 0u;
+    return 0;
+}
+
+int sd_open_path(sd_open_file_t *f, const char *path)
+{
+    (void)path;
+    sim_ensure_wav();
+    return sd_open_clus(f, 300u, (uint32_t)sizeof(sim_wav_file));
+}
+
+int sd_read_next_sector(sd_open_file_t *f, uint8_t *buf512)
+{
+    if (!f || !buf512 || !g_sd.mounted) return -1;
+    if (f->pos >= f->size) return 0;
+    sim_ensure_wav();
+    uint32_t rem = f->size - f->pos;
+    uint32_t got = (rem < 512u) ? rem : 512u;
+    if (f->pos < sizeof(sim_wav_file)) {
+        uint32_t avail = sizeof(sim_wav_file) - f->pos;
+        uint32_t cp = (got < avail) ? got : avail;
+        memcpy(buf512, &sim_wav_file[f->pos], cp);
+        if (cp < 512u) memset(&buf512[cp], 0, 512u - cp);
+    } else {
+        memset(buf512, 0, 512u);
+    }
+    f->pos += got;
+    return (int)got;
+}
+
+int sd_seek_sector(sd_open_file_t *f, uint32_t byte_off)
+{
+    if (!f) return -1;
+    f->pos = byte_off & ~511u;
+    return 0;
+}
+
 /* ---------------- Audio / torch / headset stubs ---------------- */
 void audio_init(void) { }
 void audio_mute(void) { }

@@ -117,6 +117,7 @@ Flash `fw_flash_gfh.bin` and run these diagnostic commands one at a time via `py
 │   └── main.c                    # Composition root: boot sequence, FreeRTOS tasks / superloop, USB v2 + legacy consoles
 ├── simulator/                    # Host C99 + SDL/PPM simulator rendering the real UI (make -C simulator clean run)
 ├── docs/                         # STOCK_RE.md, FLASH_MAP.md, HARDWARE_NOTES.md, DESIGN.md, SCHEDULER.md, BUILD_AND_FLASH.md, ...
+│   └── reports/                  # Research reports (INDEX.md: RESEARCH, GSM/AUDIO/SD, internet sweeps)
 ├── mediatek_flash/               # Vendored MTK BROM flash/DA tool
 ├── lava_flasher.py               # Interactive curses TUI (SRAM boot, NOR backup, flash, restore)
 ├── lava_dbg.py                   # Host USB console v2 client
@@ -129,3 +130,4 @@ Flash `fw_flash_gfh.bin` and run these diagnostic commands one at a time via `py
 - **References** (`refs/`, ignored by git): [`ilyakurdyukov/mediatek_flash`](https://github.com/ilyakurdyukov/mediatek_flash) (vendored in `mediatek_flash/`), [`xobs/fernly`](https://github.com/xobs/fernly), and [`thepanoc95/GFP-105A-jailbreak`](https://github.com/thepanoc95/GFP-105A-jailbreak).
 
 See [docs/BUILD_AND_FLASH.md](docs/BUILD_AND_FLASH.md) for toolchain installation, udev rules, and flashing instructions.
+Research reports (stock RE, GSM/audio/SD, internet sweeps) are indexed in [docs/reports/INDEX.md](docs/reports/INDEX.md).

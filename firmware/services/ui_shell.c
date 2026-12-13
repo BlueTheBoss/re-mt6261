@@ -34,6 +34,8 @@ void *memset(void *dst, int v, size_t n);
 #include "hal/lcd.h"
 #include "hal/sd.h"
 #include "hal/audio.h"
+#include "hal/audio_pcm.h"
+#include "services/audio_wav.h"
 #include "hal/torch.h"
 #include "hal/headset.h"
 #include "hal/usb_serial.h"
@@ -164,7 +166,7 @@ enum {
     SCENE_HOME = 0, SCENE_LAUNCHER, SCENE_SETTINGS, SCENE_FILES,
     SCENE_HEX, SCENE_SIGNAL, SCENE_STOPWATCH, SCENE_ABOUT, SCENE_TEXT,
     SCENE_CALC, SCENE_COUNTDOWN, SCENE_CALENDAR, SCENE_READER, SCENE_MONITOR,
-    SCENE_LAB, SCENE_TORCHTOOLS, SCENE_SNAKE, SCENE_SIMON,
+    SCENE_LAB, SCENE_TORCHTOOLS, SCENE_SNAKE, SCENE_SIMON, SCENE_MUSIC,
     SCENE_COUNT
 };
 
@@ -431,6 +433,12 @@ static const uint8_t ICON_LAB[32] = {
     0x2D,0xAC, 0x2D,0xAC, 0x20,0x04, 0x2D,0xAC,
     0x2D,0xAC, 0x20,0x04, 0x2D,0xAC, 0x2D,0xAC,
     0x20,0x04, 0x2D,0xAC, 0x3F,0xFC, 0x00,0x00
+};
+static const uint8_t ICON_MUSIC[32] = {
+    0x00,0x00, 0x03,0xFC, 0x03,0xFC, 0x03,0x0C,
+    0x03,0xFC, 0x03,0x0C, 0x03,0x0C, 0x03,0x0C,
+    0x03,0x0C, 0x1F,0x0C, 0x3F,0x3C, 0x3F,0x7C,
+    0x1E,0x7C, 0x00,0x38, 0x00,0x00, 0x00,0x00
 };
 
 /* ------------------------------------------------------------------ */
@@ -760,7 +768,7 @@ extern const uint8_t ICON_TORCHTOOLS[32];
 extern const uint8_t ICON_SNAKE[32];
 extern const uint8_t ICON_SIMON[32];
 
-static const app_def_t APPS[14] = {
+static const app_def_t APPS[15] = {
     { "Files",     "FILES",   SCENE_FILES,     ICON_FILES },
     { "Signal",    "SIG",     SCENE_SIGNAL,    ICON_SIGNAL }, /* <=5 chars: old deck label box is 32px */
     { "Settings",  "SETUP",   SCENE_SETTINGS,  ICON_SETTINGS },
@@ -775,8 +783,9 @@ static const app_def_t APPS[14] = {
     { "Torch Tools", "TORCH", SCENE_TORCHTOOLS, ICON_TORCHTOOLS },
     { "Snake",     "SNAKE",   SCENE_SNAKE,     ICON_SNAKE },
     { "Simon",     "SIMON",   SCENE_SIMON,     ICON_SIMON },
+    { "Music",     "MUSIC",   SCENE_MUSIC,     ICON_MUSIC },
 };
-#define APP_COUNT 14u
+#define APP_COUNT 15u
 
 /* ------------------------------------------------------------------ */
 /* RTC helpers (rtc_field adapted from the retired ui_app.c: BCD      */
@@ -4436,6 +4445,195 @@ static void draw_simon(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
         txt_cx(64, 80, FONT_MICRO, "OK RETRY", th->muted, 60);
     }
 }
+
+/* ------------------------------------------------------------------ */
+/* MUSIC (SD WAV Player)                                              */
+/* ------------------------------------------------------------------ */
+
+#define MUSIC_MAX_TRACKS 16u
+
+static sd_file_t g_music_tracks[MUSIC_MAX_TRACKS] __attribute__((section(".psram_bss"), aligned(4)));
+static uint8_t   g_music_cnt = 0u;
+static uint8_t   g_music_from_audio = 0u;
+static uint8_t   g_music_active_idx = 0xFFu;
+
+static void music_fmt_mmss(char *out, uint8_t cap, uint32_t sec)
+{
+    uint32_t m = sec / 60u;
+    uint32_t s = sec % 60u;
+    if (cap < 6u) { if (cap) out[0] = '\0'; return; }
+    out[0] = (char)('0' + ((m / 10u) % 10u));
+    out[1] = (char)('0' + (m % 10u));
+    out[2] = ':';
+    out[3] = (char)('0' + ((s / 10u) % 10u));
+    out[4] = (char)('0' + (s % 10u));
+    out[5] = '\0';
+}
+
+static void music_enter(void)
+{
+    g_music_cnt = 0u;
+    g_music_from_audio = 0u;
+    if (g_sd.mounted) {
+        int n = audio_wav_scan(g_music_tracks, MUSIC_MAX_TRACKS, &g_music_from_audio);
+        if (n > 0) g_music_cnt = (uint8_t)n;
+    }
+}
+
+static void music_ensure_visible(stack_slot_t *s)
+{
+    if (g_music_cnt > 0u && s->cursor >= g_music_cnt) {
+        s->cursor = (uint8_t)(g_music_cnt - 1u);
+    }
+    if (s->cursor < s->scroll) s->scroll = s->cursor;
+    if ((uint16_t)s->cursor >= (uint16_t)(s->scroll + 4u)) {
+        s->scroll = (uint16_t)(s->cursor - 3u);
+    }
+}
+
+static void draw_music(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
+{
+    stack_slot_t *s = top_slot();
+    const audio_wav_info_t *wi = audio_wav_info();
+    char hdr[20];
+    (void)now;
+    (void)cfg;
+
+    ui_draw_card_nb(4, 16, 120, 14, th->accent, false);
+    txt(10, 19, FONT_MICRO, g_music_from_audio ? "/AUDIO" : "/SD", th->accent_fg, 44);
+    fmt_u32(hdr, (uint8_t)sizeof(hdr), g_music_cnt);
+    scat(hdr, (uint8_t)sizeof(hdr), " WAV");
+    txt_right(120, 19, FONT_MICRO, hdr, th->accent_fg, 48);
+
+    if (!g_sd.mounted) {
+        txt_cx(64, 62, FONT_BODY, "NO SD CARD", th->fg, 100);
+        txt_cx(64, 78, FONT_MICRO, "INSERT CARD", th->muted, 90);
+        return;
+    }
+    if (g_music_cnt == 0u) {
+        txt_cx(64, 60, FONT_BODY, "NO WAV FILES", th->fg, 100);
+        txt_cx(64, 76, FONT_MICRO, "ADD .WAV IN /AUDIO", th->muted, 112);
+        return;
+    }
+
+    music_ensure_visible(s);
+    for (uint8_t i = 0u; i < g_music_cnt; i++) {
+        if (i < s->scroll || i >= (uint8_t)(s->scroll + 4u)) continue;
+        int16_t ry = (int16_t)(32 + ((int16_t)i - (int16_t)s->scroll) * 15);
+        bool sel = (i == s->cursor);
+        bool playing_row = (wi->state == AUDIO_WAV_PLAYING || wi->state == AUDIO_WAV_PAUSED) &&
+                           (i == g_music_active_idx);
+        if (sel) ui_draw_card_nb(4, ry, 116, 14, th->accent, false);
+        uint16_t col = sel ? th->accent_fg : (playing_row ? th->accent2 : th->fg);
+        txt(8, (int16_t)(ry + 3), FONT_MICRO, playing_row ? ">" : " ", col, 8);
+        txt(15, (int16_t)(ry + 3), FONT_MICRO, g_music_tracks[i].name, col, 74);
+        char sz[12];
+        fmt_u32(sz, (uint8_t)sizeof(sz), (g_music_tracks[i].size + 1023u) / 1024u);
+        scat(sz, (uint8_t)sizeof(sz), "K");
+        txt_right(116, (int16_t)(ry + 3), FONT_MICRO, sz, col, 32);
+    }
+    draw_scrollbar(s->scroll, (uint16_t)g_music_cnt, 4u);
+
+    /* Now-Playing + Volume card at bottom (y=94..140). */
+    ui_draw_card_nb(4, 94, 120, 46, th->surface, false);
+    const char *st_lbl = "READY";
+    uint16_t st_col = th->muted;
+    if (wi->state == AUDIO_WAV_PLAYING) { st_lbl = "PLAY"; st_col = th->ok; }
+    else if (wi->state == AUDIO_WAV_PAUSED) { st_lbl = "PAUSE"; st_col = th->warn; }
+    else if (wi->state == AUDIO_WAV_ERROR) { st_lbl = "ERR"; st_col = th->err; }
+
+    txt(8, 97, FONT_MICRO, wi->name[0] ? wi->name : g_music_tracks[s->cursor].name, th->fg, 76);
+    txt_right(120, 97, FONT_MICRO, st_lbl, st_col, 36);
+
+    char t_el[8], t_tot[8], tm[20];
+    music_fmt_mmss(t_el, (uint8_t)sizeof(t_el), wi->elapsed_sec);
+    music_fmt_mmss(t_tot, (uint8_t)sizeof(t_tot), wi->total_sec);
+    scopy(tm, (uint8_t)sizeof(tm), t_el);
+    scat(tm, (uint8_t)sizeof(tm), "/");
+    scat(tm, (uint8_t)sizeof(tm), t_tot);
+    txt(8, 109, FONT_MICRO, tm, th->muted, 72);
+
+    char volbuf[12];
+    scopy(volbuf, (uint8_t)sizeof(volbuf), "VOL:");
+    fmt_u32(volbuf + 4u, (uint8_t)(sizeof(volbuf) - 4u), audio_get_volume());
+    txt_right(120, 109, FONT_MICRO, volbuf, th->accent2, 42);
+
+    /* Progress bar */
+    ui_draw_card_nb(8, 122, 112, 6, th->bg, false);
+    if (wi->data_size > 0u && wi->state != AUDIO_WAV_STOPPED) {
+        uint32_t w = (uint32_t)(((uint64_t)wi->data_read * 112u) / (uint64_t)wi->data_size);
+        if (w > 112u) w = 112u;
+        if (w > 0u) ui_draw_card_nb(8, 122, (int16_t)w, 6, th->accent, false);
+    }
+    txt_cx(64, 130, FONT_MICRO, "L/R VOL  OK PLAY", th->muted, 112);
+}
+
+static void key_music(ui_key_t key, ui_key_ev_t ev, uint32_t now)
+{
+    stack_slot_t *s = top_slot();
+    const audio_wav_info_t *wi = audio_wav_info();
+    (void)now;
+
+    if (ev != EV_PRESS && ev != EV_REPEAT) return;
+
+    if (key == KEY_LEFT || key == KEY_RIGHT) {
+        uint8_t v = audio_get_volume();
+        if (key == KEY_LEFT && v > 0u) v--;
+        else if (key == KEY_RIGHT && v < 3u) v++;
+        audio_set_volume(v);
+        osd_show("VOL", v, 3u);
+        g_redraw = 1u;
+        return;
+    }
+
+    if (key == KEY_LSK && ev == EV_PRESS) {
+        if (wi->state == AUDIO_WAV_PLAYING || wi->state == AUDIO_WAV_PAUSED) {
+            audio_wav_stop();
+            toast_show("STOPPED", 900u);
+        } else {
+            music_enter();
+            toast_show("SCANNED", 900u);
+        }
+        g_redraw = 1u;
+        return;
+    }
+
+    if (!g_sd.mounted || g_music_cnt == 0u) return;
+
+    if (key == KEY_OK && ev == EV_PRESS) {
+        if (s->cursor == g_music_active_idx && wi->state == AUDIO_WAV_PLAYING) {
+            audio_wav_pause(1);
+        } else if (s->cursor == g_music_active_idx && wi->state == AUDIO_WAV_PAUSED) {
+            audio_wav_pause(0);
+        } else {
+            int rc = audio_wav_play_clus(g_music_tracks[s->cursor].first_clus,
+                                         g_music_tracks[s->cursor].size,
+                                         g_music_tracks[s->cursor].name);
+            if (rc == 0) {
+                g_music_active_idx = s->cursor;
+            } else {
+                toast_show("WAV ERR", 1200u);
+                ui_feedback(FB_BUMP);
+            }
+        }
+        g_redraw = 1u;
+        return;
+    }
+
+    int32_t nc = s->cursor;
+    if (key == KEY_UP) nc--;
+    else if (key == KEY_DOWN) nc++;
+    else return;
+    if (nc < 0) nc = 0;
+    if (nc >= (int32_t)g_music_cnt) nc = (int32_t)g_music_cnt - 1;
+    if ((uint8_t)nc != s->cursor) {
+        s->cursor = (uint8_t)nc;
+        ui_feedback(FB_NAV);
+        g_redraw = 1u;
+    } else if (ev == EV_PRESS) {
+        ui_feedback(FB_BUMP);
+    }
+}
 /* Adjust the set/held value by delta_ms, clamped to 10 s..99:59.
  * Clamp truncation (or pressing past a bound) bumps; a plain step
  * navigates. Bumps are PRESS-only so a held REPEAT goes silent at
@@ -6008,6 +6206,9 @@ static void on_scene_enter(uint8_t id, uint32_t arg, uint32_t now)
     case SCENE_TORCHTOOLS:
         torchtools_enter(now);
         break;
+    case SCENE_MUSIC:
+        music_enter();
+        break;
     default:
         break;
     }
@@ -6040,6 +6241,7 @@ static void draw_scene(uint32_t now)
     case SCENE_TORCHTOOLS: draw_torchtools(now, th, cfg); break;
     case SCENE_SNAKE: draw_snake(now, th, cfg); break;
     case SCENE_SIMON: draw_simon(now, th, cfg); break;
+    case SCENE_MUSIC: draw_music(now, th, cfg); break;
     default: draw_home(now, th, cfg); break;
     }
 }
@@ -6893,6 +7095,10 @@ static const char *soft_left(void)
     case SCENE_CALENDAR: return "PREV";
     case SCENE_LAB: return "CLEAR";
     case SCENE_TORCHTOOLS: return "MODE";
+    case SCENE_MUSIC: {
+        const audio_wav_info_t *wi = audio_wav_info();
+        return (wi->state == AUDIO_WAV_PLAYING || wi->state == AUDIO_WAV_PAUSED) ? "STOP" : "SCAN";
+    }
     default: return "";
     }
 }
@@ -6920,6 +7126,10 @@ static const char *soft_center(void)
     case SCENE_TORCHTOOLS: return g_tt.running ? "STOP" : "RUN";
     case SCENE_SNAKE: return sn_is_playing() ? "PAUSE" : "START";
     case SCENE_SIMON: return g_sim_state == SIM_INPUT ? "PLAY" : "GO";
+    case SCENE_MUSIC: {
+        const audio_wav_info_t *wi = audio_wav_info();
+        return (wi->state == AUDIO_WAV_PLAYING) ? "PAUSE" : "PLAY";
+    }
     default: return "";
     }
 }
@@ -7311,6 +7521,7 @@ static void dispatch_scene_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
     case SCENE_TORCHTOOLS: key_torchtools(key, ev, now); break;
     case SCENE_SNAKE: key_snake(key, ev, now); break;
     case SCENE_SIMON: key_simon(key, ev, now); break;
+    case SCENE_MUSIC: key_music(key, ev, now); break;
     default: break;
     }
 }
@@ -7913,6 +8124,15 @@ static void tick_periodic(uint32_t now)
      * flash redraw -- all inside cd_tick(). Ungated by scene and
      * power state (see cd_tick). */
     cd_tick(now);
+    /* WAV audio streamer tick: non-blocking DSP DPRAM feed. */
+    if (audio_wav_tick()) {
+        static uint32_t prev_wav_sec = 0xFFFFFFFFu;
+        const audio_wav_info_t *wi = audio_wav_info();
+        if (top_id() == SCENE_MUSIC && wi->elapsed_sec != prev_wav_sec) {
+            prev_wav_sec = wi->elapsed_sec;
+            g_redraw = 1u;
+        }
+    }
     /* Snake service (the one owned tick block): steps the game only
      * while SCENE_SNAKE is top; frozen (state preserved) otherwise. */
     sn_tick(now);
