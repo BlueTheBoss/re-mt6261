@@ -1,9 +1,12 @@
 # Lava A3 (MediaTek MT6261) — Comprehensive & Internet Research
 
-**Date:** 2026-12-13 · **Scope:** retail identity and variants, MT6261 silicon, board hardware, stock firmware anatomy, subsystems, flashing/BROM, ecosystem, bare-metal recreation — merged 2026-12-13 from the former `INTERNET_RESEARCH.md` (Part I) + `INTERNET_RESEARCH.md` + `INTERNET_RESEARCH.md` (Part II). RE2 errata in `RE2_CONSOLIDATION.md` win over both parts. · **Scope (orig.):** retail identity and variants, MT6261 silicon, board hardware, stock firmware anatomy, subsystems, flashing/BROM, ecosystem, bare-metal recreation — merged 2026-12-13 from the former `INTERNET_RESEARCH.md` (Part I) + `INTERNET_RESEARCH.md` + `INTERNET_RESEARCH.md` (Part II). RE2 errata in `RE2_CONSOLIDATION.md` win over both parts. · **Scope (orig.):** retail identity and variants, MT6261 silicon,
+**Date:** 2026-12-13 · **Scope:** retail identity and variants, MT6261 silicon,
 Lava A3 board hardware (byte- and hardware-verified from this repo's dumps),
 stock MAUI firmware anatomy, subsystems (GSM/BT/audio/SD/camera/FM/display),
 flashing/BROM, the open-source ecosystem, and this repo's bare-metal recreation.
+Merged 2026-12-13 from the former `COMPREHENSIVE_RESEARCH.md` (Part I) +
+`DEEP_INTERNET_RESEARCH.md` + `INTERNET_SWEEP.md` (Part II); RE2 errata in
+`RE2_CONSOLIDATION.md` win over both parts.
 
 **Confidence legend:** **V** = verified in disassembly/dump · **S** = strong
 string/literal evidence · **H** = hardware-probed on the unit in this repo ·
@@ -265,8 +268,10 @@ the SPI controller @`0xA01E0000` is **proven unused** on this board. (V)
   `0xF0057CA4`); custom FW production path is **PIO, HW-verified** (CMD0/8/
   ACMD41/2/3/7, CMD16 SDSC-only, divider auto-trial 32→2 by `0xAA55`
   signature, GPT4-timeboxed waits). DMA experiment (`sddma`) implemented
-  but parked pending a `match=1` HW verdict. Root-dir-only, first-512 B
-  reads — no FAT chain walking yet (§7.3). (V/H)
+  but parked pending a `match=1` HW verdict. Root-dir-only listing; the
+  Files/HEX/Reader UI still reads the first 512 B, but the HAL now has
+  chain-walking streaming reads (`sd_open_path`/`sd_read_next_sector`,
+  used by the WAV player) (§7.3). (V/H)
 
 ### 5.6 Sensors verdict (H)
 
@@ -342,7 +347,8 @@ the wrong (never-read) RAM segment and is superseded (§14 errata in
 
 ### 6.4 Filesystem, FTL, NVRAM (V)
 
-Internal flash `0x2B5000–0x2FE000`: **75 blocks × 4 KiB**, 32 B headers
+Internal flash `0x2B5000–0x2FE000`: **73 FTL blocks × 4 KiB** (+2 backup-pool
+blocks at `0x2FE000–0x300000`), 32 B headers
 (`u16 seq`, type byte @+3: `0xFF` free, `0x39` forming, `0x3D/0x7D/0xBD`
 valid stages, `0xFD` GC'd, `0x21/29/31` meta), 7×512 B logical sectors per
 block → **FAT12** volume (`@BT`, `@SMSSIMCUST` SMS store, `NVRAM/`,

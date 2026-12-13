@@ -15,7 +15,7 @@ flush, audio init caching). Premium motion (boot splash, glides,
 press physics), smooth sequenced screen on/off + single-owner KPLED,
 and 7 new apps + 2 games (Calculator, Countdown, Calendar, Reader,
 Monitor, Input Lab, Torch Tools, Snake, Simon — see
-`docs/DESIGN.md` §Apps) landed the same day. Builds + 75-shot PC
+§Apps below) landed the same day. Builds + 75-shot PC
 simulator verified.
 
 ## Files (all in `firmware/services/` unless noted)
@@ -151,11 +151,11 @@ pressed state: `make -C simulator run` → `simulator/out/*.png`
 (57 shots), `contact_sheet.png`, `index.html`. Use it to preview
 every screen before flashing.
 
-## Apps (implemented — ex-`DESIGN.md §Apps` spec, folded 2026-12-13)
+## Apps (implemented — ex-`NEW_APPS.md` spec, folded 2026-12-13)
 
 Spec was implemented in `firmware/services/ui_shell.c` (scene ids +
 `APPS[]` table is the current source of truth; per-app comments carry
-`ex-DESIGN.md §Apps §N` tags). Apps: **Calculator, Countdown, Calendar,
+`ex-NEW_APPS.md §N` tags). Apps: **Calculator, Countdown, Calendar,
 Reader, System Monitor, Input Lab, Torch Tools, Snake, Simon** (+ Music
 scene added later). Implementation order was: scene ids/icons/stubs →
 Calculator/Calendar/Input Lab → Countdown/Monitor/Torch Tools →

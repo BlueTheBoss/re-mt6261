@@ -39,7 +39,10 @@ int nor_program(uint32_t off, const void *buf, uint32_t len) {
 
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
 #define FTL_FLASH_OFF   0x2B5000u
-#define FTL_NUM_BLOCKS  75u
+/* 73 FTL blocks end at 0x2FE000 (RE2_CONSOLIDATION E3: 65x type 39,
+ * 1x 3D, 7x FD). The remaining 2 x 4 KiB (0x2FE000..0x300000) are the
+ * backup/LID-default pool, not logical-sector storage. */
+#define FTL_NUM_BLOCKS  73u
 #define FTL_BLOCK_SIZE  0x1000u
 #define FTL_MAX_LSEC    512u
 

@@ -442,7 +442,7 @@ static const uint8_t ICON_MUSIC[32] = {
 };
 
 /* ------------------------------------------------------------------ */
-/* INPUT LAB (docs/DESIGN.md §Apps (ex-DESIGN.md §Apps §6))                              */
+/* INPUT LAB (docs/DESIGN.md §Apps (ex-NEW_APPS.md §6))                              */
 /*                                                                     */
 /* Observation tap contract (integrator wires this, same file): call  */
 /* ui_lab_tap(key, ev, now) as the first statement of handle_key(),   */
@@ -2598,7 +2598,7 @@ static void draw_about(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
 }
 
 /* ------------------------------------------------------------------ */
-/* CALCULATOR (CALC)  -- docs/DESIGN.md §Apps (ex-DESIGN.md §Apps §1)                    */
+/* CALCULATOR (CALC)  -- docs/DESIGN.md §Apps (ex-NEW_APPS.md §1)                    */
 /*                                                                     */
 /* Softkey labels desired (wired by integrator): left "CLR" (LSK       */
 /* clear-entry), center "=" (OK/CALL), right "BKSP" (RSK PRESS         */
@@ -2674,7 +2674,7 @@ static uint8_t g_app_flags = 0u; /* bit0 cd, bit1 tt, bits2-3 spare, bits4-5 sim
 #define g_sim_state   ((uint8_t)((g_app_flags >> 4) & 3u))
 
 /* ------------------------------------------------------------------ */
-/* SNAKE (docs/DESIGN.md §Apps (ex-DESIGN.md §Apps §8))                                  */
+/* SNAKE (docs/DESIGN.md §Apps (ex-NEW_APPS.md §8))                                  */
 /*                                                                     */
 /* State storage (integrator decision): the old g_sn_state macro      */
 /* (bits 2-3 of g_app_flags) is replaced by g_sn.state below;         */
@@ -2983,7 +2983,7 @@ static void sn_fmt4(char *dst, uint16_t v)
 }
 
 /* ------------------------------------------------------------------ */
-/* SIMON (docs/DESIGN.md §Apps (ex-DESIGN.md §Apps §9)) -- SIMON-BLOCK-BEGIN             */
+/* SIMON (docs/DESIGN.md §Apps (ex-NEW_APPS.md §9)) -- SIMON-BLOCK-BEGIN             */
 /*                                                                     */
 /* State machine: READY --OK/CALL--> SHOW --last lit expires--> INPUT  */
 /* INPUT --pattern complete--> SHOW (600 ms pause, round++, append),   */
@@ -3278,7 +3278,7 @@ static void sim_tick(uint32_t now)
 }
 /* SIMON-BLOCK-END (state/helpers/tick; draw/key/enter at their stubs) */
 /* ------------------------------------------------------------------ */
-/* COUNTDOWN TIMER (COUNT) -- docs/DESIGN.md §Apps (ex-DESIGN.md §Apps §2)               */
+/* COUNTDOWN TIMER (COUNT) -- docs/DESIGN.md §Apps (ex-NEW_APPS.md §2)               */
 /*                                                                     */
 /* Softkeys (integrator-wired): left "" (no pill; LSK is a no-op      */
 /* here, overriding the doc's LSK=-1M note), centre                    */
@@ -3461,7 +3461,7 @@ static void draw_countdown(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     txt_cx(64, 120, FONT_MICRO, "ARROWS SET - OK START", th->muted, 126);
 }
 /* ------------------------------------------------------------------ */
-/* TEXT READER (READ) -- docs/DESIGN.md §Apps (ex-DESIGN.md §Apps §4)                    */
+/* TEXT READER (READ) -- docs/DESIGN.md §Apps (ex-NEW_APPS.md §4)                    */
 /*                                                                     */
 /* Modes: load_state LIST (filtered .TXT list) / TEXT (head buffer).  */
 /* No persistent filtered list is built: every draw/key re-scans       */
@@ -3920,7 +3920,7 @@ static void draw_reader(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     }
 }
 /* ------------------------------------------------------------------ */
-/* MONITOR (docs/DESIGN.md §Apps (ex-DESIGN.md §Apps §5))                                */
+/* MONITOR (docs/DESIGN.md §Apps (ex-NEW_APPS.md §5))                                */
 /*                                                                     */
 /* Read-only live telemetry, read fresh every draw (2 Hz via the     */
 /* tick_periodic 500 ms phase hook); nothing is cached between       */
@@ -4084,7 +4084,7 @@ static void draw_monitor(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
 #endif
 }
 /* ------------------------------------------------------------------ */
-/* TORCH TOOLS (docs/DESIGN.md §Apps (ex-DESIGN.md §Apps §7))                            */
+/* TORCH TOOLS (docs/DESIGN.md §Apps (ex-NEW_APPS.md §7))                            */
 /*                                                                     */
 /* Ownership: this path writes the torch LED only while running.     */
 /* Enter/stop writes nothing unless a run owned the output, so the   */

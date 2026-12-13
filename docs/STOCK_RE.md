@@ -597,7 +597,8 @@ command-timeout/DAT3 in FS driver). SIM detect: GSM boundary.
 
 ## 7. Filesystem, FTL, NVRAM (V — fully reconstructed)
 
-**FTL format (decoded):** `0x2B5000–0x2FE000` = 75 blocks × 4 KiB.
+**FTL format (decoded):** `0x2B5000–0x2FE000` = 73 blocks × 4 KiB (+2
+backup/LID-pool blocks at `0x2FE000–0x300000`; RE2 E3).
 Block header (first 32 B, rest `0xFF`): `u16 seq/generation`, `u8 0`,
 `u8 type` (NOR commit stages `FF→FD→7D/BD→3D→39`, `0xFD`=free), then
 7 × u32 logical-sector entries for the block's 7 data sectors

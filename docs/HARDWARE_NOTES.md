@@ -315,7 +315,7 @@ revert to the older claims** without hardware tests:
 
 ---
 
-## 10. Memory & flash map (ex-`HARDWARE_NOTES.md` §10, folded 2026-12-13)
+## 10. Memory & flash map (ex-`FLASH_MAP.md`, folded 2026-12-13)
 
 All offsets and headers below were verified against a full 4 MB (`0x400000` bytes) SPI NOR dump (`dump.bin`) and 64 KB internal BootROM (`brom.bin`), and cross-checked against the [MT6261 BootROM disassembly](https://github.com/RuslanZS/MT6261_BootROM) (`Memory Map.txt` plus its own code).
 

@@ -330,7 +330,7 @@ in SRAM (`0x70008BAC`, never-returning BLX + inline tables).
 - **USB:** stock = composite CDC+MSC, runtime-built descriptors (PID candidate `0x0001`),
   MUSB DMA, IRQ-driven. Custom FW ships CDC-only PID `0x0003` (polled) — verified working.
 - **SD/MSDC0** @`0xA0130000`: stock uses DMA (`DMAEN` bit17 @`0x1000EC0E`, GDMA ctx
-  `0xF0057CA4` family). Custom FW current state (`hal/sd.c`, 465 lines): **PIO is the
+  `0xF0057CA4` family). Custom FW current state (`hal/sd.c`, 633 lines): **PIO is the
   production path, HW-verified** — stock pinmux GPIO31–36 (fixed from wrong camera pins),
   VMC LDO, CMD0/8/ACMD41/2/3/7 (+CMD16 SDSC), stock CMD templates (`0x10037FBC`; BLKLEN in
   SDC_CFG, not SDC_CMD — old `blk_len<<16` was the CMD17-hang bug), divider auto-trial
@@ -363,7 +363,7 @@ in SRAM (`0x70008BAC`, never-returning BLX + inline tables).
 
 ## 7. Filesystem, FTL, NVRAM (V)
 
-FTL @`0x2B5000–0x2FE000`: 75 blocks × 4 KiB, 32 B block headers (`u16 seq/generation`, type byte;
+FTL @`0x2B5000–0x2FE000`: 73 blocks × 4 KiB (+2 backup-pool blocks), 32 B block headers (`u16 seq/generation`, type byte;
 types include NOR-writer/GC stages from §7: writer `0x10038EB4`, GC `0x100259DA`). Logical FS
 holds `@BT/@SMSSIMCUST/NVRAM/games/photos` (`@SMSSIMCUST` = SMS store), phonebook/SMS/profile
 stores (`MP0C_003` 44,000 B; semantics UNKNOWN). NVRAM records are LID-addressed (defaults table
@@ -377,14 +377,16 @@ SRAM-resident SFI probe — settings persistence is RAM-only until HW-proven.
 - *SD/FAT32 (`hal/sd.c` + Files UI):* mount parses MBR-or-VBR + BPB validation, then lists
   **root directory only, max 12 files** (`SD_MAX_ROOT_FILES`), 8.3 names (LFN/volume/deleted
   entries skipped), `size/first_clus/is_dir` captured. `sd_read_file_head()` reads **only the
-  first 512 B sector of the first cluster** — there is **no FAT chain walking in the SD path**,
-  so the HEX inspector and the `.TXT` Reader app both work on the first 512 B of a file only
-  (Reader footer shows true file size; content past 512 B is unreachable). No subdirectories
+  first 512 B sector of the first cluster**, and the HEX inspector and `.TXT` Reader still
+  use it, so those two work on the first 512 B of a file only (Reader footer shows true file
+  size; content past 512 B is unreachable there). The HAL now also has chain-walking
+  streaming reads (`sd_fat_next_clus`, `sd_open_clus/path`, `sd_read_next_sector`,
+  `sd_seek_sector`; FAT sector cached in PSRAM), used by the WAV player. No subdirectories
   (UI toast `DIR (ROOT ONLY)`), no FAT12/16-on-SD, no writes at all (no CMD24/FAT updates),
   no streaming/offset-read API, no delete/rename/mkdir/copy. Files scene: 7-row scrolling
   list with DIR/BIN tags + sizes; activate → HEX inspector; Reader scene filters root `.TXT`.
 - *Internal FTL/FAT12 (`hal/nor.c`, read-only):* `nor_ftl_read_file(path,out,max,&size,&fnv,&nz)`
-  — builds a logical-sector map from the 75 block headers (types `39/3D/7D/BD`, newest-seq wins,
+  — builds a logical-sector map from the 73 FTL block headers (types `39/3D/7D/BD`, newest-seq wins,
   `0xC0`-prefixed entries, 512 logical sectors max), walks the FAT12 BPB (part_lsec=1),
   root + subdirectory cluster chains with 8.3 case-insensitive paths, streams file content
   computing FNV-1a + nonzero count (privacy-safe when `out==NULL`: `btnvr`). Host-verified

@@ -18,11 +18,13 @@ Two separate filesystems exist on this device, and conflating them causes most c
 | Controller | MSDC0 @`0xA0130000`, GDMA @`0xA0070000` | SFI SPI-NOR via XIP @`0x10000000` |
 | Format | FAT32 (our reader); stock FS layer via VFILE/FTC/FMT tasks | Custom FTL → logical sectors → FAT12 volume |
 | Current FW | **PIO read: HW-verified** (mount, root list, sector read). DMA implemented but parked. | **Read-only reader complete** (`nor_ftl_read_file`). No writes (NOR program disabled). |
-| Files UI | Root-only, 512 B-head reads (no chain walking) | Not browsable in UI (console only) |
+| Files UI | Root-only list; HEX/Reader still 512 B-head reads (HAL chain-walking reads exist for WAV) | Not browsable in UI (console only) |
 
-The hardware path is solved. What remains is almost entirely *above* the sector layer:
-FAT chain walking + streaming reads, subdirectories/LFN, writes, DMA promotion (one HW
-verdict), and the FTL write protocol (fully mapped in §5, unimplemented).
+The hardware path is solved and chain-walking streaming reads exist in the HAL (WAV
+player); the Files/HEX/Reader UI still uses the 512 B head reader. What remains is almost
+entirely *above* the sector layer: UI consumers by offset, subdirectories/LFN, writes, DMA
+promotion (one HW verdict), and the FTL write protocol (fully mapped in §5,
+unimplemented).
 
 ---
 
@@ -79,7 +81,9 @@ DMA channel programming (in builder, `0x10011DCA–0x10011E06`): read chan byte
 (set or clear depending on `[ctx+0x2B]==1 && [ctx+0x38]==1`) — i.e. **the channel is
 ctx-allocated, not fixed**, and CON is adjusted per-transfer. This is the most likely
 reason our fixed chan-2 attempt timed out: wrong CON/chan pairing, not the FIFO timing
-(we already match stock: clear FIFO *before* arming).
+(RE2 E17 corrects this: stock does *no* pre-arm FIFO clear, and its reset toggles bit1;
+our pre-arm `msdc_clear_fifo()` is one of the deltas to drop — see
+`RE2_CONSOLIDATION.md` §3.4).
 
 CMD template values (from our PIO path, stock templates @`0x10037FBC` builder family):
 CMD17 single-block = `0x891` pattern (cmd | resp<<7 | DTYPE(1<<11) | start), BLKLEN in
@@ -103,7 +107,8 @@ in code instead of console-guessing. Until then PIO stays production (verified).
 
 ## 5. Internal FTL — format and write protocol (V)
 
-Region `0x2B5000–0x2FE000`: **75 blocks × 4 KiB**, 512 B logical sectors, 7 data sectors/block.
+Region `0x2B5000–0x2FE000`: **73 FTL blocks × 4 KiB** (+2 backup/LID-pool
+blocks at `0x2FE000–0x300000`; RE2 E3), 512 B logical sectors, 7 data sectors/block.
 
 ### 5.1 Block header (32 B at block base)
 
@@ -137,11 +142,13 @@ Mount (`0x10021B20` loop): read hdr via `0x1003A564`, dispatch on type as above,
 `0x39` → normalisation (`0x10035588`: seq-generation dedup across blocks) →
 rebuild logical map. GC (`0x100259DA`, 190 B): free-block policy (remnant @`0x2C7000`).
 
-NOR primitives (for the future SFI write driver): read wrapper `0x1003A564`,
-byte-program `0x1003A584`, word-program veneer `0x1000B058` family. Erase wrapper not yet
-transcribed (next step, §8). **Writes are safe by construction only within the settings
-pool until the erase/program probe is HW-proven from SRAM** — our `nor.c` correctly
-refuses (`-1`) today.
+NOR primitives (for the future SFI write driver) — RE2-corrected (`RE2_CONSOLIDATION.md`
+E1/E2): `0x1003A564/584` are FTL ops-table dispatches, not raw NOR primitives; the raw
+path is DAL `0x100BBxxx`. Erase wrapper found: FTL `0x1003A396` → DAL `0x100BBA34`,
+range driver `0x100BBA80` (4K/32K/64K), SFI primitives `0x100BBD7A/D3C/404`; the EF7016
+DFCONFIG is extracted (`DIRECT=0xEB0B57F0`, DeviceID `0x001670EF`). **Writes are safe by
+construction only within the settings pool until the erase/program probe is HW-proven
+from SRAM** — our `nor.c` correctly refuses (`-1`) today.
 
 ### 5.3 Logical volume
 
@@ -166,7 +173,7 @@ stock UI behavior is not required for file-management completeness.
 
 ## 7. Current custom-FW state (2026-12-13, in-tree)
 
-### SD/FAT32 (`hal/sd.c` 465 lines, `hal/sd.h`)
+### SD/FAT32 (`hal/sd.c` 633 lines, `hal/sd.h`)
 
 - PIO sector read production path (HW-verified), DMA experiment behind `sddma` (§4).
 - `parse_fat32`: MBR (4 slots, first nonzero wins, no type check) or VBR; BPB validation
@@ -201,13 +208,13 @@ stock UI behavior is not required for file-management completeness.
 
 Priority order (each step independently shippable):
 
-1. **FAT chain walking + streaming reads (unblocks Reader, HEX, audio).**
-   Add `fat32_next(clus)` (u32 entries, EOC≥0x0FFFFFF8), `sd_read_file(file_idx, off, buf, len)`
-   using sector-offset → cluster mapping via chain walk (cache chain per open file in PSRAM).
-   Update `sd_read_file_head` consumers: HEX pages by offset, Reader loads by offset window
-   (keep 512 B–4 KB buffers; never whole-file). Simulator stub: multi-sector fake files +
-   chain test. *No stock transcription needed — standard FAT32 semantics, our parser already
-   validates the BPB fields this needs.*
+1. **Offset-based reads for the remaining UI consumers (Reader, HEX).**
+   The HAL chain walk is done (`sd_fat_next_clus`, `sd_open_path`, `sd_read_next_sector`,
+   `sd_seek_sector`; used by the WAV player). Still to do: an offset read
+   `sd_read_file(file_idx, off, buf, len)` for HEX/Reader (keep 512 B–4 KB buffers; never
+   whole-file), then switch those consumers. Simulator stub: multi-sector fake files +
+   chain test. *No stock transcription needed — standard FAT32 semantics, our parser
+   already validates the BPB fields this needs.*
 2. **Root directory beyond sector 0 + subdirectories + LFN (optional polish).**
    Walk root cluster chain (FAT32 root is a cluster chain, not fixed area); allow directory
    descent in Files scene (path stack instead of `DIR (ROOT ONLY)` toast); LFN entries
@@ -218,11 +225,13 @@ Priority order (each step independently shippable):
 4. **SD writes.** CMD24 single-block + FAT mirror updates + dir-entry alloc/free;
    flush-bytes semantics = sector-at-a-time (no cache coherency games). Gate behind
    explicit UI confirm; keep cards FAT32-only until FAT12/16 support is added deliberately.
-5. **NOR erase/program (unblocks settings + FTL writes).** Transcribe SFI wrappers
-   (`0x1003A564` read, `0x1003A584` byte-program, `0x1000B058` word-program, + erase fn TBD)
-   from primary; implement as `.ramfunc` (SRAM-resident, XIP_cache-safe) probe:
-   JEDEC id → sector erase in pool → program → readback-verify, all pool-range-checked
-   (`0x2B0000–0x2B4000` settings pool first; FTL region only after GC protocol below).
+5. **NOR erase/program (unblocks settings + FTL writes).** RE2 supplies the pieces:
+   erase wrapper `0x1003A396` → DAL `0x100BBA34` (range driver `0x100BBA80`, SFI
+   primitives `0x100BBD7A/D3C/404`) and the EF7016 DFCONFIG (`DIRECT=0xEB0B57F0`,
+   DeviceID `0x001670EF`; `re2/bromsfi/ef7016_dfconfig.c`). Implement as `.ramfunc`
+   (SRAM-resident, XIP_cache-safe) probe: JEDEC id → sector erase in pool → program →
+   readback-verify, all pool-range-checked (`0x2B0000–0x2B4000` settings pool first;
+   FTL region only after GC protocol below).
 6. **FTL writes.** Implement stage protocol (§5.2): pick free block (`0xFF`), program
    header+data, advance type `0x39→0x3D→0x7D→0xBD` via byte programs, invalidate old
    seq copies by `0xFD` marking; GC per `0x100259DA` policy. Only after (5) is HW-proven.
@@ -258,7 +267,8 @@ nor <off> <len>   -> raw NOR read window (FTL header spot-checks vs §5.1)
 | `0x10035588` | FTL normalisation (seq dedup for `0x39` blocks) |
 | `0x10038EB4` | FTL type writer (1-byte type program @block+3) |
 | `0x100259DA` | FTL garbage collection |
-| `0x1003A564` / `0x1003A584` | NOR block read / byte-program wrappers |
+| `0x1003A564` / `0x1003A584` | FTL ops-table dispatches (RE2 E1; raw NOR path is DAL `0x100BBxxx`) |
+| `0x1003A396` → `0x100BBA34` | NOR erase wrapper → DAL range driver (RE2) |
 | ctx `0xF0057CA4` | MSDC ctx pointer cell (RAM); ctx[0]=clock seed, §3 fields |
 
 Unexplored: erase wrapper address; stock FS task message IDs (VFILE/FTC/FMT protocol);

@@ -23,7 +23,8 @@ int nor_sector_erase(uint32_t off);
 int nor_program(uint32_t off, const void *buf, uint32_t len);
 
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
-/* Read-only FTL + FAT12 lookup across 0x2B5000..0x2FE000 (75 x 4 KiB blocks).
+/* Read-only FTL + FAT12 lookup across 0x2B5000..0x2FE000 (73 x 4 KiB FTL
+ * blocks; 0x2FE000..0x300000 is the backup/LID-default pool, not scanned).
  * path uses '/' separators (e.g. "NVRAM/NVD_DATA/MP33_004").
  * Returns 0 if found, -2 if not found, -1 on FTL/BPB error. */
 int nor_ftl_read_file(const char *path, uint8_t *out, uint32_t max_len,
