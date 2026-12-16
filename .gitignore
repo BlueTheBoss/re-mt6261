@@ -1,5 +1,6 @@
 # Build artifacts & caches
 firmware/build/
+stock_mod/build/
 __pycache__/
 *.pyc
 *.o
