@@ -2302,12 +2302,15 @@ static int usb_handle_line_v2(char *line) {
             }
             audio_pcm_set_window((uint16_t)bnk, (uint16_t)off, (uint16_t)cnt);
         }
+        audio_wav_stop();
         int sent = audio_pcm_sine_test((uint16_t)freq, (uint16_t)dur);
         const audio_pcm_state_t *st = audio_pcm_state();
-        usb_printf("AUDSINE freq=%u dur=%u sent=%d bnk=%u off=%04X/%04X cnt=%u dsp_ok=%u\n",
+        usb_printf("AUDSINE freq=%u dur=%u sent=%d bnk=%u off=%04X/%04X cnt=%u dsp=%d/%d geom=%u cur=%04X d74=%04X/%04X\n",
                    (unsigned)freq, (unsigned)dur, sent, (unsigned)st->bank,
                    (unsigned)st->off0, (unsigned)st->off1, (unsigned)st->count,
-                   (unsigned)st->dsp_geom_ok);
+                   audio_pcm_dsp_is_booted(), (int)st->dsp_boot_rc,
+                   (unsigned)st->dsp_geom_ok, (unsigned)st->cursor,
+                   (unsigned)REG16(0x82207400u), (unsigned)REG16(0x82207402u));
         v2_end(cmd, sent > 0 ? 0 : -1);
 #else
         v2_err(cmd, "UNAVAIL");

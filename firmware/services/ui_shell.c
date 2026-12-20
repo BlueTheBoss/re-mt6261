@@ -1755,6 +1755,7 @@ enum {
     SR_NUM0, SR_NUM1, SR_NUM2, SR_NUM3, SR_NUM4,
     SR_SDINFO, SR_SAFEEJECT, SR_FORMAT,
     SR_ABOUT, SR_PERFHUD, SR_UARTLOG, SR_LASTCRASH, SR_EXPORT,
+    SR_AUD_BEEP, SR_AUD_SINE,
     SR_FACTORY, SR_BOOTLOADER, SR_DIAG, SR_COUNT
 };
 
@@ -2095,6 +2096,32 @@ static void settings_activate(uint8_t id, uint32_t now)
         break;
     case SR_EXPORT:
         g_capture_pending = 1u;
+        g_redraw = 1u;
+        break;
+    case SR_AUD_BEEP:
+        audio_beep(880u, 300u);
+        toast_show("BEEP 880HZ", 1200u);
+        break;
+    case SR_AUD_SINE:
+        audio_wav_stop();
+        (void)audio_pcm_sine_test(440u, 1000u);
+        {
+            const audio_pcm_state_t *st = audio_pcm_state();
+            if (audio_pcm_dsp_is_booted() && st->dsp_boot_rc == 0) {
+                toast_show(st->dsp_geom_ok ? "SINE DSP+GEOM OK" : "SINE DSP OK G=0", 1600u);
+            } else {
+                scopy(buf, (uint8_t)sizeof(buf), "DSP ERR ");
+                if (st->dsp_boot_rc < 0) {
+                    uint8_t n = slen(buf);
+                    buf[n++] = '-';
+                    buf[n] = '\0';
+                    fmt_u32(buf + n, (uint8_t)(sizeof(buf) - n), (uint32_t)(-st->dsp_boot_rc));
+                } else {
+                    fmt_u32(buf + slen(buf), (uint8_t)(sizeof(buf) - slen(buf)), (uint32_t)st->dsp_boot_rc);
+                }
+                toast_show(buf, 1800u);
+            }
+        }
         g_redraw = 1u;
         break;
     case SR_FACTORY:
@@ -8190,6 +8217,8 @@ static const set_row_t DIAG_ROWS[] = {
     { SR_UARTLOG,   RK_CYCLE, "UART Log" },
     { SR_PERFHUD,   RK_TOG,   "Perf HUD" },
     { SR_EXPORT,    RK_ACT,   "Export Shot" },
+    { SR_AUD_BEEP,  RK_ACT,   "Test Beep" },
+    { SR_AUD_SINE,  RK_ACT,   "Test Sine" },
 };
 #define DIAG_ROW_COUNT ((uint16_t)(sizeof(DIAG_ROWS) / sizeof(DIAG_ROWS[0])))
 #define DIAG_VISIBLE 6u

@@ -233,6 +233,8 @@ int audio_pcm_dsp_cold_boot(void) {
     pcm_write16(0x82207400u, 0u);
     pcm_write16(0x82207406u, 0u);
     pcm_write16(0x82CA0074u, 2u);
+    /* 0xF028D1A0 -> 0xF02EA040 -> 0x1002F4C8 -> 0x10045EC0: DSP wake doorbell */
+    pcm_write32(DSP_PM_BASE, 0u);
 
     /* 0xF028CFD6 handshake phase 1: wait DSP 0x5555 */
     if (dsp_wait_eq16(0x82207400u, 0x5555u, 100u) != 0) {
@@ -240,14 +242,21 @@ int audio_pcm_dsp_cold_boot(void) {
     }
     pcm_write16(0x82207400u, 0u);
 
-    /* Write SW patch table slots 2..6 at 0x82207704 (0xF02FDFAC(0)) */
-    for (uint32_t i = 0u; i < 5u; i++) {
+    /* Write SW patch table slots 2..23 at 0x82207704 (0xF02FDFAC(0)) */
+    for (uint32_t i = 0u; i < 22u; i++) {
         uint32_t dst = 0x82207704u + (i * 8u);
-        uint16_t hi = (uint16_t)(0xA500u | dsp_patch_slots[2u + i].page);
-        pcm_write16(dst + 0u, hi);
-        pcm_write16(dst + 2u, dsp_patch_slots[2u + i].addr);
-        pcm_write16(dst + 4u, dsp_patch_slots[2u + i].lo);
-        pcm_write16(dst + 6u, dsp_patch_slots[2u + i].hi);
+        if (i < 5u) {
+            uint16_t hi = (uint16_t)(0xA500u | dsp_patch_slots[2u + i].page);
+            pcm_write16(dst + 0u, hi);
+            pcm_write16(dst + 2u, dsp_patch_slots[2u + i].addr);
+            pcm_write16(dst + 4u, dsp_patch_slots[2u + i].lo);
+            pcm_write16(dst + 6u, dsp_patch_slots[2u + i].hi);
+        } else {
+            pcm_write16(dst + 0u, 0x5A00u);
+            pcm_write16(dst + 2u, 0u);
+            pcm_write16(dst + 4u, 0u);
+            pcm_write16(dst + 6u, 0u);
+        }
     }
     pcm_write16(0x82207402u, 0x6666u);
 
@@ -260,7 +269,15 @@ int audio_pcm_dsp_cold_boot(void) {
     for (uint32_t i = 0u; i < (uint32_t)(sizeof(dsp_cold_init_tbl) / sizeof(dsp_cold_init_tbl[0])); i++) {
         pcm_write16(DSP_DPRAM_BASE + (uint32_t)dsp_cold_init_tbl[i].off, dsp_cold_init_tbl[i].val);
     }
+    /* 0xF028D01E..0xF028D030: dump.bin @ 0x100654DC (0xE290) and 0x10065524 (0x0480) */
+    pcm_write16(0x82207486u, 0xE290u);
+    pcm_write16(0x82207488u, 0x0480u);
     pcm_write16(0x82CA000Cu, (uint16_t)(pcm_read16(0x82CA000Cu) | 0x0080u));
+    /* 0xF028D0F0..0xF028D106: DSP TDMA window defaults from 0xF008C35C */
+    pcm_write16(0x83030018u, 7u);
+    pcm_write16(0x8303001Cu, 0x07FFu);
+    pcm_write16(0x83030020u, 25u);
+    pcm_write16(0x83030024u, 50u);
     g_dsp_booted = 1u;
     return 0;
 }
@@ -628,7 +645,7 @@ int audio_pcm_sine_test(uint16_t freq_hz, uint16_t dur_ms) {
             sim_clock_ticks += 260u;
 #endif
             if ((uint32_t)(pcm_now_ticks() - wait0) >=
-                20u * (GPT4_TICKS_SEC / 1000u)) {
+                60u * (GPT4_TICKS_SEC / 1000u)) {
                 break;
             }
         }
