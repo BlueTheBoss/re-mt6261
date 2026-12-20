@@ -15,7 +15,7 @@ Experimental bare-metal OS (`BareOS`), FreeRTOS port, HAL drivers, USB debug too
 | USB BROM ID | `0E8D:0003` (hold `0` or `*` while plugging powered-off phone) |
 | SPI NOR Flash | Winbond `0xEF7016` (4 MB / 32 Mbit, XIP at `0x10000000`) |
 | Display | `ST7735S` (`0x89F0`) / `GC9106` (`0x9108`) 128×160 RGB565, SIF `0xA0450F80/0F90`, ISINK0–2 backlight |
-| Custom XIP Slot | `0x00A000–0x2B5000` (unsigned `sig=0` GFH slot; `EXT_BOOTLOADER` jumps to `0x1000A5B0` with no hash check) |
+| Custom XIP Slot | `0x00A000–0x2B0000` (unsigned `sig=0` GFH slot; `EXT_BOOTLOADER` jumps to `0x1000A5B0` with no hash check; `0x2B0000–0x2B4000` reserved for NOR settings pool) |
 | SRAM / PSRAM | SYSRAM `0x70000000–0x7000B000` (`52 KB` ceiling); 4 MB PSRAM at `0x00000000` when `EMI_REMAP=3` |
 | Stock Firmware Build | `ZB1803_INDIA_PCB01_GSM_MT6261_S00.LAVA_A3_032_024_V3.0_M017_20191107_ENG_IN.BIN` |
 | Stock HW Tag | `LAVA61M_2432_11C_HW` (`2019/11/07`) |

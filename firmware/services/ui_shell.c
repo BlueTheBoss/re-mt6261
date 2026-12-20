@@ -60,16 +60,10 @@ typedef struct {
 } shell_heap_t;
 extern void portHeapStats(shell_heap_t *out) __attribute__((weak));
 
-/* Crash record (main.c, .noinit; layout must match main.c).  main()
- * copies it into private statics and clears magic before ui_app_init,
- * so after a normal boot this reads as "no record" -- see report. */
-typedef struct {
-    uint32_t magic, spsr, lr, pc, sp, type, cpsr;
-    uint32_t regs[13];
-    uint32_t tcb, nesting, tick;
-} shell_crash_t;
-extern shell_crash_t crash_rec;
-#define CRASH_MAGIC 0xD341BAD1u
+/* Previous-boot crash record captured by main() into g_prev_crash_*
+ * before clearing .noinit crash_rec.magic. Weak so builds without
+ * main.c still link; UI then shows "NO CRASH REC". */
+extern int prev_crash_info(uint32_t *type_out, uint32_t *pc_out) __attribute__((weak));
 
 /* flags bit7 is spare in the spec struct: shell-local "chime off"
  * (inverted so peer defaults, bit7 clear, mean chime on). */
@@ -2074,23 +2068,26 @@ static void settings_activate(uint8_t id, uint32_t now)
         break;
     case SR_LASTCRASH:
         info_open("LAST CRASH");
-        if (crash_rec.magic == CRASH_MAGIC) {
-            scopy(buf, (uint8_t)sizeof(buf), "TYPE ");
-            fmt_u32(buf + slen(buf), (uint8_t)(sizeof(buf) - slen(buf)), crash_rec.type);
-            info_line(buf);
-            scopy(buf, (uint8_t)sizeof(buf), "PC ");
-            /* hex8 */
-            {
-                uint8_t i, n = slen(buf);
-                for (i = 0u; i < 8u; i++) {
-                    buf[n++] = HEXD[(crash_rec.pc >> (28u - i * 4u)) & 0xFu];
+        {
+            uint32_t ctype = 0u, cpc = 0u;
+            if (prev_crash_info && prev_crash_info(&ctype, &cpc)) {
+                scopy(buf, (uint8_t)sizeof(buf), "TYPE ");
+                fmt_u32(buf + slen(buf), (uint8_t)(sizeof(buf) - slen(buf)), ctype);
+                info_line(buf);
+                scopy(buf, (uint8_t)sizeof(buf), "PC ");
+                /* hex8 */
+                {
+                    uint8_t i, n = slen(buf);
+                    for (i = 0u; i < 8u; i++) {
+                        buf[n++] = HEXD[(cpc >> (28u - i * 4u)) & 0xFu];
+                    }
+                    buf[n] = '\0';
                 }
-                buf[n] = '\0';
+                info_line(buf);
+                info_line("SEE USB DIAG");
+            } else {
+                info_line("NO CRASH REC");
             }
-            info_line(buf);
-            info_line("SEE USB DIAG");
-        } else {
-            info_line("NO CRASH REC");
         }
         break;
     case SR_EXPORT:
@@ -2870,7 +2867,7 @@ static void draw_about(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     ui_fill_rect(10, (int16_t)(y + 9), 108, 1, th->border); y += 11;
     /* crash-rec line kept as one exact string (value-only row) */
     txt(10, y, FONT_MICRO,
-        (crash_rec.magic == CRASH_MAGIC) ? "CRASH REC PRESENT" : "NO CRASH REC",
+        (prev_crash_info && prev_crash_info(0, 0)) ? "CRASH REC PRESENT" : "NO CRASH REC",
         th->fg, 108);
 }
 
@@ -8190,7 +8187,7 @@ static void draw_diag(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
         settings_value(r->id, val, (uint8_t)sizeof(val), cfg);
         if (r->id == SR_LASTCRASH) {
             scopy(val, (uint8_t)sizeof(val),
-                  (crash_rec.magic == CRASH_MAGIC) ? ">" : "NONE");
+                  (prev_crash_info && prev_crash_info(0, 0)) ? ">" : "NONE");
         } else if (r->id == SR_EXPORT || r->kind == RK_NAV) {
             scopy(val, (uint8_t)sizeof(val), ">");
         }

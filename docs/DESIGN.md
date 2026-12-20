@@ -386,11 +386,11 @@ code — completion is the beep + phase advance only.
   `PWR_OFF_CHARGING`/`PWR_NO_POWER_TRICKLE`, but nothing enables
   off-charge mode yet (boot-flow work); no pulse/peek interaction
   beyond the tick-managed session in the shell.
-- **Last Crash** in the shell reads `crash_rec` directly
-  (`draw_about` / Last Crash info), while `main.c` copies and
-  clears that record at boot — the row can therefore show
-  `NO CRASH REC` after normal boots until `main.c` exposes the
-  copied record to the shell. `ui_panic_show` has no caller yet.
+- **Last Crash** in the shell now reads the previous-boot snapshot
+  via `prev_crash_info()` (exposed by `main.c` from `g_prev_crash_*`
+  after clearing `.noinit` `crash_rec.magic`, so a crash is shown on
+  the next boot without re-reporting on subsequent clean boots).
+  `ui_panic_show` still has no caller yet.
 - **T9/text entry**: FONT_BODY now renders real case and
   FONT_MICRO folds to uppercase (see §Fonts); live text prompts
   are numeric time/date, Files rename, and the alarm label.

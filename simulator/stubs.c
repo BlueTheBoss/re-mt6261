@@ -27,13 +27,12 @@ extern uint32_t sim_now_ms;
 
 uint32_t gpt4_now_ms(void) { return sim_now_ms; }
 
-/* crash_rec: layout mirrors main.c/ui_shell.c shell_crash_t; zeroed
- * (magic=0) matches post-boot state after main.c copies+clears it. */
-struct {
-    uint32_t magic, spsr, lr, pc, sp, type, cpsr;
-    uint32_t regs[13];
-    uint32_t tcb, nesting, tick;
-} crash_rec;
+/* prev_crash_info: mirrors main.c getter; returns 0 (no crash record). */
+int prev_crash_info(uint32_t *type_out, uint32_t *pc_out) {
+    (void)type_out;
+    (void)pc_out;
+    return 0;
+}
 
 uint16_t sim_panel[128 * 160];
 uint8_t sim_bl_level = 4;

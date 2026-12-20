@@ -3,8 +3,9 @@
 #include <stddef.h>
 
 /* SPI NOR seam: XIP reads are safe anywhere. Writes (erase/program)
- * live in the SFI driver below (NOR_WRITE_ENABLE, PSRAM-resident);
- * default builds keep them disabled (-1) until HW-proven. */
+ * live in the SFI driver below (NOR_WRITE_ENABLE, PSRAM-resident).
+ * Flash images default to NOR_WRITE=1 in firmware/Makefile (override
+ * with make NOR_WRITE=0); RAM images pin it to 0. HW verdict pending. */
 
 #ifdef NOR_HOST_TEST
 /* Host regression test (tools/test_ftl_reader.c) supplies the image. */
@@ -27,22 +28,20 @@ int nor_read(uint32_t off, void *buf, uint32_t len) {
 #endif
 }
 
-static int nor_in_pool(uint32_t off, uint32_t len) {
+static inline int nor_in_pool(uint32_t off, uint32_t len) {
     return off >= NOR_POOL_OFF && len <= NOR_POOL_SIZE &&
            off - NOR_POOL_OFF <= NOR_POOL_SIZE - len;
 }
 
-/* ================== SFI NOR write driver (RE2-verified) ==================
- * Register sequence from the stock DAL at 0x100BBA34 / 0x100BBA80 and the
- * SFI primitives 0x100BBD7A/D3C/404 (re2-artifacts/ftl/REPORT.md §2.3),
- * with the EF7016 COMBO_MEM_SFI config from
- * re2-artifacts/bromsfi/ef7016_dfconfig.c (MAC/DIRECT/MISC values).
+/* ================== SFI NOR write driver ==================
+ * Register sequence follows the proven DA path (mediatek_flash/payload/sfi.h)
+ * without rewriting the bootloader's EF7016 COMBO_MEM_SFI table.
  *
- * Compiled only when NOR_WRITE_ENABLE=1 (make NOR_WRITE=1). It is NOT
- * hardware-proven. Every function here runs from PSRAM (.psram_text,
- * copied by irq_init()) so it keeps executing while the NOR is busy and
- * costs no SRAM. Keep it disabled until a HW probe (erase -> program ->
- * readback in the settings pool) passes. */
+ * Flash images default to NOR_WRITE_ENABLE=1 (RAM images pin it to 0).
+ * HW verdict on sfiprobe/nortest is still pending. Every function in the
+ * write/probe path runs from PSRAM (.psram_text, copied by irq_init()) so
+ * execution never returns to XIP flash while the NOR is busy (WIP=1) and
+ * the driver costs no SRAM. */
 #ifndef NOR_WRITE_ENABLE
 #define NOR_WRITE_ENABLE 0
 #endif
@@ -60,22 +59,13 @@ static int nor_in_pool(uint32_t off, uint32_t len) {
 #define SFI_DLY_CTL3    REG32(SFI_BASE + 0x28u)
 #define SFI_MISC_CTL3   REG32(SFI_BASE + 0x44u)
 #define SFI_GRAM        ((volatile uint32_t *)(uintptr_t)(SFI_BASE + 0x800u))
-#define SFIO_CFG(n)     REG32(0xA0010600u + 4u * (n))
 
-/* EF7016 COMBO_MEM_SFI idx3 @ stock VA 0x10009BAC. */
-#define SFI_CFG_MAC     0x00010000u
-#define SFI_CFG_DIRECT  0xEB0B57F0u
-#define SFI_CFG_MISC    0x52F80000u
-#define SFI_CFG_MISC2   0x00000001u
-#define SFI_CFG_DLY2    0x00000000u
-#define SFI_CFG_DLY3    0x24000024u
-#define SFI_CFG_DRV     0x00020002u
-
-#define SFI_OP_WREN    0x06u
-#define SFI_OP_PROG    0x02u
-#define SFI_OP_RDSR    0x05u
-#define SFI_OP_ERASE4K 0x20u
-#define SFI_WAIT_MS    3000u   /* covers a 4K erase */
+#define SFI_OP_WREN       0x06u
+#define SFI_OP_PROG       0x02u
+#define SFI_OP_RDSR       0x05u
+#define SFI_OP_ERASE4K    0x20u
+#define SFI_WAIT_MS_MAC   100u   /* single MAC transfer / bus-idle poll */
+#define SFI_WAIT_MS_ERASE 500u   /* covers Winbond W25Q32 4K tSE max (400 ms) */
 
 /* Runs from PSRAM, not XIP flash: the NOR is busy during these ops. */
 #define SFI_CODE __attribute__((section(".psram_text")))
@@ -83,7 +73,7 @@ static int nor_in_pool(uint32_t off, uint32_t len) {
 SFI_CODE static int sfi_wait(volatile uint32_t *reg, uint32_t mask, uint32_t want) {
     uint32_t t0 = GPT4_DAT;
     while ((*reg & mask) != want) {
-        if ((uint32_t)(GPT4_DAT - t0) >= SFI_WAIT_MS * GPT4_TICKS_MS) return -1;
+        if ((uint32_t)(GPT4_DAT - t0) >= SFI_WAIT_MS_MAC * GPT4_TICKS_MS) return -1;
     }
     return 0;
 }
@@ -104,6 +94,7 @@ SFI_CODE static int sfi_wait(volatile uint32_t *reg, uint32_t mask, uint32_t wan
  * and GPRAM reads back all-FF. */
 SFI_CODE static int sfi_go(uint32_t outl, uint32_t inl) {
     uint32_t v;
+    int rc = 0;
     SFI_MAC_OUTL = outl;
     SFI_MAC_INL = inl;
     SFI_MISC_CTL3 |= (1u << 9);                          /* mask AHB ch2 */
@@ -111,20 +102,22 @@ SFI_CODE static int sfi_go(uint32_t outl, uint32_t inl) {
     v |= (1u << 3);                                      /* MAC_EN */
     if (sfi_wait(&SFI_MISC_CTL3, 1u << 13, 1u << 13) != 0 ||   /* CH2 idle */
         sfi_wait(&SFI_MISC_CTL, 1u << 8, 1u << 8) != 0) {      /* REQ_IDLE */
-        return -1;
+        rc = -1;
+        goto cleanup;
     }
     SFI_MAC_CTL = v;
     SFI_MAC_CTL |= 0x0Cu;                                /* TRIG | MAC_EN */
     if (sfi_wait(&SFI_MAC_CTL, 0x02u, 0x02u) != 0 ||     /* WIP_READY set */
         sfi_wait(&SFI_MAC_CTL, 0x01u, 0x00u) != 0) {     /* WIP clear */
-        return -1;
+        rc = -1;
     }
     SFI_MAC_CTL &= 0xEFFFFFEBu;                          /* clear TRIG/SIO/SEL */
-    if (sfi_wait(&SFI_MAC_CTL, 0x02u, 0x00u) != 0) return -1;
+    if (sfi_wait(&SFI_MAC_CTL, 0x02u, 0x00u) != 0) rc = -1;
     SFI_MAC_CTL &= ~(1u << 3);                           /* MAC_EN off */
-    if (sfi_wait(&SFI_MAC_CTL, 0x08u, 0x00u) != 0) return -1;
-    SFI_MISC_CTL3 &= ~(1u << 9);
-    return 0;
+    if (sfi_wait(&SFI_MAC_CTL, 0x08u, 0x00u) != 0) rc = -1;
+cleanup:
+    SFI_MISC_CTL3 &= ~(1u << 9);                         /* always unmask AHB ch2 */
+    return rc;
 }
 
 SFI_CODE static int sfi_xfer(const uint8_t *buf, uint32_t len, uint32_t rlen) {
@@ -151,7 +144,7 @@ SFI_CODE static int sfi_wait_ready(void) {
     for (;;) {
         if (sfi_rdsr(&sr) != 0) return -1;
         if ((sr & 0x01u) == 0u) return 0;              /* WIP clear */
-        if ((uint32_t)(GPT4_DAT - t0) >= SFI_WAIT_MS * GPT4_TICKS_MS) return -1;
+        if ((uint32_t)(GPT4_DAT - t0) >= SFI_WAIT_MS_ERASE * GPT4_TICKS_MS) return -1;
     }
 }
 
@@ -197,12 +190,6 @@ SFI_CODE static int sfi_program_page(uint32_t addr, const uint8_t *data,
  * sequences from ef7016_dfconfig.c) risks block-protect/quad bits and
  * gains nothing for MAC transfer.  To restore writes after a manual
  * experiment, cold-boot the phone so the bootloader reloads the table. */
-SFI_CODE static int sfi_ensure_init(void) {
-    static uint8_t sfi_ready = 0u;   /* enabled build only */
-    if (sfi_ready) return 0;
-    sfi_ready = 1u;
-    return 0;
-}
 
 /* Diagnostic: three independent single-line MAC transfers, all issued
  * exactly like the DA (no QPI bit, no config rewrite).
@@ -238,14 +225,13 @@ SFI_CODE uint32_t nor_jedec(void) {
     uint8_t cmd = 0x9Fu;
     uint32_t w;
     uint32_t cpsr;
-    if (sfi_ensure_init() != 0) return 0u;
     cpsr = hal_irq_save();
     if (sfi_xfer(&cmd, 1u, 3u) != 0) {
         hal_irq_restore(cpsr);
         return 0u;
     }
-    hal_irq_restore(cpsr);
     w = SFI_GRAM[0];
+    hal_irq_restore(cpsr);
     return (((w >> 8) & 0xFFu) << 16) | (((w >> 16) & 0xFFu) << 8) |
            ((w >> 24) & 0xFFu);
 }
@@ -264,31 +250,25 @@ int nor_sfi_probe(uint32_t out[10]) {
 }
 #endif
 
-int nor_sector_erase(uint32_t off) {
+#if NOR_WRITE_ENABLE
+SFI_CODE int nor_sector_erase(uint32_t off) {
     /* Range-check + 4 KB sector alignment check. */
     if ((off & 0xFFFu) != 0u || !nor_in_pool(off, 0x1000u)) return -2;
-#if NOR_WRITE_ENABLE
     uint32_t cpsr = hal_irq_save();
     int rc = -1;
-    if (sfi_ensure_init() == 0 && sfi_wren() == 0 &&
-        sfi_cmd_addr(SFI_OP_ERASE4K, off) == 0) {
+    if (sfi_wren() == 0 && sfi_cmd_addr(SFI_OP_ERASE4K, off) == 0) {
         rc = sfi_wait_ready();
     }
     hal_irq_restore(cpsr);
     return rc;
-#else
-    return -1;   /* disabled: see NOR_WRITE_ENABLE above */
-#endif
 }
 
-int nor_program(uint32_t off, const void *buf, uint32_t len) {
+SFI_CODE int nor_program(uint32_t off, const void *buf, uint32_t len) {
     if (buf == NULL || len == 0u || !nor_in_pool(off, len)) return -2;
-#if NOR_WRITE_ENABLE
     const uint8_t *p = (const uint8_t *)buf;
     uint32_t done = 0u;
     uint32_t cpsr = hal_irq_save();
     int rc = -1;
-    if (sfi_ensure_init() != 0) goto out;
     while (done < len) {
         uint32_t a = off + done;
         uint32_t room = 256u - (a & 255u);
@@ -304,10 +284,18 @@ int nor_program(uint32_t off, const void *buf, uint32_t len) {
 out:
     hal_irq_restore(cpsr);
     return rc;
-#else
-    return -1;   /* disabled: see NOR_WRITE_ENABLE above */
-#endif
 }
+#else
+int nor_sector_erase(uint32_t off) {
+    if ((off & 0xFFFu) != 0u || !nor_in_pool(off, 0x1000u)) return -2;
+    return -1;   /* disabled: see NOR_WRITE_ENABLE above */
+}
+
+int nor_program(uint32_t off, const void *buf, uint32_t len) {
+    if (buf == NULL || len == 0u || !nor_in_pool(off, len)) return -2;
+    return -1;   /* disabled: see NOR_WRITE_ENABLE above */
+}
+#endif
 
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
 #define FTL_FLASH_OFF   0x2B5000u

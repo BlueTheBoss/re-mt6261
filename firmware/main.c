@@ -423,6 +423,17 @@ static uint32_t g_prev_crash_regs[13];
 static uint32_t g_prev_crash_tcb;
 static uint32_t g_prev_crash_nesting;
 static uint32_t g_prev_crash_tick;
+
+/* Expose the captured previous-boot crash record to services/ui_shell.c
+ * (main() clears crash_rec.magic right after copying it so a second clean
+ * boot won't re-report the same crash). Returns 1 if a valid crash record
+ * was captured from the prior boot, else 0. */
+int prev_crash_info(uint32_t *type_out, uint32_t *pc_out) {
+    if (g_prev_crash_magic != 0xD341BAD1u) return 0;
+    if (type_out) *type_out = g_prev_crash_type;
+    if (pc_out) *pc_out = g_prev_crash_pc;
+    return 1;
+}
 #endif
 
 #ifndef RAM_SCHED_TEST

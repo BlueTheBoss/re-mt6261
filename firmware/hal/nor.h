@@ -5,12 +5,13 @@
 
 /* SPI NOR flash access seam (XIP + reserved settings pool).
  * Writes are range-checked to the pool 0x2B0000-0x2B4000. The SFI
- * erase/program driver (RE2-verified register sequence + EF7016 config)
- * is compiled only with NOR_WRITE_ENABLE=1 (make NOR_WRITE=1) and is still
- * HW-unproven, so default builds return -1 from erase/program (settings
- * persistence is RAM-only). Its code runs from PSRAM (.psram_text), so it
- * costs no SRAM. Protected regions 0x000000-0x00A000 and 0x2B5000+ are
- * never written by any code path here. See docs/reports/RE2_CONSOLIDATION.md. */
+ * erase/program driver (NOR_WRITE_ENABLE) runs from PSRAM (.psram_text),
+ * so it costs no SRAM and never executes from XIP flash while WIP=1.
+ * Flash images default to NOR_WRITE=1 in firmware/Makefile (override with
+ * make NOR_WRITE=0); RAM images pin NOR_WRITE_ENABLE=0 and return -1.
+ * HW verdict on sfiprobe/nortest is still pending. Protected regions
+ * 0x000000-0x00A000 and 0x2B5000+ are never written by any code path here.
+ * See docs/reports/RE2_CONSOLIDATION.md. */
 
 #define NOR_POOL_OFF   0x2B0000u
 #define NOR_POOL_SIZE  0x4000u
@@ -20,9 +21,9 @@
 int nor_read(uint32_t off, void *buf, uint32_t len);
 /* JEDEC id via SFI (EF7016 expected); 0 when NOR_WRITE_ENABLE=0. */
 uint32_t nor_jedec(void);
-int nor_sfi_probe(uint32_t out[10]);  /* JEDEC/SR/read diagnostic (0 when disabled) */
-/* Erase/program (pool range-checked). Return -1 in default builds until
- * NOR_WRITE=1 is HW-proven (see `nortest` probe in main.c). */
+int nor_sfi_probe(uint32_t out[10]);  /* JEDEC/SR/read diagnostic (-1 when disabled) */
+/* Erase/program (pool range-checked). Return -1 when NOR_WRITE_ENABLE=0;
+ * still HW-pending (see `sfiprobe`/`nortest` probes in main.c). */
 int nor_sector_erase(uint32_t off);
 int nor_program(uint32_t off, const void *buf, uint32_t len);
 
