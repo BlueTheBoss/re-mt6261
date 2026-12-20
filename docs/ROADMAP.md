@@ -52,8 +52,8 @@ Unblocks every later phone feature and retires the 11.1k-line `ui_shell.c` maint
    - Extract reusable C widgets (`list_view` with lazy `get_row(i)`, `value_row`, `check_row`, `progress_bar`, `text_field`).
 5. **App / scene split:**
    - Define `scene_t { enter, leave, draw, key }` + app manifest table; split `ui_shell.c` incrementally (Settings, Files, Music, Alarm/Auth/Pomodoro, Games, Tools).
-6. **Logging & crash durability:**
-   - Module log levels + ring buffer flushed to SD on clean shutdown and post-crash boot (with build ID + task name).
+6. **Logging & crash durability:** ✅ done 2026-12-20
+   - Module log levels + ring buffer flushed to SD on clean shutdown and post-crash boot (with build ID + task name). ✅ (`loglevel` console command with per-tag overrides; the ring now lives in `.noinit` so lines survive a crash/reset; clean shutdown writes `LOG.TXT`, the boot after a crash writes `CRASH.TXT` with a `KOZO OS <hash> <date> reason= task=` header; host test `test-log`)
 
 ### Phase 2 — Persistent Record Store, Security & Phone Modes *(No Modem Needed)*
 1. **Versioned record store (`services/store.h/.c`):** fixed-size records, CRC/magic, schema version byte, migration callback per version, single-file export/import backup to SD.

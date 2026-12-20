@@ -32,6 +32,12 @@ History before this file started is recorded in `git log` and `docs/reports/`.
   labels as one line, for scripted simulator/device testing
   (`ui_app_debug_dump()`).
 - `.clang-format` matching the house style, and this changelog.
+- OS log severity levels (`os_log_lvl`, global + per-tag module
+  overrides, USB `loglevel` command) with a host test (`test-log`).
+- The OS-log ring now lives in `.noinit`, so lines survive a crash or
+  reset: clean shutdown flushes `LOG.TXT` to SD, the boot after a crash
+  flushes `CRASH.TXT`, both with a `KOZO OS <hash> <date> reason= task=`
+  header.
 
 ### Changed
 

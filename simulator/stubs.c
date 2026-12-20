@@ -582,3 +582,8 @@ const char *os_log_line(uint16_t idx_from_oldest)
     return "";
 }
 void os_log_dump_usb(void) { }
+int os_log_flush_sd(uint32_t dir_clus, const char *name, const char *reason, const char *task)
+{
+    (void)dir_clus; (void)name; (void)reason; (void)task;
+    return -1;
+}

@@ -1650,7 +1650,7 @@ static int usb_handle_line_v2(char *line) {
     }
     if (V2_IS("lgs")) {
         usb_printf("LOGSTAT cnt=%u cap=%u next=%u oldest=%u dropped=%u\n",
-                   (unsigned)os_log_count(), 64u,   /* OS_LOG_CAP */
+                   (unsigned)os_log_count(), (unsigned)OS_LOG_CAP,
                    (unsigned)os_log_seq_next(), (unsigned)os_log_oldest_seq(),
                    (unsigned)(os_log_seq_next() - os_log_count()));
         v2_end(cmd, 0);
@@ -1659,6 +1659,28 @@ static int usb_handle_line_v2(char *line) {
     if (V2_IS("lgc")) {
         os_log_clear();
         v2_end(cmd, 0);
+        return 1;
+    }
+    if (V2_IS("loglevel")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        uint32_t lvl;
+        if (ntok == 1) {
+            usb_printf("LOGLEVEL global=%u\n", (unsigned)os_log_level());
+        } else if (ntok == 2 && v2_parse_dec(tok[1], tlen[1], &lvl)) {
+            os_log_set_level((uint8_t)(lvl > 3u ? 3u : lvl));
+            usb_printf("LOGLEVEL global=%u\n", (unsigned)os_log_level());
+        } else if (ntok == 3 && v2_parse_dec(tok[2], tlen[2], &lvl)) {
+            os_log_set_module_level(tok[1], (uint8_t)(lvl > 3u ? 3u : lvl));
+            usb_printf("LOGLEVEL %s=%u\n", tok[1],
+                       (unsigned)os_log_module_level(tok[1]));
+        } else {
+            v2_err(cmd, "BADARG");
+            return 1;
+        }
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
         return 1;
     }
     if (V2_IS("sdinfo")) {
@@ -2890,6 +2912,11 @@ int main(void) {
 #ifndef RAM_SCHED_TEST
     bus_init();     /* static message bus + service registry */
     ui_app_init();  /* also registers the shell service on the bus */
+    /* The crash record cleared itself in main(); a retained OS-log ring
+     * from the crashed boot is still in .noinit -- flush it once. */
+    if (g_prev_crash_magic == 0xD341BAD1u && g_sd.mounted) {
+        (void)os_log_flush_sd(g_sd.root_clus, "CRASH.TXT", "crash", "MAIN");
+    }
     if (svc_init_all() != 0) {
         os_log("SVC", "service init failures at boot");
     }

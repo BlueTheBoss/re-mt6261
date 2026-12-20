@@ -69,12 +69,12 @@ RAM_SCHED_CFLAGS := $(CFLAGS) -DFLASH_BUILD -DRAM_SCHED_TEST -DENABLE_SCHEDULER 
 # that streams the LZMA preset-dict history buffer over USB. Not in `all`.
 DUMP_SRCS := boot/start.S hal/usb_serial.c dump_main.c
 
-.PHONY: all clean check check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings
+.PHONY: all clean check check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings test-log
 
 # One gate for CI and local use. The tests are listed explicitly (not via
 # a wildcard) so a renamed or skipped test fails loudly instead of
 # silently disappearing from the run.
-check: check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings
+check: check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings test-log
 
 HOSTCC ?= gcc
 # Host unit test for the LFN assembler (hal/fat_lfn.h) -- runs on the PC,
@@ -126,6 +126,13 @@ test-settings: | build
 	$(HOSTCC) -std=c99 -Wall -Wextra -I. tools/test_settings.c \
 		services/settings.c services/bus.c -o build/test_settings
 	./build/test_settings
+
+# Host unit test for the OS log (services/log.c): retention across a
+# simulated reset, levels, module overrides and the SD flush.
+test-log: | build
+	$(HOSTCC) -std=c99 -Wall -Wextra -I. -DFLASH_BUILD tools/test_log.c \
+		services/log.c -o build/test_log
+	./build/test_log
 
 all: check-layers build/fw_ram.bin build/fw_flash_gfh.bin
 

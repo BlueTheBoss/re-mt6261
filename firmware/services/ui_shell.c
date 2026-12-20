@@ -1209,6 +1209,11 @@ static void sys_do_reset(const char *reason)
 static void sys_power_off(const char *reason)
 {
     os_log("SYS", "power off (%s)", reason);
+    /* Flush the retained ring before power drops (skip on critically low
+     * battery: an SD write at that voltage is riskier than losing a log). */
+    if (g_sd.mounted && !ui_power_critical()) {
+        (void)os_log_flush_sd(g_sd.root_clus, "LOG.TXT", reason, "UI");
+    }
     svc_deinit_all();
     ui_power_clean_shutdown(); /* never returns */
 }
