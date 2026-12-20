@@ -270,8 +270,8 @@ int audio_wav_scan(sd_file_t *out, uint8_t max_out, uint8_t *from_audio_dir) {
     if (!g_sd.mounted) return -2;
 
     static sd_file_t tmp_dir[32] WAV_PSRAM_BSS;
+    static sd_file_t audio_dir WAV_PSRAM_BSS;
     uint32_t scan_clus = g_sd.root_clus;
-    sd_file_t audio_dir;
 
     if (sd_find_entry(g_sd.root_clus, "AUDIO", &audio_dir) == 0 && audio_dir.is_dir) {
         scan_clus = audio_dir.first_clus;

@@ -278,12 +278,14 @@ int sd_read_sector(uint32_t lba, uint8_t *buf512) {
     if (buf512 == NULL) return -2;
     if (g_sd.present != 1u) return -1;
     g_sd.sta = MSDC_STA;
-    /* PIO is the production path (HW-verified: mounted, files
-     * listed). The DMA variant below is PARKED: arming GDMA chan2
-     * made CMD17 time out at accept (CMDSTA bit1), while the same
-     * command succeeds via PIO. Suspect channel programming/layout
-     * (stride or CON value) — revisit with a GDMA register probe
-     * if DMA speed is ever needed. */
+    /* Use HW-verified GDMA ch2 (ctrl=0x0004001A, match=1 on MBR/VBR/root)
+     * once mounted for 4-byte-aligned buffers. Stays PIO during sd_init()
+     * (no recursion) and falls back to PIO on unaligned buffers or DMA error. */
+    if (g_sd.mounted == 1u && (((uintptr_t)buf512 & 3u) == 0u)) {
+        if (sd_read_sector_dma_ex(lba, buf512, SD_GDMA_CHAN, 0x0004001Au) == 0) {
+            return 0;
+        }
+    }
     return sd_read_sector_pio(lba, buf512);
 }
 
@@ -351,9 +353,10 @@ typedef int (*sd_dir_visit_fn)(const sd_file_t *f, void *ctx);
  * visit per entry. visit returns nonzero to stop (value propagated).
  * Returns 0 on a clean end of directory. */
 static int sd_dir_walk(uint32_t first_clus, sd_dir_visit_fn visit, void *ctx) {
+    static fat_lfn_t lfn __attribute__((section(".psram_bss"), aligned(4)));
+    static sd_file_t tmp __attribute__((section(".psram_bss"), aligned(4)));
     uint32_t clus = first_clus;
     uint8_t *sec = (uint8_t *)sd_scratch32;
-    fat_lfn_t lfn;
     fat_lfn_reset(&lfn);
 
     for (uint32_t hops = 0u; clus >= 2u && hops < SD_DIR_MAX_CLUSTERS; hops++) {
@@ -362,7 +365,6 @@ static int sd_dir_walk(uint32_t first_clus, sd_dir_visit_fn visit, void *ctx) {
         for (uint32_t s = 0u; s < g_sd.sec_per_clus; s++) {
             if (sd_read_sector(base_lba + s, sec) != 0) return -2;
             for (uint16_t off = 0u; off < 512u; off += 32u) {
-                sd_file_t tmp;
                 int rc = fat_parse_dirent(&sec[off], &tmp, &lfn);
                 if (rc < 0) return 0;
                 if (rc > 0) {
