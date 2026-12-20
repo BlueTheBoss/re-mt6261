@@ -32,6 +32,7 @@ void *memset(void *dst, int v, size_t n);
 #include "ui_input.h"
 #include "ui_power.h"
 #include "version.h"
+#include "services/bus.h"
 #include "hal/lcd.h"
 #include "hal/sd.h"
 #include "hal/audio.h"
@@ -1038,6 +1039,19 @@ static void apply_and_save(void)
     save_cfg();
     g_redraw = 1u;
 }
+
+/* Bus service: a settings change from anywhere (USB `set`, future
+ * radio/audio services) reapplies the live config. Runs on the UI task
+ * from bus_pump() in the main loops, so it may touch the LCD/audio. */
+static void shell_on_msg(const bus_msg_t *m)
+{
+    if (m->kind != BUS_CFG_CHANGED) return;
+    apply_cfg();
+    request_remount();
+    g_redraw = 1u;
+}
+
+static const svc_desc_t SHELL_SVC = { "shell", 0u, NULL, NULL, shell_on_msg };
 
 static uint8_t chime_on(void)
 {
@@ -11102,6 +11116,10 @@ void ui_app_init(void)
     g_prev_caret_phase = g_prev_blink;
     pomodoro_init(&g_pomo);
     alarm_load();
+    /* Register with the static service registry (bus.h); svc_init_all()
+     * runs from main() right after this. The simulator registers too but
+     * never pumps -- harmless. */
+    (void)svc_register(&SHELL_SVC, BUS_CH_CFG);
     g_inited = 1u;
 
     g_redraw = 1u;

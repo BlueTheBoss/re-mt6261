@@ -37,16 +37,16 @@ MuditaOS gives every `Service` its own thread with C++ heap messages and SQLite.
 
 ### Phase 1 — Static Message Bus, Services & Shell Split *(Highest Leverage)*
 Unblocks every later phone feature and retires the 11.1k-line `ui_shell.c` maintenance bottleneck.
-1. **Static message bus (`services/bus.h/.c`):**
-   - Fixed-size `bus_msg_t` from a static pool in `.psram_bss` (no heap).
-   - `svc_t { name, deps, init, deinit, on_msg }` static table, topological init order at boot, logged failure if any service fails init.
-   - Async unicast + channel bitmask multicast (documented bus rules in `docs/DESIGN.md`: short non-blocking handlers, no `delay_ms`).
+1. **Static message bus (`services/bus.h/.c`):** ✅ done 2026-12-20
+   - Fixed-size `bus_msg_t` from a static pool in `.psram_bss` (no heap). ✅
+   - `svc_t { name, deps, init, deinit, on_msg }` static table, topological init order at boot, logged failure if any service fails init. ✅
+   - Async unicast + channel bitmask multicast (documented bus rules in `docs/DESIGN.md`: short non-blocking handlers, no `delay_ms`). ✅ (bus rules documented in `bus.h`; DESIGN.md entry pending)
 2. **System manager & watchdog health:**
    - Single owner of boot/shutdown/reboot reasons calling each service's `deinit`.
    - Heartbeat kicks WDT only when all registered services report alive within their window.
    - Periodic task stack HWM + CPU load sampling into `os_log`.
-3. **Keyed Settings service:**
-   - Keep existing `sys_cfg_t` A/B CRC32 NOR storage; add keyed get/set API that broadcasts change notifications over the bus.
+3. **Keyed Settings service:** ✅ done 2026-12-20
+   - Keep existing `sys_cfg_t` A/B CRC32 NOR storage; add keyed get/set API that broadcasts change notifications over the bus. ✅ (`services/settings.h/.c`, USB `set`/`get`, shell subscribes on `BUS_CH_CFG`)
 4. **Popup / notification queue & reusable widgets:**
    - Priority popup queue with per-state filter (locked, charging, DND, future in-call).
    - Extract reusable C widgets (`list_view` with lazy `get_row(i)`, `value_row`, `check_row`, `progress_bar`, `text_field`).

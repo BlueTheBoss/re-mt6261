@@ -11,7 +11,17 @@ History before this file started is recorded in `git log` and `docs/reports/`.
 
 ### Added
 
-- `make -C firmware check` gate: layer-boundary check plus all six host tests,
+- Static message bus and cooperative service registry (`services/bus.h/.c`):
+  fixed-size messages from a PSRAM pool, channel multicast + unicast,
+  topological service init with logged failures, reverse-order deinit, and a
+  host test (`test-bus`). No locks: the kernel is cooperative.
+- Keyed settings service (`services/settings.h/.c`): get/set over `sys_cfg_t`
+  with UI-matched clamps, no-op on unchanged values, A/B NOR persistence, and
+  a `BUS_CH_CFG` change broadcast; host test (`test-settings`).
+- USB console `set <key> <value>` / `get <key>` commands; the shell subscribes
+  to `BUS_CH_CFG` and reapplies the config, so console changes take effect
+  live (verified in the simulator: theme 0 → 9 applied through the bus).
+- `make -C firmware check` gate: layer-boundary check plus all host tests,
   with the tests listed explicitly so a skipped test fails loudly.
 - GitHub Actions CI (`.github/workflows/ci.yml`): firmware build, host checks
   and simulator compile.

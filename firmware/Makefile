@@ -53,7 +53,7 @@ RAM_SRCS := boot/start.S hal/usb_serial.c hal/lcd.c hal/torch.c hal/nor.c main.c
 FLASH_SRCS := $(RAM_SRCS) \
               hal/pmu.c hal/headset.c \
               hal/keypad.c hal/i2c.c hal/btif.c hal/fm.c \
-              hal/sd.c hal/audio.c hal/audio_pcm.c hal/irq.c services/log.c services/lapdm.c \
+              hal/sd.c hal/audio.c hal/audio_pcm.c hal/irq.c services/log.c services/bus.c services/settings.c services/lapdm.c \
               services/audio_wav.c services/inflate.c services/img_dec.c \
               services/ui_core.c services/ui_input.c services/ui_power.c services/ui_shell.c \
               services/sha1.c services/auth2fa.c services/alarm.c services/pomodoro.c \
@@ -69,12 +69,12 @@ RAM_SCHED_CFLAGS := $(CFLAGS) -DFLASH_BUILD -DRAM_SCHED_TEST -DENABLE_SCHEDULER 
 # that streams the LZMA preset-dict history buffer over USB. Not in `all`.
 DUMP_SRCS := boot/start.S hal/usb_serial.c dump_main.c
 
-.PHONY: all clean check check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp
+.PHONY: all clean check check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings
 
 # One gate for CI and local use. The tests are listed explicitly (not via
 # a wildcard) so a renamed or skipped test fails loudly instead of
 # silently disappearing from the run.
-check: check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp
+check: check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings
 
 HOSTCC ?= gcc
 # Host unit test for the LFN assembler (hal/fat_lfn.h) -- runs on the PC,
@@ -112,6 +112,20 @@ test-totp: | build
 	$(HOSTCC) -std=c99 -Wall -Wextra -I. tools/test_totp.c \
 		services/sha1.c services/auth2fa.c -o build/test_totp
 	./build/test_totp
+
+# Host unit test for the static message bus + service registry
+# (services/bus.c).
+test-bus: | build
+	$(HOSTCC) -std=c99 -Wall -Wextra -I. tools/test_bus.c \
+		services/bus.c -o build/test_bus
+	./build/test_bus
+
+# Host unit test for the keyed settings service (services/settings.c);
+# ui_cfg()/sys_cfg_save() are stubbed by the test.
+test-settings: | build
+	$(HOSTCC) -std=c99 -Wall -Wextra -I. tools/test_settings.c \
+		services/settings.c services/bus.c -o build/test_settings
+	./build/test_settings
 
 all: check-layers build/fw_ram.bin build/fw_flash_gfh.bin
 

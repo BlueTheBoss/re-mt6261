@@ -24,6 +24,10 @@
 #endif
 #include "services/log.h"
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+#include "services/bus.h"
+#include "services/settings.h"
+#endif
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
 #include "services/ui_power.h"   /* KPLED ownership: ui_kpd_led_should_be_on() / ui_power_apply_kpd_led() */
 #endif
 
@@ -1070,6 +1074,36 @@ static int usb_handle_line_v2(char *line) {
             return 1;
         }
         usb_printf("UIDUMP %s\n", d);
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("set") || V2_IS("get")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        int is_set = V2_IS("set");
+        int key;
+        V2_NEED(is_set ? 3 : 2);
+        key = settings_key_by_name(tok[1]);
+        if (key < 0) {
+            v2_err(cmd, "BADKEY");
+            return 1;
+        }
+        if (is_set) {
+            uint32_t val;
+            if (!v2_parse_dec(tok[2], tlen[2], &val)) {
+                v2_err(cmd, "BADARG");
+                return 1;
+            }
+            (void)settings_set((uint16_t)key, val);
+            usb_printf("SET %s=%u saved=%u\n", settings_key_name((uint16_t)key),
+                       (unsigned)settings_get((uint16_t)key),
+                       (unsigned)(settings_last_save_ok() ? 1u : 0u));
+        } else {
+            usb_printf("GET %s=%u\n", settings_key_name((uint16_t)key),
+                       (unsigned)settings_get((uint16_t)key));
+        }
         v2_end(cmd, 0);
 #else
         v2_err(cmd, "UNAVAIL");
@@ -2854,7 +2888,11 @@ int main(void) {
     /* Boot splash, then homescreen (ui_app_init) */
 #if defined(FLASH_BUILD)
 #ifndef RAM_SCHED_TEST
-    ui_app_init();
+    bus_init();     /* static message bus + service registry */
+    ui_app_init();  /* also registers the shell service on the bus */
+    if (svc_init_all() != 0) {
+        os_log("SVC", "service init failures at boot");
+    }
     usb_service();
 #endif
     dbg_stage = 3u;
@@ -2954,6 +2992,7 @@ int main(void) {
             /* UI tick every iteration (stage 2): decimation lives inside
              * ui_app_tick/homescreen_tick; battery cadence unchanged. */
             ui_app_tick();
+            bus_pump(); /* cooperative service dispatch, UI task context */
 #endif
             if ((uint32_t)(now - last_hb) >= 500u * GPT4_TICKS_MS) {
                 last_hb = now;
@@ -3044,6 +3083,7 @@ static void vUITask(void *pvParameters) {
             ui_app_on_kpd(&ev);
         }
         ui_app_tick();   /* single LCD writer: UI-task context (stage 2) */
+        bus_pump();      /* cooperative service dispatch (services/bus.h) */
         TASK_LOOP_END();
         /* Always yield >= 1 tick if ui_app_tick() overran 10 ms so HB/BAT never starve. */
         if ((int32_t)((last_wake + pdMS_TO_TICKS(10u)) - xTaskGetTickCount()) <= 0) {
