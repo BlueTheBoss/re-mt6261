@@ -3026,16 +3026,36 @@ int main(void) {
  *  FreeRTOS Tasks
  * ======================================================================== */
 
-/* Heartbeat: 500 ms software tick (g_sw_tick/g_run_hb) + WDT kick. */
+/* Heartbeat: 500 ms software tick (g_sw_tick/g_run_hb) + WDT kick.
+ * The kick is gated on kernel watchdog health (no task wedged), so a
+ * hung task resets the device instead of being hidden by this task.
+ * Every 30 s it also samples per-task stack high-water marks and the
+ * activity counters into the OS log (~5 min of history in the ring). */
+#ifndef RAM_SCHED_TEST
+static kernel_task_info_t g_hb_infos[5] __attribute__((section(".psram_bss"), aligned(4)));
+#endif
 static void vHeartbeatTask(void *pvParameters) {
     (void)pvParameters;
     TickType_t last_wake = xTaskGetTickCount();
+    uint32_t wedged_logged = 0u;
+    uint16_t sample_div = 0u;
+    uint32_t prev_hb = 0u, prev_bat = 0u, prev_ui = 0u, prev_usb = 0u;
 #ifdef RAM_SCHED_TEST
     (void)last_wake;
 #endif
     for (;;) {
         TASK_LOOP_BEGIN();
+#ifdef RAM_SCHED_TEST
         wdt_kick();
+#else
+        if (kernel_watchdog_wedged() == 0u) {
+            wdt_kick();
+            wedged_logged = 0u;
+        } else if (wedged_logged == 0u) {
+            wedged_logged = 1u;
+            os_log("WD", "task wedged: WDT not kicked");
+        }
+#endif
         dbg_run_mask |= 1u;
         g_run_hb++;
         g_sw_tick++;
@@ -3043,6 +3063,24 @@ static void vHeartbeatTask(void *pvParameters) {
         kpled_on ^= 1u;
         PMU_KPLED_CON0 = kpled_on ? 3u : 0u;
 #endif
+        if (++sample_div >= 60u) { /* 60 x 500 ms = 30 s */
+            sample_div = 0u;
+#ifndef RAM_SCHED_TEST
+            uint32_t n = kernel_task_snapshot(g_hb_infos, 5u);
+            for (uint32_t i = 0u; i < n; i++) {
+                os_log("STK", "%s hwm=%u/%u", g_hb_infos[i].pcName,
+                       (unsigned)g_hb_infos[i].usStackHWMWords,
+                       (unsigned)g_hb_infos[i].usStackDepth);
+            }
+#endif
+            os_log("LOAD", "hb=%u bat=%u ui=%u usb=%u",
+                   (unsigned)(g_run_hb - prev_hb), (unsigned)(g_run_bat - prev_bat),
+                   (unsigned)(g_run_ui - prev_ui), (unsigned)(g_run_usb - prev_usb));
+            prev_hb = g_run_hb;
+            prev_bat = g_run_bat;
+            prev_ui = g_run_ui;
+            prev_usb = g_run_usb;
+        }
         TASK_LOOP_END();
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(500u));
     }

@@ -32,3 +32,14 @@ History before this file started is recorded in `git log` and `docs/reports/`.
   labels as one line, for scripted simulator/device testing
   (`ui_app_debug_dump()`).
 - `.clang-format` matching the house style, and this changelog.
+
+### Changed
+
+- Watchdog feeding is now gated on kernel watchdog health: the heartbeat
+  task stops kicking the WDT while any task is wedged, so a hung task
+  resets the device instead of being hidden. The heartbeat also samples
+  per-task stack high-water marks and activity counters into the OS log
+  every 30 s.
+- Shutdown and reboot have single owners (`sys_power_off`/`sys_do_reset`
+  in the shell): every exit path logs its reason and deinits the service
+  registry in reverse init order first.

@@ -93,6 +93,8 @@ uint32_t kernel_task_snapshot(kernel_task_info_t *out, uint32_t max);
 void xTaskSetLoopBudgetByName(const char *pcName, uint32_t ulBudgetGPT4Ticks);
 uint32_t kernel_watchdog_trips(void);
 uint32_t kernel_watchdog_health(uint32_t *out_tick, uint32_t *out_gpt4, uint32_t *out_tcb);
+uint8_t kernel_watchdog_wedged(void);
+
 extern volatile tskTCB *volatile pxCurrentTCB;
 
 /* Per-loop instrumentation: call BEGIN at loop top, END before delay.

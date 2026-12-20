@@ -529,6 +529,17 @@ uint32_t kernel_watchdog_health(uint32_t *out_tick, uint32_t *out_gpt4, uint32_t
     if (out_tcb) *out_tcb = (uint32_t)(uintptr_t)wd_health.tcb;
     return wd_health.trips;
 }
+
+/* True while any task is latched as wedged (loop-mark age over
+ * budget*1.5). The latch clears on that task's next TASK_LOOP_BEGIN, so
+ * a slow but progressing task stops reporting wedged as soon as it
+ * moves again. The heartbeat task gates the WDT kick on this. */
+uint8_t kernel_watchdog_wedged(void) {
+    for (uint8_t i = 0u; i < ucRegistryCount; i++) {
+        if (apxRegistry[i]->ulWDTripped != 0u) return 1u;
+    }
+    return 0u;
+}
 #endif
 
 #ifndef RAM_SCHED_TEST

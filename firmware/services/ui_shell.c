@@ -1194,6 +1194,25 @@ static void sys_reset(void)
     for (;;) { g_reset_sink++; }
 }
 
+/* Single owners of the final reset/power-off sequences: log the reason,
+ * deinit the service registry (reverse init order), then hand over.
+ * Both tail functions never return. Requests that must wait for the
+ * fade animation (begin_shutdown/begin_bootloader_reboot) still reach
+ * these through the deferred checks in ui_app_tick. */
+static void sys_do_reset(const char *reason)
+{
+    os_log("SYS", "reset (%s)", reason);
+    svc_deinit_all();
+    sys_reset();
+}
+
+static void sys_power_off(const char *reason)
+{
+    os_log("SYS", "power off (%s)", reason);
+    svc_deinit_all();
+    ui_power_clean_shutdown(); /* never returns */
+}
+
 static void begin_shutdown(uint32_t now, uint8_t low_power)
 {
     if (g_pend_shutdown) return;
@@ -10176,7 +10195,7 @@ static void key_power_menu(ui_key_t key, ui_key_ev_t ev, uint32_t now)
             begin_shutdown(now, 0u);
             break;
         case 1: /* Reboot */
-            sys_reset();
+            sys_do_reset("menu");
             break;
         case 2: /* Lock Keys */
             ui_power_set_locked(true);
@@ -10544,7 +10563,7 @@ static void tick_periodic(uint32_t now)
                 } else if ((uint32_t)(now - g_charge_since_unplug_ms) >= 2000u &&
                            bat_filt() < ui_offcharge_exit_mv()) {
                     ui_backlight_fade_to(0u, 250u);
-                    ui_power_clean_shutdown(); /* never returns */
+                    sys_power_off("offcharge"); /* never returns */
                 }
             } else {
                 g_charge_unplug_armed = 0u;
@@ -10972,12 +10991,12 @@ static void tick_timers(uint32_t now)
         prev_deck = da;
     }
     if (g_pend_shutdown && (int32_t)(now - g_shutdown_at) >= 0) {
-        ui_power_clean_shutdown(); /* never returns */
+        sys_power_off(g_shutdown_low ? "lowbat" : "menu");
         g_pend_shutdown = 0u;      /* defensive: peer returned */
         g_redraw = 1u;
     }
     if (g_pend_reboot && (int32_t)(now - g_reboot_at) >= 0) {
-        sys_reset();
+        sys_do_reset("bootloader");
     }
     if (g_flash_until != 0u && (int32_t)(now - g_flash_until) >= 0) {
         g_flash_until = 0u;

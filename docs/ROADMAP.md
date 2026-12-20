@@ -41,10 +41,10 @@ Unblocks every later phone feature and retires the 11.1k-line `ui_shell.c` maint
    - Fixed-size `bus_msg_t` from a static pool in `.psram_bss` (no heap). ✅
    - `svc_t { name, deps, init, deinit, on_msg }` static table, topological init order at boot, logged failure if any service fails init. ✅
    - Async unicast + channel bitmask multicast (documented bus rules in `docs/DESIGN.md`: short non-blocking handlers, no `delay_ms`). ✅ (bus rules documented in `bus.h`; DESIGN.md entry pending)
-2. **System manager & watchdog health:**
-   - Single owner of boot/shutdown/reboot reasons calling each service's `deinit`.
-   - Heartbeat kicks WDT only when all registered services report alive within their window.
-   - Periodic task stack HWM + CPU load sampling into `os_log`.
+2. **System manager & watchdog health:** ✅ done 2026-12-20
+   - Single owner of boot/shutdown/reboot reasons calling each service's `deinit`. ✅ (`sys_power_off()`/`sys_do_reset()` in `ui_shell.c` funnel every exit path through `svc_deinit_all()`; reasons are logged)
+   - Heartbeat kicks WDT only when all registered services report alive within their window. ✅ adapted: gated on the kernel's per-task loop-age watchdog (`kernel_watchdog_wedged()`), which measures actual task liveness instead of self-reports (all services run on the UI task in the cooperative model).
+   - Periodic task stack HWM + CPU load sampling into `os_log`. ✅ every 30 s (`STK` per-task HWM, `LOAD` activity counters).
 3. **Keyed Settings service:** ✅ done 2026-12-20
    - Keep existing `sys_cfg_t` A/B CRC32 NOR storage; add keyed get/set API that broadcasts change notifications over the bus. ✅ (`services/settings.h/.c`, USB `set`/`get`, shell subscribes on `BUS_CH_CFG`)
 4. **Popup / notification queue & reusable widgets:**
