@@ -12,7 +12,14 @@ LD_RWX_FLAG := $(shell $(LD) --help 2>/dev/null | grep -q -- '--no-warn-rwx-segm
 # PMIC register bashing), which matters for battery-only boot where voltage
 # sags during these operations.  Sources include their layer explicitly
 # ("hal/lcd.h"), so the only include root is the firmware directory itself.
-CFLAGS  := -march=armv5te -mthumb -mthumb-interwork -Os -flto -Wall -Wextra -ffreestanding -nostdlib -fno-builtin -I. -Ikernel/include
+# Build identity shown by `ver`, the About screen and the boot splash
+# (version.h supplies fallbacks for host builds). --short=7 keeps the
+# About value a fixed width; override on the command line to reproduce
+# an old build: make GIT_HASH=abc1234 BUILD_DATE=2026-12-20
+GIT_HASH   ?= $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
+BUILD_DATE ?= $(shell date -u +%Y-%m-%d)
+VER_DEFS   := -DGIT_HASH='"$(GIT_HASH)"' -DBUILD_DATE='"$(BUILD_DATE)"'
+CFLAGS  := -march=armv5te -mthumb -mthumb-interwork -Os -flto -Wall -Wextra -ffreestanding -nostdlib -fno-builtin -I. -Ikernel/include $(VER_DEFS)
 # SFI NOR write driver. Its code runs from PSRAM (.psram_text), so
 # NOR_WRITE=1 costs no SRAM. Enabled by default so settings persist
 # (ui_power A/B slots); writes stay pool-range-checked, and a failed
@@ -62,7 +69,12 @@ RAM_SCHED_CFLAGS := $(CFLAGS) -DFLASH_BUILD -DRAM_SCHED_TEST -DENABLE_SCHEDULER 
 # that streams the LZMA preset-dict history buffer over USB. Not in `all`.
 DUMP_SRCS := boot/start.S hal/usb_serial.c dump_main.c
 
-.PHONY: all clean check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp
+.PHONY: all clean check check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp
+
+# One gate for CI and local use. The tests are listed explicitly (not via
+# a wildcard) so a renamed or skipped test fails loudly instead of
+# silently disappearing from the run.
+check: check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp
 
 HOSTCC ?= gcc
 # Host unit test for the LFN assembler (hal/fat_lfn.h) -- runs on the PC,

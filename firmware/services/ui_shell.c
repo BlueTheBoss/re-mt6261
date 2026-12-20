@@ -31,6 +31,7 @@ void *memset(void *dst, int v, size_t n);
 #include "ui_core.h"
 #include "ui_input.h"
 #include "ui_power.h"
+#include "version.h"
 #include "hal/lcd.h"
 #include "hal/sd.h"
 #include "hal/audio.h"
@@ -2878,7 +2879,9 @@ static void draw_about(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     ui_fill_rect(10, (int16_t)(y + 9), 108, 1, th->border); y += 11;
     tel_cell(10, y, "OS", "KŌZŌ OS", th->accent2, th->fg, 108);
     ui_fill_rect(10, (int16_t)(y + 9), 108, 1, th->border); y += 11;
-    tel_cell(10, y, "BUILD", __DATE__, th->accent2, th->fg, 108);
+    /* Date + short hash: MICRO advances 6 px, so 18 chars fill the
+     * 108 px value column exactly ("YYYY-MM-DD" + space + 7 hex). */
+    tel_cell(10, y, "BUILD", BUILD_DATE " " GIT_HASH, th->accent2, th->fg, 108);
     ui_fill_rect(10, (int16_t)(y + 9), 108, 1, th->border); y += 11;
     fmt_u32(buf, (uint8_t)sizeof(buf), bat_filt());
     scat(buf, (uint8_t)sizeof(buf), "MV");
@@ -9320,6 +9323,7 @@ static void draw_boot_screen(uint32_t now, const ui_theme_t *th)
 
     if (pctv > 100u) pctv = 100u;
     txt(8, 18, FONT_MICRO, "KŌZŌ OS", th->accent2, 60);
+    txt_right(118, 18, FONT_MICRO, GIT_HASH, th->muted, 60);
     ui_fill_rect(8, 28, 112, 1, th->border);
     y = 36;
     for (i = 0u; i < 5u; i++) {
@@ -9349,6 +9353,7 @@ static void draw_boot_screen(uint32_t now, const ui_theme_t *th)
     ui_draw_seg_bar(8, (int16_t)(y + 2), 112, 2,
                     (uint8_t)((pctv * 18u) / 100u), 18, th->accent, th->border);
     ui_fill_rect(8, (int16_t)(y + 8), 5, 8, th->accent);
+    txt(8, 132, FONT_MICRO, BUILD_DATE, th->muted, 60);
     txt_right(118, 132, FONT_MICRO, "ARMEVOX", th->muted, 60);
 }
 
@@ -11155,6 +11160,91 @@ void ui_app_on_kpd(const struct kpd_event *ev)
     now = gpt4_now_ms();
     ui_input_feed(ev, now);
     drain_keys(now);
+}
+
+/* ------------------------------------------------------------------ */
+/* DEBUG DUMP (uidump)                                                */
+/* ------------------------------------------------------------------ */
+
+/* Scene names in enum order (SCENE_* above); the dump below indexes
+ * them by stack-slot id. */
+static const char *const SCENE_NAMES[SCENE_COUNT] = {
+    "HOME", "LAUNCHER", "SETTINGS", "FILES", "HEX", "SIGNAL",
+    "STOPWATCH", "ABOUT", "TEXT", "CALC", "COUNTDOWN", "CALENDAR",
+    "READER", "MONITOR", "LAB", "TORCHTOOLS", "SNAKE", "SIMON",
+    "MUSIC", "IMAGE", "THEME", "ALARM", "ALARM_EDIT", "AUTH",
+    "AUTH_IMPORT", "AUTH_DETAIL", "POMODORO", "DIAG", "CONTROLS"
+};
+
+/* Composed uidump line. PSRAM: the USB task has ~84 B of stack
+ * headroom, so the dump cannot be formatted into a caller buffer. */
+static char g_dump_buf[192] __attribute__((section(".psram_bss"), aligned(4)));
+
+static void dump_u32(uint32_t v)
+{
+    char tmp[11];
+    fmt_u32(tmp, (uint8_t)sizeof(tmp), v);
+    scat(g_dump_buf, (uint8_t)sizeof(g_dump_buf), tmp);
+}
+
+/* Window of 6 setting rows around `cursor`, focused row marked '>'. */
+static void dump_set_window(const set_row_t *rows, uint16_t n, uint8_t cursor)
+{
+    uint16_t first = (cursor > 2u) ? (uint16_t)(cursor - 2u) : 0u;
+    uint16_t last = (uint16_t)(first + 6u);
+    if (last > n) last = n;
+    scat(g_dump_buf, (uint8_t)sizeof(g_dump_buf), " focus=");
+    scat(g_dump_buf, (uint8_t)sizeof(g_dump_buf), rows[cursor].label);
+    scat(g_dump_buf, (uint8_t)sizeof(g_dump_buf), " rows=");
+    for (uint16_t r = first; r < last; r++) {
+        if (r != first) scat(g_dump_buf, (uint8_t)sizeof(g_dump_buf), "|");
+        if (r == cursor) scat(g_dump_buf, (uint8_t)sizeof(g_dump_buf), ">");
+        scat(g_dump_buf, (uint8_t)sizeof(g_dump_buf), rows[r].label);
+    }
+}
+
+const char *ui_app_debug_dump(void)
+{
+    stack_slot_t *s;
+    uint8_t cap = (uint8_t)sizeof(g_dump_buf);
+    uint8_t i;
+
+    if (!g_inited) return NULL;
+    g_dump_buf[0] = '\0';
+    s = top_slot();
+
+    scat(g_dump_buf, cap, "depth=");
+    dump_u32(g_depth);
+    scat(g_dump_buf, cap, " stack=");
+    for (i = 0u; i < g_depth; i++) {
+        if (i != 0u) scat(g_dump_buf, cap, ">");
+        scat(g_dump_buf, cap, SCENE_NAMES[g_stack[i].id]);
+    }
+    scat(g_dump_buf, cap, " cur=");
+    dump_u32(s->cursor);
+    scat(g_dump_buf, cap, " scr=");
+    dump_u32(s->scroll);
+    scat(g_dump_buf, cap, " page=");
+    dump_u32(s->page);
+
+    if (top_id() == SCENE_SETTINGS && s->cursor < SET_ROW_COUNT) {
+        dump_set_window(SET_ROWS, SET_ROW_COUNT, s->cursor);
+    } else if (top_id() == SCENE_DIAG && s->cursor < DIAG_ROW_COUNT) {
+        dump_set_window(DIAG_ROWS, DIAG_ROW_COUNT, s->cursor);
+    } else if (top_id() == SCENE_LAUNCHER && s->cursor < APP_COUNT) {
+        uint16_t first = (s->cursor > 2u) ? (uint16_t)(s->cursor - 2u) : 0u;
+        uint16_t last = (uint16_t)(first + 6u);
+        if (last > APP_COUNT) last = APP_COUNT;
+        scat(g_dump_buf, cap, " focus=");
+        scat(g_dump_buf, cap, APPS[s->cursor].name);
+        scat(g_dump_buf, cap, " rows=");
+        for (uint16_t r = first; r < last; r++) {
+            if (r != first) scat(g_dump_buf, cap, "|");
+            if (r == s->cursor) scat(g_dump_buf, cap, ">");
+            scat(g_dump_buf, cap, APPS[r].name);
+        }
+    }
+    return g_dump_buf;
 }
 
 #ifdef UI_HOST_SIM

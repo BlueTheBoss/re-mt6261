@@ -37,6 +37,9 @@ make -C firmware build/fw_ram_sched.bin build/fw_superloop_gfh.bin build/fw_dump
 #     FTL/FAT12 reader against the real dump.bin
 make -C firmware test-lfn test-cfg test-ftl
 
+# 2c. One gate for CI/local: layer check + all host tests (same as CI)
+make -C firmware check
+
 # 3. Host UI simulator (compiles UI C sources + renders the full scenario set, incl. Alarm/Authenticator/Pomodoro shots, & contact sheet)
 make -C simulator clean run
 

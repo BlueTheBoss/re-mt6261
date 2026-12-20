@@ -1,0 +1,16 @@
+# House style for the firmware and simulator C sources (LLVM base).
+# Existing files are hand-formatted: run clang-format on new code or on
+# the ranges you touch, not on whole files.
+BasedOnStyle: LLVM
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 100
+PointerAlignment: Right
+SpaceAfterCStyleCast: false
+BreakBeforeBraces: Attach
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortLoopsOnASingleLine: false
+IndentCaseLabels: false
+SortIncludes: false

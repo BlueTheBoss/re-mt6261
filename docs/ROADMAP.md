@@ -28,12 +28,12 @@ MuditaOS gives every `Service` its own thread with C++ heap messages and SQLite.
 
 ## Phased Plan
 
-### Phase 0 — Zero-Risk Tooling & Hygiene (No HW Blocker)
-- Add a single `make -C firmware check` target running `check_layers.py` and all 6 host tests (explicit list so skipped tests fail loudly).
-- Add GitHub Actions CI: build `fw_ram.bin` + `fw_flash_gfh.bin`, run `make check`, compile `simulator`.
-- Embed git commit hash + build date in `ver`, About screen, and boot log banner.
-- Add `.clang-format` and a `CHANGELOG.md` going forward.
-- Add a lightweight USB `uidump` command (current scene + focused row + labels) for scripted simulator/device testing (`pytest` over `lava_dbg.py`).
+### Phase 0 — Zero-Risk Tooling & Hygiene (No HW Blocker) ✅ done 2026-12-20
+- ✅ `make -C firmware check` target runs `check_layers.py` and all 6 host tests (explicit list so skipped tests fail loudly).
+- ✅ GitHub Actions CI (`.github/workflows/ci.yml`): build `fw_ram.bin` + `fw_flash_gfh.bin`, run `make check`, compile `simulator`.
+- ✅ Git commit hash + build date embedded in `ver`, About screen, and boot splash (`firmware/version.h`).
+- ✅ `.clang-format` and `CHANGELOG.md` added.
+- ✅ Lightweight USB `uidump` command (scene stack + focused row + visible labels) for scripted testing (`ui_app_debug_dump()`).
 
 ### Phase 1 — Static Message Bus, Services & Shell Split *(Highest Leverage)*
 Unblocks every later phone feature and retires the 11.1k-line `ui_shell.c` maintenance bottleneck.

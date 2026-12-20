@@ -1,4 +1,5 @@
 #include "hal/mt6261.h"
+#include "version.h"
 #include "hal/lcd.h"
 #include "hal/usb_serial.h"
 #include "hal/irq.h"
@@ -1053,12 +1054,26 @@ static int usb_handle_line_v2(char *line) {
 #define V2_NEED(n) do { if (ntok < (n)) { v2_err(cmd, "BADARG"); return 1; } } while (0)
 
     if (V2_IS("ver")) {
-        usb_printf("VER proto=2 fw=lava-a3 caps=MEM,REG,SYS,LOG"
+        usb_printf("VER proto=2 fw=lava-a3 hash=" GIT_HASH " built=" BUILD_DATE " caps=MEM,REG,SYS,LOG"
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
                    ",SD,I2C,FM,BT,AUD,IO"
 #endif
                    "\n");
         v2_end(cmd, 0);
+        return 1;
+    }
+    if (V2_IS("uidump")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        const char *d = ui_app_debug_dump();
+        if (d == NULL) {
+            v2_err(cmd, "NOUI");
+            return 1;
+        }
+        usb_printf("UIDUMP %s\n", d);
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
         return 1;
     }
     if (V2_IS("tick")) {
