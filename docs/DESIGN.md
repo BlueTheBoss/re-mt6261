@@ -23,12 +23,44 @@ docs pass; parallel agents were still editing `ui_shell.c` and
 | `alarm.h/.c` | Alarm entries + next-fire computation (pure logic, host-testable; see §Alarm) |
 | `auth2fa.h/.c`, `sha1.h/.c` | TOTP authenticator entries: base32 decode, RFC 4226 HOTP / RFC 6238 TOTP (SHA-1, 30 s step, 6 digits) over hand-rolled SHA-1/HMAC (see §Authenticator) |
 | `pomodoro.h/.c` | Pomodoro phase machine (pure logic, caller-supplied ms clock; see §Pomodoro) |
+| `bus.h/.c` | Static message bus + cooperative service registry: fixed-size PSRAM message pool, channel multicast/unicast, topological service init/deinit (§Message bus below) |
+| `settings.h/.c` | Keyed get/set over `sys_cfg_t` with UI-matched clamps, A/B NOR persistence and `BUS_CH_CFG` change broadcasts |
 | `firmware/tools/gen_font.py` | Host-only generator that rasterizes JetBrains Mono Bold into the `font_micro`/`font_body`/`font_hero` tables in `ui_core.c` — regenerate, never hand-edit the tables |
 
 Rules honored in the UI files: zero `float`/`double`, zero
 `malloc`/`free`, zero `delay_ms()` in UI paths (grep-checked
 2026-12-14), idle draw rate 0 FPS (redraw only on state/animation
 change; unchanged recompositions skip the LCD bus via the diff flush).
+
+## Message bus & services
+
+`services/bus.h` is the in-firmware replacement for MuditaOS-style
+service threads: MT6261 has 4,608 B of FreeRTOS heap and a
+cooperative scheduler, so there are no per-service threads and no
+heap messages.
+
+- **Messages** are fixed 12-byte `bus_msg_t` records from a static
+  16-slot pool in `.psram_bss`. `ch` is a channel bitmask
+  (`BUS_CH_CFG/UI/POWER/AUDIO/LOG/NOTE`), `to` selects unicast
+  (`BUS_TO_ANY` = multicast by channel), `kind` is per-channel, and
+  `a`/`b` carry the payload.
+- **Services** are static `svc_desc_t` entries (`name`, `deps`
+  bitmask, `init`, `deinit`, `on_msg`) registered by the composition
+  root (`main.c`) and initialized in topological order; a failed init
+  is logged and its dependents are skipped. Deinit runs in reverse
+  init order.
+- **Dispatch:** `bus_pump()` on the UI task drains the pool. A pump is
+  bounded to the messages queued when it starts, so a handler that
+  republishes cannot spin the loop.
+- **Rules:** handlers are short and non-blocking (no `delay_ms`, no
+  SD/USB I/O, no nested pump); they run on the UI task stack, so they
+  may touch the LCD/audio APIs. Never publish from an ISR. The kernel
+  is cooperative, so publish/pump need no locks.
+- **First user:** the keyed settings service. `settings_set()` clamps
+  to the Settings-UI range, skips unchanged values, persists through
+  the A/B NOR slots and broadcasts `BUS_CFG_CHANGED` (a = key,
+  b = value); the shell subscribes and reapplies the config, which
+  also makes the USB `set`/`get` commands live.
 
 ## Look & motion (as implemented)
 

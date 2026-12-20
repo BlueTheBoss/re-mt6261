@@ -48,6 +48,11 @@ python3 lava_flasher.py
 
 # 5. Live USB v2 debug console (after booting custom firmware)
 python3 lava_dbg.py diag
+
+# 6. Scripted state checks / live config (v2 console; `raw` sends any line)
+python3 lava_dbg.py raw uidump        # scene stack + focused row + visible labels
+python3 lava_dbg.py raw set theme 3   # clamped, persisted, applied over the bus
+python3 lava_dbg.py raw get theme
 ```
 
 | Build Artifact | Target / Purpose |
