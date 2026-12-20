@@ -33,6 +33,8 @@ void *memset(void *dst, int v, size_t n);
 #include "ui_power.h"
 #include "version.h"
 #include "services/bus.h"
+#include "services/scene.h"
+#include "services/ui_internal.h"
 #include "hal/lcd.h"
 #include "hal/sd.h"
 #include "hal/audio.h"
@@ -158,22 +160,57 @@ static void txt_right(int16_t xr, int16_t y, uint8_t font, const char *s,
     txt(x, y, font, s, col, max_w);
 }
 
+/* ------------------------------------------------------------------ */
+/* ui_internal.h: the seam app modules (apps/) may use. Thin wrappers  */
+/* over the statics above -- no new behaviour.                         */
+/* ------------------------------------------------------------------ */
+
+void ui_txt(int16_t x, int16_t y, uint8_t font, const char *s,
+            uint16_t col, int16_t max_w)
+{
+    txt(x, y, font, s, col, max_w);
+}
+
+void ui_txt_cx(int16_t cx, int16_t y, uint8_t font, const char *s,
+               uint16_t col, int16_t max_w)
+{
+    txt_cx(cx, y, font, s, col, max_w);
+}
+
+void ui_txt_right(int16_t xr, int16_t y, uint8_t font, const char *s,
+                  uint16_t col, int16_t max_w)
+{
+    txt_right(xr, y, font, s, col, max_w);
+}
+
+uint8_t ui_fmt_u32(char *dst, uint8_t cap, uint32_t v)
+{
+    return fmt_u32(dst, cap, v);
+}
+
+void ui_scopy(char *dst, uint8_t cap, const char *src)
+{
+    scopy(dst, cap, src);
+}
+
+void ui_scat(char *dst, uint8_t cap, const char *src)
+{
+    scat(dst, cap, src);
+}
+
+uint8_t ui_slen(const char *s)
+{
+    return slen(s);
+}
+
 
 /* ------------------------------------------------------------------ */
 /* Scene stack                                                        */
 /* ------------------------------------------------------------------ */
 
-enum {
-    SCENE_HOME = 0, SCENE_LAUNCHER, SCENE_SETTINGS, SCENE_FILES,
-    SCENE_HEX, SCENE_SIGNAL, SCENE_STOPWATCH, SCENE_ABOUT, SCENE_TEXT,
-    SCENE_CALC, SCENE_COUNTDOWN, SCENE_CALENDAR, SCENE_READER, SCENE_MONITOR,
-    SCENE_LAB, SCENE_TORCHTOOLS, SCENE_SNAKE, SCENE_SIMON, SCENE_MUSIC,
-    SCENE_IMAGE, SCENE_THEME,
-    SCENE_ALARM, SCENE_ALARM_EDIT, SCENE_AUTH, SCENE_AUTH_IMPORT,
-    SCENE_AUTH_DETAIL, SCENE_POMODORO,
-    SCENE_DIAG, SCENE_CONTROLS,
-    SCENE_COUNT
-};
+/* Scene ids and the app/scene contract live in services/scene.h;
+ * app modules (apps/) register there and the dispatch below consults
+ * the registry before its own switch. */
 
 #define STACK_MAX 8u
 
@@ -193,6 +230,13 @@ static uint8_t g_depth = 1u;
 static const ui_theme_t *th_cur(void) { return ui_theme_cur(); }
 static stack_slot_t *top_slot(void) { return &g_stack[g_depth - 1u]; }
 static uint8_t top_id(void) { return g_stack[g_depth - 1u].id; }
+
+/* App-scene seam (services/scene.h): a registered app handles its scene
+ * before the shell's own switch. NULL for shell-owned scenes. */
+static const scene_ops_t *top_app(void)
+{
+    return scene_find(top_id());
+}
 
 /* forward declarations */
 static void draw_scene(uint32_t now);
@@ -230,6 +274,12 @@ void ui_flush_yield_hook(void)
 
 /* redraw request (tick coalesces at 16 ms while animating) */
 static uint8_t g_redraw = 1u;
+
+/* ui_internal.h: apps request a redraw instead of touching g_redraw. */
+void ui_request_redraw(void)
+{
+    g_redraw = 1u;
+}
 /* Key-frame immediacy: set by drain_keys on any handled event so
  * the next ui_app_tick draws at once (bypassing the 16 ms gate);
  * cleared in draw_frame when a frame happens. */
@@ -5851,603 +5901,6 @@ const uint8_t ICON_CALC[32] = {
     0x10,0x08, 0x1F,0xF8, 0x00,0x00, 0x00,0x00
 };
 
-#define CALC_LIMIT   999999
-#define CALC_F_EDIT  0x01u /* entry[] is being typed (not a result) */
-#define CALC_F_JUSTEQ 0x02u /* showing an '=' result (repeat armed) */
-#define CALC_F_PCT   0x04u /* last action was '#': note PCT in expr */
-#define CALC_F_ERRDIV 0x08u /* error latched: division by zero */
-#define CALC_F_ERROVF 0x10u /* error latched: overflow */
-
-typedef struct {
-    int32_t  acc;        /* left operand, or last result when shown */
-    int32_t  left;       /* 'a' in the displayed "a op b =" after '=' */
-    int32_t  last_opnd;  /* 'b' of the last '=' (repeat-last-op) */
-    uint32_t change_ms;  /* last display change / error start (ms) */
-    char     entry[8];   /* "-123456": sign + up to 6 digits + NUL */
-    uint8_t  op;         /* pending operator ASCII, 0 = none */
-    uint8_t  last_op;    /* operator of the last '=' for repeat */
-    uint8_t  flags;      /* CALC_F_* bits */
-} calc_state_t;
-
-/* SRAM .bss on purpose (not .psram_bss): the struct is 28 B padded,
- * and .bss is zeroed by start.S before main, so the all-zero state is
- * a safe known state (entry[0] == 0 is the lazy-init guard used at
- * the top of draw_calc/key_calc). A .psram_bss struct would be
- * NOLOAD garbage with no trustworthy first-read flag, and an SRAM
- * init flag would cost as much as it saves at this size. This is
- * well inside the 1024 B SRAM margin; calc_reset() (called from
- * on_scene_enter by the integrator) sets the canonical state. */
-/* PSRAM (integrator): 28 B here buys back SVC margin; entry is
- * only read after calc_reset() in on_scene_enter, and the lazy
- * guards re-reset on the zero byte. SRAM magic gates first use
- * exactly like Input Lab (g_lab_magic_sram pattern). */
-static calc_state_t g_calc __attribute__((section(".psram_bss"), aligned(4)));
-static uint32_t g_calc_magic_sram = 0u;
-
-static void calc_reset(void)
-{
-    memset(&g_calc, 0, sizeof(g_calc));
-    g_calc.entry[0] = '0';
-    g_calc.flags = CALC_F_EDIT;
-    g_calc_magic_sram = 0x43414C43u; /* "CALC" */
-}
-
-static uint8_t calc_fmt_i32(char *dst, uint8_t cap, int32_t v)
-{
-    uint8_t n = 0u;
-    uint32_t mag;
-    if (dst == NULL || cap == 0u) return 0u;
-    if (v < 0) {
-        if (cap > 1u) dst[n++] = '-';
-        mag = (uint32_t)(-(v + 1)) + 1u;
-    } else {
-        mag = (uint32_t)v;
-    }
-    n = (uint8_t)(n + fmt_u32(dst + n, (uint8_t)(cap - n), mag));
-    return n;
-}
-
-static void calc_set_entry_i32(int32_t v)
-{
-    calc_fmt_i32(g_calc.entry, (uint8_t)sizeof(g_calc.entry), v);
-}
-
-/* entry invariant: digits only after an optional '-'; ""/"-" parse 0 */
-static int32_t calc_parse_entry(const char *s)
-{
-    int32_t v = 0;
-    uint8_t neg = 0u, i = 0u;
-    if (s == NULL) return 0;
-    if (s[0] == '-') { neg = 1u; i = 1u; }
-    while (s[i] >= '0' && s[i] <= '9') {
-        v = (int32_t)(v * 10 + (s[i] - '0'));
-        i++;
-    }
-    return neg ? (int32_t)-v : v;
-}
-
-static uint8_t calc_digit_count(const char *s)
-{
-    uint8_t n = 0u, i = 0u;
-    if (s == NULL) return 0u;
-    while (s[i] != '\0') {
-        if (s[i] >= '0' && s[i] <= '9') n++;
-        i++;
-    }
-    return n;
-}
-
-/* MICRO/BODY have no multiply/divide glyphs (non-ASCII falls back to
- * '?'), so multiply is shown as 'X' and divide as '/' everywhere. */
-static char calc_op_char(uint8_t op)
-{
-    return (op == (uint8_t)'*') ? 'X' : (char)op;
-}
-
-/* Returns 0 ok, 1 div-by-zero, 2 overflow. Inputs are bounded to
- * +/-CALC_LIMIT by the entry clamp and this range check, so the
- * multiply is pre-checked by division and cannot wrap int32. */
-static uint8_t calc_apply(uint8_t op, int32_t a, int32_t b, int32_t *out)
-{
-    int32_t r;
-    if (op == (uint8_t)'+') {
-        r = a + b;
-    } else if (op == (uint8_t)'-') {
-        r = a - b;
-    } else if (op == (uint8_t)'*') {
-        int32_t aa = (a < 0) ? (int32_t)-a : a;
-        int32_t bb = (b < 0) ? (int32_t)-b : b;
-        if (aa != 0 && bb > CALC_LIMIT / aa) return 2u;
-        r = aa * bb;
-        if ((a < 0) != (b < 0)) r = (int32_t)-r;
-    } else if (op == (uint8_t)'/') {
-        if (b == 0) return 1u;
-        r = a / b; /* C truncation toward zero */
-    } else {
-        return 2u;
-    }
-    if (r > CALC_LIMIT || r < -CALC_LIMIT) return 2u;
-    *out = r;
-    return 0u;
-}
-
-static void calc_enter_error(uint8_t code, uint32_t now)
-{
-    g_calc.flags = (code == 1u) ? CALC_F_ERRDIV : CALC_F_ERROVF;
-    g_calc.op = 0u;
-    g_calc.change_ms = now;
-    ui_feedback(FB_BUMP);
-}
-
-static void calc_finish_eq(int32_t a_old, uint8_t used_op, int32_t b,
-                           int32_t r, uint32_t now)
-{
-    g_calc.left = a_old;
-    g_calc.last_op = used_op;
-    g_calc.last_opnd = b;
-    g_calc.acc = r;
-    g_calc.op = 0u;
-    calc_set_entry_i32(r);
-    g_calc.flags = (uint8_t)((g_calc.flags | CALC_F_JUSTEQ) &
-                             ~(CALC_F_EDIT | CALC_F_PCT));
-    g_calc.change_ms = now;
-}
-
-static void draw_calc(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
-{
-    char expr[24];
-    char res[16];
-    char num[16];
-    char tmp[2];
-    const char *disp;
-    uint8_t errdiv = (g_calc.flags & CALC_F_ERRDIV) ? 1u : 0u;
-    uint8_t errovf = (g_calc.flags & CALC_F_ERROVF) ? 1u : 0u;
-    uint8_t armed, i;
-    int16_t hero_y = 33;
-
-    (void)cfg;
-    if (g_calc_magic_sram != 0x43414C43u || g_calc.entry[0] == '\0') calc_reset();
-
-    ui_draw_card_elev(4, 18, 120, 58, th->surface);
-
-    /* expression line (MICRO, muted, right-aligned to x=116 inside
-     * the card; max_w 108 = content box 8..116, still 18 MICRO
-     * glyphs as before) */
-    expr[0] = '\0';
-    if (errdiv) {
-        scopy(expr, (uint8_t)sizeof(expr), "DIV BY ZERO");
-    } else if (errovf) {
-        scopy(expr, (uint8_t)sizeof(expr), "OVERFLOW");
-    } else {
-        if ((g_calc.flags & CALC_F_EDIT) && g_calc.op != 0u) {
-            calc_fmt_i32(num, (uint8_t)sizeof(num), g_calc.acc);
-            scopy(expr, (uint8_t)sizeof(expr), num);
-            scat(expr, (uint8_t)sizeof(expr), " ");
-            tmp[0] = calc_op_char(g_calc.op); tmp[1] = '\0';
-            scat(expr, (uint8_t)sizeof(expr), tmp);
-            scat(expr, (uint8_t)sizeof(expr), " ");
-            scat(expr, (uint8_t)sizeof(expr), g_calc.entry);
-        } else if (g_calc.op != 0u) {
-            calc_fmt_i32(num, (uint8_t)sizeof(num), g_calc.acc);
-            scopy(expr, (uint8_t)sizeof(expr), num);
-            scat(expr, (uint8_t)sizeof(expr), " ");
-            tmp[0] = calc_op_char(g_calc.op); tmp[1] = '\0';
-            scat(expr, (uint8_t)sizeof(expr), tmp);
-        } else if ((g_calc.flags & CALC_F_JUSTEQ) && g_calc.last_op != 0u) {
-            calc_fmt_i32(num, (uint8_t)sizeof(num), g_calc.left);
-            scopy(expr, (uint8_t)sizeof(expr), num);
-            scat(expr, (uint8_t)sizeof(expr), " ");
-            tmp[0] = calc_op_char(g_calc.last_op); tmp[1] = '\0';
-            scat(expr, (uint8_t)sizeof(expr), tmp);
-            scat(expr, (uint8_t)sizeof(expr), " ");
-            calc_fmt_i32(num, (uint8_t)sizeof(num), g_calc.last_opnd);
-            scat(expr, (uint8_t)sizeof(expr), num);
-            scat(expr, (uint8_t)sizeof(expr), " =");
-        }
-        if (g_calc.flags & CALC_F_PCT) {
-            if (expr[0] != '\0') scat(expr, (uint8_t)sizeof(expr), " PCT");
-            else scopy(expr, (uint8_t)sizeof(expr), "PCT");
-        }
-    }
-    txt_right(116, 24, FONT_MICRO, expr,
-              (errdiv || errovf) ? th->err : th->muted, 108);
-
-    /* result (HERO, right-aligned to x=116; values are clamped to
-     * 7 glyphs = 112px at 16px advance, so max_w 112 is the exact
-     * fit check, with a defensive last-7 scroll-left beyond that) */
-    if (errdiv || errovf) {
-        /* FONT_HERO has no E/R/O glyphs and ignores its colour arg,
-         * so ERROR is drawn in FONT_BODY (bold by 1px overdraw) in
-         * the error colour for the first 600 ms, then in fg; the
-         * error stays latched until a digit (or LSK) clears it. */
-        uint32_t el = (uint32_t)(now - g_calc.change_ms);
-        uint16_t ecol = (el < 600u) ? th->err : th->fg;
-        if (el < 600u) g_redraw = 1u; /* repaint once at flash end */
-        txt_right(116, 40, FONT_BODY, "ERROR", ecol, 60);
-        txt_right(115, 40, FONT_BODY, "ERROR", ecol, 60);
-        ui_fill_rect(76, 52, 40, 2, ecol);
-    } else {
-        uint16_t dur = ui_anim_ms(120u);
-        uint8_t len;
-        if (g_calc.flags & CALC_F_EDIT) {
-            scopy(res, (uint8_t)sizeof(res), g_calc.entry);
-        } else {
-            calc_fmt_i32(res, (uint8_t)sizeof(res), g_calc.acc);
-        }
-        disp = res;
-        len = slen(res);
-        if (len > 7u) disp = res + (len - 7u); /* scroll-left */
-        if (dur > 0u) {
-            uint32_t el = (uint32_t)(now - g_calc.change_ms);
-            if (el < (uint32_t)dur) {
-                /* +2px pop decaying to 0 over the anim duration */
-                hero_y = (int16_t)(33 +
-                    (int16_t)(((dur - el) * 2u + dur / 2u) / dur));
-                g_redraw = 1u; /* repaint until settled (idle rule) */
-            }
-        }
-        txt_right(116, hero_y, FONT_HERO, disp, th->fg, 112);
-    }
-
-    /* operator chips inside the card bottom (5 chips of 20x12,
-     * 3px gaps, spanning the 8..120 content box, clear below the
-     * hero result); active operator = accent fill, '=' = accent2
-     * fill while an equals would act */
-    {
-        static const char *const lbl[5] = { "+", "-", "X", "/", "=" };
-        static const uint8_t opof[5] = { '+', '-', '*', '/', 0 };
-        armed = (!(errdiv || errovf) &&
-                 (g_calc.op != 0u ||
-                  ((g_calc.flags & CALC_F_JUSTEQ) && g_calc.last_op != 0u)))
-                    ? 1u : 0u;
-        for (i = 0u; i < 5u; i++) {
-            int16_t cx = (int16_t)(8 + (int16_t)i * 23);
-            uint16_t fill = th->surface;
-            uint16_t tcol = th->fg;
-            if (i < 4u && g_calc.op == opof[i] && !(errdiv || errovf)) {
-                fill = th->accent;
-                tcol = th->accent_fg;
-            } else if (i == 4u && armed) {
-                fill = th->accent2;
-                tcol = th->accent_fg;
-            }
-            ui_draw_card_nb(cx, 62, 20, 12, fill, false);
-            txt_cx((int16_t)(cx + 10), 63, FONT_BODY, lbl[i], tcol, 18);
-        }
-    }
-
-    /* hint line; the spec text with separators is 27 MICRO chars
-     * (162px) and cannot fit 128px, so separators are dropped */
-    txt_cx(64, 86, FONT_MICRO, "ARROW OPS *SIGN #PCT", th->muted, 120);
-}
-
-static void key_calc(ui_key_t key, ui_key_ev_t ev, uint32_t now)
-{
-    uint8_t err, n, i;
-
-    if (g_calc_magic_sram != 0x43414C43u || g_calc.entry[0] == '\0') calc_reset();
-    if (ev == EV_RELEASE) { g_redraw = 1u; return; }
-    if (ev == EV_REPEAT) return; /* repeats ignored (spec section 1) */
-    if (ev == EV_LONG) {
-        if (key == KEY_RSK) { /* long-press clear-all */
-            calc_reset();
-            ui_feedback(FB_CLICK);
-            g_redraw = 1u;
-        }
-        return;
-    }
-    if (ev != EV_PRESS) return;
-
-    err = (g_calc.flags & (CALC_F_ERRDIV | CALC_F_ERROVF)) ? 1u : 0u;
-
-    /* digits 0-9 */
-    if (key >= KEY_0 && key <= KEY_9) {
-        char d = (char)('0' + (key - KEY_0));
-        if (err) { /* any digit clears an error to a fresh entry */
-            calc_reset();
-            g_calc.entry[0] = d;
-            g_calc.entry[1] = '\0';
-            g_calc.change_ms = now;
-            ui_feedback(FB_NAV);
-            g_redraw = 1u;
-            return;
-        }
-        if (!(g_calc.flags & CALC_F_EDIT)) {
-            if (g_calc.flags & CALC_F_JUSTEQ) {
-                /* digit after '=' starts a fresh entry */
-                g_calc.acc = 0;
-                g_calc.left = 0;
-                g_calc.last_opnd = 0;
-                g_calc.op = 0u;
-                g_calc.last_op = 0u;
-                g_calc.entry[0] = d;
-                g_calc.entry[1] = '\0';
-                g_calc.flags = CALC_F_EDIT;
-                g_calc.change_ms = now;
-                ui_feedback(FB_NAV);
-                g_redraw = 1u;
-                return;
-            }
-            if (g_calc.op == 0u) { /* defensive: unreachable post-reset */
-                g_calc.entry[0] = d;
-                g_calc.entry[1] = '\0';
-                g_calc.flags = CALC_F_EDIT;
-                g_calc.change_ms = now;
-                ui_feedback(FB_NAV);
-                g_redraw = 1u;
-                return;
-            }
-            /* pending operator, awaiting operand: begin editing it */
-            g_calc.flags = (uint8_t)((g_calc.flags | CALC_F_EDIT) &
-                                     ~CALC_F_PCT);
-        }
-        n = slen(g_calc.entry);
-        if (calc_digit_count(g_calc.entry) >= 6u) {
-            ui_feedback(FB_BUMP); /* clamp: once per extra digit */
-            g_redraw = 1u;
-            return;
-        }
-        if (n == 1u && g_calc.entry[0] == '0') {
-            g_calc.entry[0] = d; /* leading-zero collapse */
-        } else if (n == 2u && g_calc.entry[0] == '-' &&
-                   g_calc.entry[1] == '0') {
-            g_calc.entry[1] = d; /* "-0" collapse */
-        } else if (n < 7u) {
-            g_calc.entry[n] = d;
-            g_calc.entry[n + 1u] = '\0';
-        } else {
-            ui_feedback(FB_BUMP);
-            g_redraw = 1u;
-            return;
-        }
-        g_calc.flags = (uint8_t)(g_calc.flags & ~CALC_F_PCT);
-        g_calc.change_ms = now;
-        ui_feedback(FB_NAV);
-        g_redraw = 1u;
-        return;
-    }
-
-    /* operator keys: UP=+, DOWN=-, LEFT=x, RIGHT=/ */
-    if (key == KEY_UP || key == KEY_DOWN ||
-        key == KEY_LEFT || key == KEY_RIGHT) {
-        uint8_t nop = (key == KEY_UP) ? (uint8_t)'+' :
-                      (key == KEY_DOWN) ? (uint8_t)'-' :
-                      (key == KEY_LEFT) ? (uint8_t)'*' : (uint8_t)'/';
-        if (err) {
-            ui_feedback(FB_BUMP);
-            g_redraw = 1u;
-            return;
-        }
-        if (!(g_calc.flags & CALC_F_EDIT)) {
-            if (g_calc.flags & CALC_F_JUSTEQ) {
-                /* chain from the displayed result */
-                g_calc.op = nop;
-                g_calc.last_op = 0u;
-                g_calc.last_opnd = 0;
-                g_calc.flags = (uint8_t)(g_calc.flags &
-                                         ~(CALC_F_JUSTEQ | CALC_F_PCT));
-                g_calc.entry[0] = '0';
-                g_calc.entry[1] = '\0';
-                ui_feedback(FB_NAV);
-                g_redraw = 1u;
-                return;
-            }
-            /* operator pressed twice in a row: replace it */
-            g_calc.op = nop;
-            g_calc.flags = (uint8_t)(g_calc.flags & ~CALC_F_PCT);
-            ui_feedback(FB_NAV);
-            g_redraw = 1u;
-            return;
-        }
-        {
-            int32_t val = calc_parse_entry(g_calc.entry); /* "-" = 0 */
-            if (g_calc.op != 0u) {
-                int32_t r;
-                uint8_t e = calc_apply(g_calc.op, g_calc.acc, val, &r);
-                if (e != 0u) { /* chained eval overflow/div0 */
-                    calc_enter_error(e, now);
-                    g_redraw = 1u;
-                    return;
-                }
-                g_calc.acc = r;
-            } else {
-                g_calc.acc = val;
-            }
-            g_calc.op = nop;
-            g_calc.flags = (uint8_t)(g_calc.flags &
-                                     ~(CALC_F_EDIT | CALC_F_JUSTEQ |
-                                       CALC_F_PCT));
-            g_calc.entry[0] = '0'; /* placeholder awaiting operand */
-            g_calc.entry[1] = '\0';
-            g_calc.change_ms = now;
-            ui_feedback(FB_NAV);
-            g_redraw = 1u;
-            return;
-        }
-    }
-
-    /* equals: OK / CALL */
-    if (key == KEY_OK || key == KEY_CALL) {
-        int32_t b, r;
-        uint8_t e, uop;
-        if (err) {
-            ui_feedback(FB_BUMP);
-        } else if (g_calc.flags & CALC_F_EDIT) {
-            if (g_calc.op == 0u) {
-                ui_feedback(FB_BUMP); /* equals with no operator */
-            } else {
-                b = calc_parse_entry(g_calc.entry);
-                uop = g_calc.op;
-                e = calc_apply(uop, g_calc.acc, b, &r);
-                if (e != 0u) calc_enter_error(e, now);
-                else {
-                    calc_finish_eq(g_calc.acc, uop, b, r, now);
-                    ui_feedback(FB_CLICK);
-                }
-            }
-        } else if (g_calc.op != 0u) {
-            /* awaiting an operand: acc is used as both operands */
-            b = g_calc.acc;
-            uop = g_calc.op;
-            e = calc_apply(uop, g_calc.acc, b, &r);
-            if (e != 0u) calc_enter_error(e, now);
-            else {
-                calc_finish_eq(g_calc.acc, uop, b, r, now);
-                ui_feedback(FB_CLICK);
-            }
-        } else if ((g_calc.flags & CALC_F_JUSTEQ) &&
-                   g_calc.last_op != 0u) {
-            /* repeat the last operation */
-            uop = g_calc.last_op;
-            b = g_calc.last_opnd;
-            e = calc_apply(uop, g_calc.acc, b, &r);
-            if (e != 0u) calc_enter_error(e, now);
-            else {
-                calc_finish_eq(g_calc.acc, uop, b, r, now);
-                ui_feedback(FB_CLICK);
-            }
-        } else {
-            ui_feedback(FB_BUMP); /* nothing to evaluate */
-        }
-        g_redraw = 1u;
-        return;
-    }
-
-    /* '*' sign toggle */
-    if (key == KEY_STAR) {
-        if (err) {
-            ui_feedback(FB_BUMP);
-        } else if (g_calc.flags & CALC_F_EDIT) {
-            n = slen(g_calc.entry);
-            if (g_calc.entry[0] == '-') {
-                for (i = 0u; i < n; i++) g_calc.entry[i] = g_calc.entry[i + 1u];
-                if (g_calc.entry[0] == '\0') { /* "-" toggled back */
-                    g_calc.entry[0] = '0';
-                    g_calc.entry[1] = '\0';
-                }
-            } else {
-                for (i = n; i > 0u; i--) g_calc.entry[i] = g_calc.entry[i - 1u];
-                g_calc.entry[0] = '-';
-                g_calc.entry[n + 1u] = '\0';
-            }
-            g_calc.flags = (uint8_t)(g_calc.flags & ~CALC_F_PCT);
-            g_calc.change_ms = now;
-            ui_feedback(FB_NAV);
-        } else if (g_calc.flags & CALC_F_JUSTEQ) {
-            g_calc.acc = (int32_t)-g_calc.acc;
-            calc_set_entry_i32(g_calc.acc);
-            g_calc.last_op = 0u;
-            g_calc.last_opnd = 0;
-            g_calc.flags = (uint8_t)((g_calc.flags &
-                                      ~(CALC_F_JUSTEQ | CALC_F_PCT)) |
-                                     CALC_F_EDIT);
-            g_calc.change_ms = now;
-            ui_feedback(FB_NAV);
-        } else if (g_calc.op != 0u) {
-            /* awaiting an operand: begin a negative entry */
-            g_calc.entry[0] = '-';
-            g_calc.entry[1] = '0';
-            g_calc.entry[2] = '\0';
-            g_calc.flags = (uint8_t)((g_calc.flags | CALC_F_EDIT) &
-                                     ~CALC_F_PCT);
-            g_calc.change_ms = now;
-            ui_feedback(FB_NAV);
-        } else {
-            ui_feedback(FB_BUMP);
-        }
-        g_redraw = 1u;
-        return;
-    }
-
-    /* '#' percent: integer v/100 truncating toward zero, noted PCT */
-    if (key == KEY_HASH) {
-        if (err) {
-            ui_feedback(FB_BUMP);
-        } else if (g_calc.flags & CALC_F_EDIT) {
-            if (g_calc.entry[0] == '\0' ||
-                (g_calc.entry[0] == '-' && g_calc.entry[1] == '\0')) {
-                ui_feedback(FB_BUMP); /* percent on empty entry */
-            } else {
-                calc_set_entry_i32((int32_t)(calc_parse_entry(g_calc.entry) / 100));
-                g_calc.flags = (uint8_t)(g_calc.flags | CALC_F_PCT);
-                g_calc.change_ms = now;
-                ui_feedback(FB_NAV);
-            }
-        } else if (g_calc.flags & CALC_F_JUSTEQ) {
-            g_calc.acc = (int32_t)(g_calc.acc / 100);
-            calc_set_entry_i32(g_calc.acc);
-            g_calc.flags = (uint8_t)(g_calc.flags | CALC_F_PCT);
-            g_calc.change_ms = now;
-            ui_feedback(FB_NAV);
-        } else if (g_calc.op != 0u) {
-            calc_set_entry_i32((int32_t)(g_calc.acc / 100));
-            g_calc.flags = (uint8_t)((g_calc.flags | CALC_F_EDIT) |
-                                     CALC_F_PCT);
-            g_calc.change_ms = now;
-            ui_feedback(FB_NAV);
-        } else {
-            ui_feedback(FB_BUMP);
-        }
-        g_redraw = 1u;
-        return;
-    }
-
-    /* LSK clear-entry */
-    if (key == KEY_LSK) {
-        if (err) {
-            calc_reset(); /* clear-entry also clears a latched error */
-        } else if (g_calc.flags & CALC_F_EDIT) {
-            g_calc.entry[0] = '0';
-            g_calc.entry[1] = '\0';
-            g_calc.flags = (uint8_t)(g_calc.flags & ~CALC_F_PCT);
-            g_calc.change_ms = now;
-        } else if (g_calc.flags & CALC_F_JUSTEQ) {
-            calc_reset();
-            g_calc.change_ms = now;
-        } else if (g_calc.op != 0u) {
-            g_calc.entry[0] = '0';
-            g_calc.entry[1] = '\0';
-            g_calc.flags = (uint8_t)((g_calc.flags | CALC_F_EDIT) &
-                                     ~CALC_F_PCT);
-            g_calc.change_ms = now;
-        } else {
-            ui_feedback(FB_BUMP);
-            g_redraw = 1u;
-            return;
-        }
-        ui_feedback(FB_CLICK);
-        g_redraw = 1u;
-        return;
-    }
-
-    /* RSK PRESS backspace (LONG clear-all handled at the top) */
-    if (key == KEY_RSK) {
-        if (err) {
-            ui_feedback(FB_BUMP);
-        } else if (g_calc.flags & CALC_F_EDIT) {
-            n = slen(g_calc.entry);
-            if (n == 1u && g_calc.entry[0] == '0') {
-                ui_feedback(FB_BUMP); /* nothing to delete */
-            } else if (n <= 1u) {
-                g_calc.entry[0] = '0'; /* "-" or single digit -> "0" */
-                g_calc.entry[1] = '\0';
-                g_calc.flags = (uint8_t)(g_calc.flags & ~CALC_F_PCT);
-                g_calc.change_ms = now;
-                ui_feedback(FB_NAV);
-            } else {
-                g_calc.entry[n - 1u] = '\0'; /* "-5" -> "-", "-0" -> "-" */
-                g_calc.flags = (uint8_t)(g_calc.flags & ~CALC_F_PCT);
-                g_calc.change_ms = now;
-                ui_feedback(FB_NAV);
-            }
-        } else {
-            ui_feedback(FB_BUMP); /* result / awaiting operand */
-        }
-        g_redraw = 1u;
-        return;
-    }
-    /* all other keys (incl. END, handled globally as go-home): ignore */
-}
 
 /* ------------------------------------------------------------------ */
 /* CALENDAR                                                           */
@@ -8162,6 +7615,8 @@ static void alarm_tick(uint32_t now)
 static void on_scene_enter(uint8_t id, uint32_t arg, uint32_t now)
 {
     stack_slot_t *s = top_slot();
+    const scene_ops_t *app = scene_find(id);
+    if (app != NULL && app->enter != NULL) app->enter(arg, now);
     switch (id) {
     case SCENE_FILES:
         files_enter(arg);
@@ -8180,9 +7635,6 @@ static void on_scene_enter(uint8_t id, uint32_t arg, uint32_t now)
         break;
     case SCENE_SIGNAL:
         g_sig_last_ms = now;
-        break;
-    case SCENE_CALC:
-        calc_reset();
         break;
     case SCENE_CALENDAR:
         g_cal_loaded = 0u; /* re-derive from RTC on every enter */
@@ -8422,6 +7874,11 @@ static void draw_scene(uint32_t now)
 {
     const ui_theme_t *th = th_cur();
     sys_cfg_t *cfg = ui_cfg();
+    const scene_ops_t *app = top_app();
+    if (app != NULL && app->draw != NULL) {
+        app->draw(now, th, cfg);
+        return;
+    }
     switch (top_id()) {
     case SCENE_HOME: draw_home(now, th, cfg); break;
     case SCENE_LAUNCHER: draw_launcher(now, th, cfg); break;
@@ -8432,7 +7889,6 @@ static void draw_scene(uint32_t now)
     case SCENE_STOPWATCH: draw_stopwatch(now, th, cfg); break;
     case SCENE_ABOUT: draw_about(now, th, cfg); break;
     case SCENE_TEXT: draw_text_scene(now, th, cfg); break;
-    case SCENE_CALC: draw_calc(now, th, cfg); break;
     case SCENE_COUNTDOWN: draw_countdown(now, th, cfg); break;
     case SCENE_CALENDAR: draw_calendar(now, th, cfg); break;
     case SCENE_READER: draw_reader(now, th, cfg); break;
@@ -9552,7 +9008,11 @@ static const char *soft_left(void)
     case SCENE_HEX: return "PGUP";
     case SCENE_STOPWATCH: return "RESET";
     case SCENE_TEXT: return "OK";
-    case SCENE_CALC: return "CLR";
+    case SCENE_CALC: {
+        const scene_ops_t *app = scene_find(SCENE_CALC);
+        return (app != NULL && app->soft != NULL && app->soft(0u) != NULL)
+               ? app->soft(0u) : "CLR";
+    }
     case SCENE_CALENDAR: return "PREV";
     case SCENE_LAB: return "CLEAR";
     case SCENE_TORCHTOOLS: return "MODE";
@@ -9593,7 +9053,11 @@ static const char *soft_center(void)
     case SCENE_HEX: return "PGDN";
     case SCENE_SIGNAL: return g_sig_paused ? "PLAY" : "PAUSE";
     case SCENE_STOPWATCH: return g_sw_running ? "STOP" : "START";
-    case SCENE_CALC: return "=";
+    case SCENE_CALC: {
+        const scene_ops_t *app = scene_find(SCENE_CALC);
+        return (app != NULL && app->soft != NULL && app->soft(1u) != NULL)
+               ? app->soft(1u) : "=";
+    }
     case SCENE_CALENDAR: return "TODAY";
     case SCENE_COUNTDOWN: return cd_is_running() ? "PAUSE" : "START";
     case SCENE_TORCHTOOLS: return g_tt.running ? "STOP" : "RUN";
@@ -9623,7 +9087,11 @@ static const char *soft_right(void)
     case SCENE_HOME: return "MORE";
     case SCENE_THEME: return "BACK";
     case SCENE_TEXT: return "DEL";
-    case SCENE_CALC: return "BKSP";
+    case SCENE_CALC: {
+        const scene_ops_t *app = scene_find(SCENE_CALC);
+        return (app != NULL && app->soft != NULL && app->soft(2u) != NULL)
+               ? app->soft(2u) : "BKSP";
+    }
     default: return "BACK";
     }
 }
@@ -9920,6 +9388,11 @@ static void key_text(ui_key_t key, ui_key_ev_t ev, uint32_t now)
 
 static void dispatch_scene_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
 {
+    const scene_ops_t *app = top_app();
+    if (app != NULL && app->key != NULL) {
+        app->key(key, ev, now);
+        return;
+    }
     switch (top_id()) {
     case SCENE_HOME: key_home(key, ev, now); break;
     case SCENE_LAUNCHER: key_launcher(key, ev, now); break;
@@ -9930,7 +9403,6 @@ static void dispatch_scene_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
     case SCENE_STOPWATCH: key_stopwatch(key, ev, now); break;
     case SCENE_ABOUT: key_about(key, ev, now); break;
     case SCENE_TEXT: key_text(key, ev, now); break;
-    case SCENE_CALC: key_calc(key, ev, now); break;
     case SCENE_COUNTDOWN: key_countdown(key, ev, now); break;
     case SCENE_CALENDAR: key_calendar(key, ev, now); break;
     case SCENE_READER: key_reader(key, ev, now); break;
@@ -10360,7 +9832,8 @@ static void handle_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
     }
 
     if (key == KEY_RSK && ev == EV_PRESS && top == SCENE_CALC) {
-        key_calc(key, ev, now); /* backspace (integrator exemption) */
+        const scene_ops_t *app = scene_find(SCENE_CALC);
+        if (app != NULL && app->key != NULL) app->key(key, ev, now); /* backspace */
         return;
     }
     if (key == KEY_RSK && ev == EV_PRESS && top == SCENE_READER &&
@@ -10385,7 +9858,8 @@ static void handle_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
         return;
     }
     if (key == KEY_RSK && ev == EV_LONG && top == SCENE_CALC) {
-        key_calc(key, ev, now); /* clear-all (integrator exemption) */
+        const scene_ops_t *app = scene_find(SCENE_CALC);
+        if (app != NULL && app->key != NULL) app->key(key, ev, now); /* clear-all */
         return;
     }
     if (key == KEY_RSK && ev == EV_LONG) {

@@ -38,6 +38,10 @@ History before this file started is recorded in `git log` and `docs/reports/`.
   reset: clean shutdown flushes `LOG.TXT` to SD, the boot after a crash
   flushes `CRASH.TXT`, both with a `KOZO OS <hash> <date> reason= task=`
   header.
+- Scene/app registry (`services/scene.h/.c`) with an app manifest
+  (`apps/apps.c`) and a shell-internals seam (`services/ui_internal.h`);
+  the Calculator is the first app moved out of `ui_shell.c`
+  (`apps/app_calc.c`, verified by pixel-identical simulator output).
 
 ### Changed
 

@@ -50,8 +50,11 @@ Unblocks every later phone feature and retires the 11.1k-line `ui_shell.c` maint
 4. **Popup / notification queue & reusable widgets:**
    - Priority popup queue with per-state filter (locked, charging, DND, future in-call).
    - Extract reusable C widgets (`list_view` with lazy `get_row(i)`, `value_row`, `check_row`, `progress_bar`, `text_field`).
-5. **App / scene split:**
+5. **App / scene split:** → started 2026-12-20
    - Define `scene_t { enter, leave, draw, key }` + app manifest table; split `ui_shell.c` incrementally (Settings, Files, Music, Alarm/Auth/Pomodoro, Games, Tools).
+   - ✅ Contract + registry (`services/scene.h/.c`, hooks `enter`/`leave`/`draw`/`key`/`soft`), shell internals seam (`services/ui_internal.h`), app manifest (`apps/apps.c`), host test `test-scene`.
+   - ✅ First app moved: Calculator (`apps/app_calc.c`, 634 lines out of `ui_shell.c`), verified by pixel-identical simulator output (all 103 shots).
+   - ⬜ Remaining apps follow the same pattern (Settings, Files, Music, Alarm/Auth/Pomodoro, Games, Tools).
 6. **Logging & crash durability:** ✅ done 2026-12-20
    - Module log levels + ring buffer flushed to SD on clean shutdown and post-crash boot (with build ID + task name). ✅ (`loglevel` console command with per-tag overrides; the ring now lives in `.noinit` so lines survive a crash/reset; clean shutdown writes `LOG.TXT`, the boot after a crash writes `CRASH.TXT` with a `KOZO OS <hash> <date> reason= task=` header; host test `test-log`)
 

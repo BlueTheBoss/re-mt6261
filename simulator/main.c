@@ -18,6 +18,8 @@
 #include "hal/audio_pcm.h"
 #include "services/audio_wav.h"
 #include "hal/mt6261.h"
+#include "services/scene.h"
+#include "apps/apps.h"
 #include "services/ui_app.h"
 #include "services/ui_core.h"
 #include "services/ui_power.h"
@@ -194,6 +196,8 @@ int main(void)
     sim_set_battery(3940u, 0u);
     sim_set_rtc(19u, 7u, 0u, 8u, 12u, 26u);
 
+    scene_init();
+    apps_register_all();
     ui_app_init();
     /* LFN fixture: the stub root carries a name longer than 8.3, so the
      * 64-byte name field is proven to flow into the UI list. */

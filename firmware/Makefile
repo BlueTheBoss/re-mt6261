@@ -53,10 +53,11 @@ RAM_SRCS := boot/start.S hal/usb_serial.c hal/lcd.c hal/torch.c hal/nor.c main.c
 FLASH_SRCS := $(RAM_SRCS) \
               hal/pmu.c hal/headset.c \
               hal/keypad.c hal/i2c.c hal/btif.c hal/fm.c \
-              hal/sd.c hal/audio.c hal/audio_pcm.c hal/irq.c services/log.c services/bus.c services/settings.c services/lapdm.c \
+              hal/sd.c hal/audio.c hal/audio_pcm.c hal/irq.c services/log.c services/bus.c services/settings.c services/scene.c services/lapdm.c \
               services/audio_wav.c services/inflate.c services/img_dec.c \
               services/ui_core.c services/ui_input.c services/ui_power.c services/ui_shell.c \
               services/sha1.c services/auth2fa.c services/alarm.c services/pomodoro.c \
+              apps/apps.c apps/app_calc.c \
               kernel/port/port.c kernel/port/port_arm.S kernel/port/mem.S kernel/tasks.c kernel/queue.c kernel/semaphore.c
 
 # RAM scheduler test: FLASH_BUILD code linked into the SRAM window with a
@@ -69,12 +70,12 @@ RAM_SCHED_CFLAGS := $(CFLAGS) -DFLASH_BUILD -DRAM_SCHED_TEST -DENABLE_SCHEDULER 
 # that streams the LZMA preset-dict history buffer over USB. Not in `all`.
 DUMP_SRCS := boot/start.S hal/usb_serial.c dump_main.c
 
-.PHONY: all clean check check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings test-log
+.PHONY: all clean check check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings test-log test-scene
 
 # One gate for CI and local use. The tests are listed explicitly (not via
 # a wildcard) so a renamed or skipped test fails loudly instead of
 # silently disappearing from the run.
-check: check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings test-log
+check: check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings test-log test-scene
 
 HOSTCC ?= gcc
 # Host unit test for the LFN assembler (hal/fat_lfn.h) -- runs on the PC,
@@ -126,6 +127,12 @@ test-settings: | build
 	$(HOSTCC) -std=c99 -Wall -Wextra -I. tools/test_settings.c \
 		services/settings.c services/bus.c -o build/test_settings
 	./build/test_settings
+
+# Host unit test for the scene/app registry (services/scene.c).
+test-scene: | build
+	$(HOSTCC) -std=c99 -Wall -Wextra -I. tools/test_scene.c \
+		services/scene.c -o build/test_scene
+	./build/test_scene
 
 # Host unit test for the OS log (services/log.c): retention across a
 # simulated reset, levels, module overrides and the SD flush.

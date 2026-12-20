@@ -16,6 +16,8 @@ SRCS    := main.c stubs.c \
            ../firmware/services/ui_power.c \
            ../firmware/services/ui_shell.c \
            ../firmware/services/bus.c \
+           ../firmware/services/scene.c \
+           ../firmware/apps/apps.c ../firmware/apps/app_calc.c \
            ../firmware/services/sha1.c ../firmware/services/auth2fa.c \
            ../firmware/services/alarm.c ../firmware/services/pomodoro.c
 

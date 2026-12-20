@@ -62,6 +62,30 @@ heap messages.
   b = value); the shell subscribes and reapplies the config, which
   also makes the USB `set`/`get` commands live.
 
+## Scene/app contract
+
+`services/scene.h` is the seam that retires the monolithic
+`ui_shell.c` incrementally:
+
+- **Scene ids** (`SCENE_*`) live in `scene.h`, shared by the shell and
+  the app modules.
+- **`scene_ops_t { id, name, enter, leave, draw, key, soft }`**: an app
+  module under `firmware/apps/` implements the hooks it needs. The
+  shell dispatch consults the registry *before* its own switch
+  (`top_app()` in `ui_shell.c`), so a registered app needs no edits in
+  the shell. `soft(which)` labels the three softkeys.
+- **Registry:** `services/scene.c` holds up to 8 registered ops
+  (`scene_register` rejects duplicates/invalid ids). It is fed by the
+  app manifest `apps/apps.c` (`apps_register_all()`, called from
+  `main.c` after `scene_init()` and by the simulator).
+- **`services/ui_internal.h`**: the only shell statics apps may use --
+  text/format helpers and `ui_request_redraw()`. Everything else comes
+  from `ui_core.h`, `ui_input.h` or `ui_power.h`.
+- **Layering:** apps -> services only. `main.c` (composition root)
+  includes the manifest; the shell only knows the registry.
+- **Regression gate:** a pure move must leave every simulator shot
+  byte-identical (103 PPMs compared after the Calculator split).
+
 ## Look & motion (as implemented)
 
 - **Status bar** (`draw_status_bar`, `ui_shell.c:1293`): `bar_bg`

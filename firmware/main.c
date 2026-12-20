@@ -26,6 +26,8 @@
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
 #include "services/bus.h"
 #include "services/settings.h"
+#include "services/scene.h"
+#include "apps/apps.h"
 #endif
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
 #include "services/ui_power.h"   /* KPLED ownership: ui_kpd_led_should_be_on() / ui_power_apply_kpd_led() */
@@ -2911,6 +2913,8 @@ int main(void) {
 #if defined(FLASH_BUILD)
 #ifndef RAM_SCHED_TEST
     bus_init();     /* static message bus + service registry */
+    scene_init();   /* scene/app registry */
+    apps_register_all(); /* app manifest: apps/ register their scenes */
     ui_app_init();  /* also registers the shell service on the bus */
     /* The crash record cleared itself in main(); a retained OS-log ring
      * from the crashed boot is still in .noinit -- flush it once. */
