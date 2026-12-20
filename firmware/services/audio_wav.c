@@ -195,27 +195,41 @@ static int wav_parse_headers(void) {
     return -13;
 }
 
-static int wav_read_mono_sample(int16_t *out_s) {
+static inline int wav_read_mono_sample(int16_t *out_s) {
     uint32_t bps = (uint32_t)(g_wav.info.bits_per_sample >> 3);
     uint32_t frame_bytes = bps * (uint32_t)g_wav.info.channels;
     if (g_wav.info.data_read + frame_bytes > g_wav.info.data_size) return 0;
 
-    uint8_t raw[4];
-    if (wav_read_bytes(raw, frame_bytes) != 0) return 0;
+    uint32_t avail = g_wav.io_tail - g_wav.io_head;
+    const uint8_t *raw;
+    uint8_t spill[4];
+    if (avail >= frame_bytes) {
+        /* Hot path: read straight out of wav_io_buf (no memcpy/call). */
+        raw = &wav_io_buf[g_wav.io_head];
+        g_wav.io_head += frame_bytes;
+    } else {
+        if (wav_read_bytes(spill, frame_bytes) != 0) return 0;
+        raw = spill;
+    }
     g_wav.info.data_read += frame_bytes;
 
-    int32_t acc = 0;
-    for (uint16_t c = 0u; c < g_wav.info.channels; c++) {
-        int32_t v;
-        if (g_wav.info.bits_per_sample == 8u) {
-            v = ((int32_t)raw[c] - 128) << 8;
+    if (bps == 2u) {
+        int32_t l = (int16_t)wav_le16(&raw[0]);
+        if (g_wav.info.channels == 2u) {
+            int32_t r = (int16_t)wav_le16(&raw[2]);
+            *out_s = (int16_t)((l + r) >> 1);
         } else {
-            uint16_t u = wav_le16(&raw[c * 2u]);
-            v = (int16_t)u;
+            *out_s = (int16_t)l;
         }
-        acc += v;
+    } else {
+        int32_t l = ((int32_t)raw[0] - 128) << 8;
+        if (g_wav.info.channels == 2u) {
+            int32_t r = ((int32_t)raw[1] - 128) << 8;
+            *out_s = (int16_t)((l + r) >> 1);
+        } else {
+            *out_s = (int16_t)l;
+        }
     }
-    *out_s = (int16_t)((g_wav.info.channels == 2u) ? (acc >> 1) : acc);
     return 1;
 }
 
@@ -358,12 +372,10 @@ void audio_wav_stop(void) {
 int audio_wav_tick(void) {
     if (g_wav.info.state != AUDIO_WAV_PLAYING) return 0;
 
-    /* Catch up up to 4 overdue frames per cooperative vUITask iteration
+    /* Catch up up to 8 overdue frames per cooperative vUITask iteration
      * so playback keeps closer to real time without starving the UI. */
-    uint8_t did = 0u;
-    for (uint8_t k = 0u; k < 4u; k++) {
+    for (uint8_t k = 0u; k < 8u; k++) {
         if (audio_pcm_poll_slot_due() < 0) break;
-        did = 1u;
 
         if (g_wav.eof_flush) {
             audio_wav_stop();
@@ -414,7 +426,6 @@ int audio_wav_tick(void) {
             break;
         }
     }
-    (void)did;
     return 1;
 }
 
