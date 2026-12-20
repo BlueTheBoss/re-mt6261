@@ -1657,12 +1657,16 @@ static int usb_handle_line_v2(char *line) {
         static uint8_t dma_buf[512] __attribute__((section(".psram_bss")));
         static uint8_t pio_buf[512] __attribute__((section(".psram_bss")));
         V2_NEED(2);
-        uint32_t chan = 1u, ctrl = 0x0004001Au;   /* stock Case 1: MAS=4 MSDC0 + DREQ + DINC + 32b */
+        uint32_t chan = 2u, ctrl = 0x0004001Au;   /* HW-verified ch=2, MAS=4 MSDC0 + DREQ + DINC + 32b */
         if (!v2_parse_hex(tok[1], tlen[1], &a)) { v2_err(cmd, "BADARG"); return 1; }
         if (ntok >= 3 && !v2_parse_dec(tok[2], tlen[2], &chan)) { v2_err(cmd, "BADARG"); return 1; }
         if (ntok >= 4 && !v2_parse_hex(tok[3], tlen[3], &ctrl)) { v2_err(cmd, "BADARG"); return 1; }
         for (uint32_t i = 0u; i < 512u; i++) { dma_buf[i] = 0xA5u; pio_buf[i] = 0x5Au; }
         int drc = sd_read_sector_dma_ex(a, dma_buf, (uint8_t)chan, ctrl);
+        if (drc != 0) {
+            /* Ensure a wedged SDCBUSY card doesn't break subsequent PIO reads. */
+            (void)sd_init();
+        }
         int prc = sd_read_sector(a, pio_buf);
         uint32_t dfnv = v2_fnv_buf(dma_buf, 512u);
         uint32_t pfnv = v2_fnv_buf(pio_buf, 512u);
@@ -1689,9 +1693,11 @@ static int usb_handle_line_v2(char *line) {
             *mode3 = (*mode3 & ~((0xFu << 12) | (0xFu << 16) | (0xFu << 20) | (0xFu << 24))) |
                      ((1u << 12) | (1u << 16) | (1u << 20) | (1u << 24));
         }
+        int use_ack = (ntok >= 3 && v2_tok_eq(tok[2], tlen[2], "ack"));
         i2c_hw_init();
+        if (use_ack) REG16(I2C_BASE + 0x08u) |= (1u << 5);
         uint32_t found = 0u;
-        usb_printf("SCANHW bus=%u acks=", (unsigned)a);
+        usb_printf("SCANHW bus=%u ack=%d acks=", (unsigned)a, use_ack);
         for (uint32_t s7 = 8u; s7 <= 0x77u; s7++) {
             uint8_t probe = 0u;
             if (i2c_hw_write((uint8_t)(s7 << 1), &probe, 1u) == 0) {
@@ -1699,7 +1705,8 @@ static int usb_handle_line_v2(char *line) {
                 found++;
             }
         }
-        usb_printf(" total=%u note=ACK-UNVERIFIED\n", (unsigned)found);
+        usb_printf(" total=%u note=%s\n", (unsigned)found,
+                   use_ack ? "ACKERR-ON" : "ACK-UNVERIFIED");
         v2_end(cmd, 0);
 #else
         v2_err(cmd, "UNAVAIL");
@@ -1992,10 +1999,27 @@ static int usb_handle_line_v2(char *line) {
         btif_init();
         if (mode == 3) btif_set_ctrl(1u);
         if (mode == 4) {
-            /* RE2 btaudio REPORT: ungate DMA + stock GDMA ch16/ch15 CON presets. */
+            /* RE2 btaudio REPORT: ungate DMA + stock GDMA ch16 (TX) / ch15 (RX)
+             * ring descriptors and CON presets before BTIF download. */
+            static uint8_t bt_tx_ring[0x600] __attribute__((section(".psram_bss"), aligned(4)));
+            static uint8_t bt_rx_ring[0x1C0] __attribute__((section(".psram_bss"), aligned(4)));
+            for (uint32_t bi = 0u; bi < sizeof(bt_rx_ring); bi++) bt_rx_ring[bi] = 0u;
             CLKGATE_CTL1_CLR = CLKGATE_CTL1_DMA;
+            REG32(0xA0071018u) = 0u;
+            REG32(0xA0070F18u) = 0u;
+            REG32(0xA0071020u) = 0x8000u;
+            REG32(0xA0070F20u) = 0x8000u;
             REG32(0xA0071014u) = 0x00048010u;
             REG32(0xA0070F14u) = 0x00000010u;
+            REG32(0xA007102Cu) = (uint32_t)(uintptr_t)bt_tx_ring;
+            REG32(0xA0071044u) = 0x800u;
+            REG32(0xA0071040u) = 0x3Fu;
+            REG32(0xA0071010u) = sizeof(bt_tx_ring);
+            REG32(0xA0070F2Cu) = (uint32_t)(uintptr_t)bt_rx_ring;
+            REG32(0xA0070F44u) = 0xE00u;
+            REG32(0xA0070F40u) = 0x3Fu;
+            REG32(0xA0070F10u) = sizeof(bt_rx_ring);
+            REG32(0xA0070F18u) = 0x8000u;   /* arm RX ring only (TX stays PIO) */
         }
         usb_printf("BTINIT sta=%04X ctrl=%04X int=%04X r48=%04X r4c=%04X drained=%u rxtot=%u\n",
                    (unsigned)REG16(0xA00B0014u), (unsigned)REG16(0xA00B0004u),
@@ -2011,6 +2035,12 @@ static int usb_handle_line_v2(char *line) {
         n_pump = btif_rx_pump(cap, sizeof(cap));
         usb_printf("BTPOSTPATCH pump=%u rxtot=%u\n", (unsigned)n_pump,
                    (unsigned)btif_rx_total_count());
+        if (mode == 4) {
+            uint32_t rem = REG32(0xA0070F10u);
+            REG32(0xA0070F18u) = 0u;
+            usb_printf("BTDMA rx_rem=%u gd=%08X\n", (unsigned)rem,
+                       (unsigned)REG32(0xA0070000u));
+        }
         if (mode == 1 || mode == 3 || mode == 4 || rc != 0) {
             v2_end(cmd, rc == 0 ? 0 : -1);
             return 1;
@@ -2758,6 +2788,17 @@ int main(void) {
     for (uint8_t lv = 1u; lv <= 4u; lv++) {
         backlight_set(lv);
         delay_ms(22u);
+    }
+    /* Show the panic screen briefly on a post-crash reboot (never on the
+     * 128 B ABT/UND fault stack), then continue booting so USB stays live. */
+    if (g_prev_crash_magic == 0xD341BAD1u) {
+        const char *ct = (g_prev_crash_type == 0u) ? "UNDEF"
+                       : (g_prev_crash_type == 2u) ? "ABORT"
+                       : (g_prev_crash_type == 3u) ? "IRQ"
+                       : (g_prev_crash_type == 4u) ? "FIQ" : "FAULT";
+        ui_panic_show(ct, g_prev_crash_pc, g_prev_crash_lr,
+                      g_prev_crash_sp, g_prev_crash_cpsr);
+        delay_ms(1500u);
     }
     /* KPLED already lit by the early boot write above; ui_power
      * applies its resolved state from ui_power_init() on. */

@@ -407,6 +407,7 @@ static ui_text_input_t g_text __attribute__((section(".psram_bss"), aligned(4)))
 static uint8_t g_text_target = 0u; /* 0 time, 1 date, 2 rename, 3 alarm label */
 static alarm_entry_t g_alarm_edit; /* alarm edit staging (label prompt target 3) */
 static pomodoro_t g_pomo; /* declared early: draw_home reads it */
+static uint8_t home_next_alarm_str(uint32_t now, uint8_t is24, char *buf, uint8_t cap);
 
 /* launcher focus glide (premium pass: core ui_glide_t).  The legacy
  * g_gl_active latch is retained only because on_scene_enter (not
@@ -1639,6 +1640,8 @@ static void draw_home(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
         n += 2u;
         buf[n] = '\0';
         txt_right(118, 104, FONT_BODY, buf, th->accent2, 70);
+    } else if (home_next_alarm_str(now, is24, buf, (uint8_t)sizeof(buf))) {
+        txt_right(118, 104, FONT_BODY, buf, th->fg, 70);
     } else {
         txt_right(118, 104, FONT_BODY, "--:--", th->muted, 70);
     }
@@ -7253,6 +7256,37 @@ static void alarm_load(void)
     }
 }
 
+static uint8_t home_next_alarm_str(uint32_t now, uint8_t is24, char *buf, uint8_t cap)
+{
+    uint32_t hh, mm, dd, mo, yy, sec;
+    int32_t wdi, delta = 0;
+    int idx = 0, wd_mon, now_sod;
+    uint8_t valid, n;
+    if (!g_alarm_loaded || g_alarm_count == 0u || buf == NULL || cap < 8u) return 0u;
+    rtc_parts(now, &hh, &mm, &dd, &mo, &yy, &valid);
+    if (!valid) return 0u;
+    sec = rtc_field(RTC_TC_SEC, 0x3Fu, 59u);
+    now_sod = (int)(hh * 3600u + mm * 60u + sec);
+    /* days_from_civil + 4 is 0=Sun..6=Sat; alarm_next_fire expects 0=Mon..6=Sun. */
+    wdi = days_from_civil((int32_t)(2000u + yy), mo, dd) + 4;
+    wd_mon = (int)((((wdi % 7) + 7) % 7 + 6) % 7);
+    if (!alarm_next_fire(g_alarms, (int)g_alarm_count, wd_mon, now_sod,
+                         &delta, &idx)) {
+        return 0u;
+    }
+    if (idx < 0 || idx >= (int)g_alarm_count) return 0u;
+    n = (uint8_t)fmt_u32(buf, cap, is24 ? g_alarms[idx].hour
+                                        : (g_alarms[idx].hour % 12u ? g_alarms[idx].hour % 12u : 12u));
+    buf[n++] = ':';
+    fmt2(buf, n, g_alarms[idx].minute);
+    n = (uint8_t)(n + 2u);
+    if (!is24 && n + 1u < cap) {
+        buf[n++] = (g_alarms[idx].hour >= 12u) ? 'P' : 'A';
+    }
+    buf[n] = '\0';
+    return 1u;
+}
+
 static uint8_t alarm_save(void)
 {
     uint32_t p = 0u;
@@ -7798,6 +7832,7 @@ static void draw_auth_import(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     txt(12, 87, FONT_MICRO, "EG:", th->muted, 20);
     txt(30, 87, FONT_MICRO, "GITHUB ARMEVOX", th->fg, 90);
     txt(30, 98, FONT_MICRO, "JBSWY3DPEHPK3PXP", th->accent2, 90);
+    txt_cx(64, 109, FONT_MICRO, "PLAINTEXT ON SD - NO PIN", th->err, 118);
     fmt_u32(buf, (uint8_t)sizeof(buf), g_auth_tmp_count);
     scat(buf, (uint8_t)sizeof(buf), " FOUND");
     txt(8, 118, FONT_BODY, buf, th->accent2, 70);
@@ -7860,6 +7895,7 @@ static void draw_auth_detail(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     ui_fill_rect(8, 110, 110, 1, th->border);
     txt(8, 116, FONT_MICRO, "SECRET", th->muted, 60);
     txt_right(118, 116, FONT_BODY, "********", th->fg, 80);
+    txt_cx(64, 127, FONT_MICRO, "PLAINTEXT ON SD - NO PIN", th->err, 118);
 }
 
 static void key_auth_detail(ui_key_t key, ui_key_ev_t ev, uint32_t now)

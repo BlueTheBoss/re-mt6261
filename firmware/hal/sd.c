@@ -105,11 +105,10 @@ static int sdc_cmd(uint8_t cmd, uint32_t arg, uint8_t resp_type, uint16_t blk_le
     return 0;
 }
 
-/* GDMA channel for SD reads. Stock takes it from ctx+0x3C (RAM value,
- * U from flash); numbering is 1-based and MSDC0 maps first, so 1 is the
- * first candidate (RE2 sddma REPORT §5.1). Fallbacks via `sddma <lba>
- * <chan> <ctrl>`: (1,0x216), (2,0x16), (1,0x12), (1,0x14). */
-#define SD_GDMA_CHAN    1u
+/* GDMA channel for SD reads — HW-verified 2026-12-20 (`sddma <lba> 2 4001A`:
+ * match=1 on MBR LBA 0, VBR LBA 0x800, and root dir LBA 0x43C0; ch=1 times
+ * out with rem=128). */
+#define SD_GDMA_CHAN    2u
 #define GDMA_BASE       0xA0070000u
 
 /* Stock RST pulse (MSDC_CFG bit1; 0x10037408 holds >2 32k ticks = ~61-100us). */

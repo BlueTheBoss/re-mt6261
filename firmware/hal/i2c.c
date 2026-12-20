@@ -59,16 +59,16 @@ static void i2c_common_setup(void) {
 }
 
 static int i2c_poll_done(void) {
-    /* cam10 HW-verified: I2C_STA0C (+0x0C) starts at 0 after W1C clear
-     * and sets bit0 (TRANSAC_COMP) on completion, bits[3:1] on ACK/HS/
-     * timeout errors. GPT4-timeboxed (20 ms) across PLL steps o0..o4. */
+    /* cam10 HW-verified + RE2 datasheet: I2C_STA0C (+0x0C) starts at 0
+     * after W1C clear and sets bit0 (TRANSAC_COMP) on completion, bits
+     * [4:1] on ACKERR/HS_NACKERR/ARB_LOST/TIMEOUT. GPT4-timeboxed (20 ms). */
     uint32_t t0 = GPT4_DAT;
     uint32_t ticks = 20u * GPT4_TICKS_MS;
     for (;;) {
         uint16_t sta = I2C_STA0C;
-        if ((sta & 0x000Fu) != 0u) {
-            I2C_STA0C = (uint16_t)(sta & 0x000Fu);
-            if ((sta & 0x000Eu) != 0u) return -2;   /* ACK/HS/timeout error */
+        if ((sta & 0x001Fu) != 0u) {
+            I2C_STA0C = (uint16_t)(sta & 0x001Fu);
+            if ((sta & 0x001Eu) != 0u) return -2;   /* ACK/HS/ARB/timeout error */
             return 0;
         }
         if ((uint32_t)(GPT4_DAT - t0) >= ticks) return -1;
@@ -176,10 +176,10 @@ int i2c_hw_probe_txrx(uint8_t slave_byte, int is_read, uint8_t reg_val,
                 dt_us_samples[polls] = (uint16_t)(us > 0xFFFFu ? 0xFFFFu : us);
             }
         }
-        if (first_clr < 0 && (sta & 0x000Fu) == 0u) {
+        if (first_clr < 0 && (sta & 0x001Fu) == 0u) {
             first_clr = (int32_t)polls;
         }
-        if (first_clr >= 0 && first_set < 0 && (sta & 0x000Fu) != 0u) {
+        if (first_clr >= 0 && first_set < 0 && (sta & 0x001Fu) != 0u) {
             first_set = (int32_t)polls;
             polls++;
             break;
