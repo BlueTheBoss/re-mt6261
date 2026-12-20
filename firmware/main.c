@@ -1127,7 +1127,11 @@ static int usb_handle_line_v2(char *line) {
         if (!v2_parse_hex(tok[1], tlen[1], &a) || !v2_parse_hex(tok[2], tlen[2], &b) ||
             b == 0u || b > 0x100u || (a + (b - 1u)) < a) { v2_err(cmd, "BADARG"); return 1; }
         if (dbg_read_sidefx(a, b)) { v2_err(cmd, "SIDEFX"); return 1; }
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        static uint8_t mbuf[256] __attribute__((section(".psram_bss"), aligned(4)));
+#else
         uint8_t mbuf[256];
+#endif
         const volatile uint8_t *p = (const volatile uint8_t *)(uintptr_t)a;
         for (uint32_t i = 0u; i < b; i++) mbuf[i] = p[i];
         usb_printf("MB addr=%08X len=%u\n", (unsigned)a, (unsigned)b);
@@ -1156,7 +1160,11 @@ static int usb_handle_line_v2(char *line) {
     if (V2_IS("nor")) {
         V2_NEED(3);
         if (!v2_parse_hex(tok[1], tlen[1], &a) || !v2_parse_hex(tok[2], tlen[2], &b) || b == 0u || b > 0x100u || a + b > 0x400000u) { v2_err(cmd, "BADARG"); return 1; }
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        static uint8_t buf[256] __attribute__((section(".psram_bss"), aligned(4)));
+#else
         uint8_t buf[256];
+#endif
         if (nor_read(a, buf, b) != 0) { v2_err(cmd, "BUSY"); return 1; }
         usb_printf("NOR off=%08X len=%u\n", (unsigned)a, (unsigned)b);
         print_hex_buf(a, buf, b);
@@ -1923,7 +1931,7 @@ static int usb_handle_line_v2(char *line) {
     if (V2_IS("btev")) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         uint8_t code = 0u;
-        uint8_t buf[70];
+        static uint8_t buf[70] __attribute__((section(".psram_bss"), aligned(4)));
         uint32_t elen = 0u;
         int rc = hci_recv_event(&code, buf, sizeof(buf), &elen);
         usb_printf("BTEV rc=%d hdr=%06X code=%02X len=%u data=", rc,
@@ -2310,11 +2318,14 @@ static int usb_handle_line_v2(char *line) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         if (ntok < 2 || v2_tok_eq(tok[1], tlen[1], "stat")) {
             const audio_wav_info_t *wi = audio_wav_info();
-            usb_printf("AUDWAV st=%u file=%s rate=%u->%u ch=%u bits=%u sec=%u/%u err=%d\n",
+            const audio_pcm_state_t *pst = audio_pcm_state();
+            usb_printf("AUDWAV st=%u file=%s rate=%u->%u ch=%u bits=%u sec=%u/%u err=%d dsp=%d/%d geom=%u\n",
                        (unsigned)wi->state, wi->name[0] ? wi->name : "-",
                        (unsigned)wi->src_rate, (unsigned)wi->dst_rate,
                        (unsigned)wi->channels, (unsigned)wi->bits_per_sample,
-                       (unsigned)wi->elapsed_sec, (unsigned)wi->total_sec, (int)wi->err);
+                       (unsigned)wi->elapsed_sec, (unsigned)wi->total_sec, (int)wi->err,
+                       audio_pcm_dsp_is_booted(), (int)pst->dsp_boot_rc,
+                       (unsigned)pst->dsp_geom_ok);
             v2_end(cmd, 0);
             return 1;
         }

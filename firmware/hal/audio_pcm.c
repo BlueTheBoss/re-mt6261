@@ -373,8 +373,9 @@ int audio_pcm_init(uint32_t sample_rate_hz) {
 
     audio_init();
     if (!g_dsp_booted) {
-        (void)audio_pcm_dsp_cold_boot();
+        g_pcm.dsp_boot_rc = (int8_t)audio_pcm_dsp_cold_boot();
     } else {
+        g_pcm.dsp_boot_rc = 0;
         audio_pcm_afe_clock_mode(mode);
     }
     if (mode != AFE_CLK_MODE_AUDIO) {
@@ -441,8 +442,19 @@ int audio_pcm_write(const int16_t *samples, uint16_t count) {
     uint16_t off = (g_pcm.slot == 0u) ? g_pcm.off0 : g_pcm.off1;
     int rc = audio_pcm_write_slot(g_pcm.bank, off, samples, count);
     if (rc >= 0) {
+        uint32_t now = pcm_now_ticks();
         g_pcm.slot ^= 1u;
-        g_last_slot_tick = pcm_now_ticks();
+        if (g_pcm.sample_rate != 0u && g_pcm.count != 0u) {
+            uint64_t frame_ticks = ((uint64_t)g_pcm.count * (uint64_t)GPT4_TICKS_SEC) /
+                                   (uint64_t)g_pcm.sample_rate;
+            uint32_t elapsed = (uint32_t)(now - g_last_slot_tick);
+            if (frame_ticks >= 260u && elapsed >= (uint32_t)frame_ticks &&
+                (uint64_t)elapsed <= frame_ticks * 8u) {
+                g_last_slot_tick += (uint32_t)frame_ticks;
+                return rc;
+            }
+        }
+        g_last_slot_tick = now;
     }
     return rc;
 }

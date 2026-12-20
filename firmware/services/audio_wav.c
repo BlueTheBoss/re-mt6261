@@ -357,55 +357,64 @@ void audio_wav_stop(void) {
 
 int audio_wav_tick(void) {
     if (g_wav.info.state != AUDIO_WAV_PLAYING) return 0;
-    if (audio_pcm_poll_slot_due() < 0) return 1;
 
-    if (g_wav.eof_flush) {
-        audio_wav_stop();
-        return 0;
-    }
+    /* Catch up up to 4 overdue frames per cooperative vUITask iteration
+     * so playback keeps closer to real time without starving the UI. */
+    uint8_t did = 0u;
+    for (uint8_t k = 0u; k < 4u; k++) {
+        if (audio_pcm_poll_slot_due() < 0) break;
+        did = 1u;
 
-    const audio_pcm_state_t *pst = audio_pcm_state();
-    uint16_t n = pst->count ? pst->count : AUDIO_PCM_DEFAULT_CNT;
-    if (n > AUDIO_PCM_MAX_FRAME) n = AUDIO_PCM_MAX_FRAME;
+        if (g_wav.eof_flush) {
+            audio_wav_stop();
+            return 0;
+        }
 
-    uint16_t filled = 0u;
-    uint8_t hit_eof = 0u;
-    for (; filled < n; filled++) {
-        uint32_t frac = (g_wav.phase_q16 >> 8) & 0xFFu;
-        int32_t diff = (int32_t)g_wav.s_next - (int32_t)g_wav.s_prev;
-        wav_out_frame[filled] = (int16_t)((int32_t)g_wav.s_prev + ((diff * (int32_t)frac) >> 8));
+        const audio_pcm_state_t *pst = audio_pcm_state();
+        uint16_t n = pst->count ? pst->count : AUDIO_PCM_DEFAULT_CNT;
+        if (n > AUDIO_PCM_MAX_FRAME) n = AUDIO_PCM_MAX_FRAME;
 
-        g_wav.phase_q16 += g_wav.step_q16;
-        while (g_wav.phase_q16 >= 0x10000u) {
-            g_wav.phase_q16 -= 0x10000u;
-            g_wav.s_prev = g_wav.s_next;
-            if (!wav_read_mono_sample(&g_wav.s_next)) {
-                g_wav.s_next = 0;
-                hit_eof = 1u;
+        uint16_t filled = 0u;
+        uint8_t hit_eof = 0u;
+        for (; filled < n; filled++) {
+            uint32_t frac = (g_wav.phase_q16 >> 8) & 0xFFu;
+            int32_t diff = (int32_t)g_wav.s_next - (int32_t)g_wav.s_prev;
+            wav_out_frame[filled] = (int16_t)((int32_t)g_wav.s_prev + ((diff * (int32_t)frac) >> 8));
+
+            g_wav.phase_q16 += g_wav.step_q16;
+            while (g_wav.phase_q16 >= 0x10000u) {
+                g_wav.phase_q16 -= 0x10000u;
+                g_wav.s_prev = g_wav.s_next;
+                if (!wav_read_mono_sample(&g_wav.s_next)) {
+                    g_wav.s_next = 0;
+                    hit_eof = 1u;
+                    break;
+                }
+            }
+            if (hit_eof) {
+                filled++;
                 break;
             }
         }
+
+        for (uint16_t i = filled; i < n; i++) {
+            wav_out_frame[i] = 0;
+        }
+
+        audio_pcm_write(wav_out_frame, n);
+
+        uint32_t bytes_per_sec = g_wav.info.src_rate * g_wav.info.channels *
+                                 (uint32_t)(g_wav.info.bits_per_sample >> 3);
+        if (bytes_per_sec) {
+            g_wav.info.elapsed_sec = g_wav.info.data_read / bytes_per_sec;
+        }
+
         if (hit_eof) {
-            filled++;
+            g_wav.eof_flush = 1u;
             break;
         }
     }
-
-    for (uint16_t i = filled; i < n; i++) {
-        wav_out_frame[i] = 0;
-    }
-
-    audio_pcm_write(wav_out_frame, n);
-
-    uint32_t bytes_per_sec = g_wav.info.src_rate * g_wav.info.channels *
-                             (uint32_t)(g_wav.info.bits_per_sample >> 3);
-    if (bytes_per_sec) {
-        g_wav.info.elapsed_sec = g_wav.info.data_read / bytes_per_sec;
-    }
-
-    if (hit_eof) {
-        g_wav.eof_flush = 1u;
-    }
+    (void)did;
     return 1;
 }
 

@@ -42,6 +42,7 @@ typedef struct {
     uint32_t sample_rate; /* active sink sample rate (Hz) */
     uint8_t  active;      /* 1 while PCM path & AFE route are enabled */
     uint8_t  dsp_geom_ok; /* 1 if DSP mailboxes supplied valid geometry */
+    int8_t   dsp_boot_rc; /* last audio_pcm_dsp_cold_boot() result (0=ok) */
 } audio_pcm_state_t;
 
 void audio_pcm_afe_clock_mode(uint8_t mode);
