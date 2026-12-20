@@ -20,4 +20,4 @@ all reports are co-located). Project docs remain in `../` (`docs/`).
 ## Topic docs (in `docs/`)
 
 `STOCK_RE.md` · `HARDWARE_NOTES.md` (incl. §10 memory/flash map, ex-FLASH_MAP) · `BUILD_AND_FLASH.md`
-· `HW_PROBES.md` · `DESIGN.md` (incl. §Apps, ex-NEW_APPS) · `SCHEDULER.md`
+· `HW_PROBES.md` · `DESIGN.md` (incl. §Apps, ex-NEW_APPS) · `SCHEDULER.md` · [`../ROADMAP.md`](../ROADMAP.md)
