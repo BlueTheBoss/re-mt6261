@@ -4,16 +4,17 @@
 #include <stdint.h>
 
 /* SPI NOR flash access seam (XIP + reserved settings pool).
- * Writes are range-checked to the pool 0x2B0000-0x2B4000. The SFI
- * erase/program driver (NOR_WRITE_ENABLE) runs from PSRAM (.psram_text),
- * so it costs no SRAM and never executes from XIP flash while WIP=1.
- * Flash images default to NOR_WRITE=1 in firmware/Makefile (override with
- * make NOR_WRITE=0); RAM images pin NOR_WRITE_ENABLE=0 and return -1.
- * HW verdict on sfiprobe/nortest is still pending. Protected regions
- * 0x000000-0x00A000 and 0x2B5000+ are never written by any code path here.
- * See docs/reports/RE2_CONSOLIDATION.md. */
+ * Writes are range-checked to the pool 0x1FC000-0x200000 (16 KB at the
+ * top of the lower 2 MB, below the Winbond W25Q32JV PSL block-protect
+ * boundary at 0x200000 seen in SR1=0x94/SR2=0x03). The SFI erase/program
+ * driver (NOR_WRITE_ENABLE) runs from PSRAM (.psram_text), so it costs
+ * no SRAM and never executes from XIP flash while WIP=1. Flash images
+ * default to NOR_WRITE=1 in firmware/Makefile (override with make
+ * NOR_WRITE=0); RAM images pin NOR_WRITE_ENABLE=0 and return -1.
+ * Protected regions 0x000000-0x00A000 and 0x200000+ are never written
+ * by any code path here. See docs/reports/RE2_CONSOLIDATION.md. */
 
-#define NOR_POOL_OFF   0x2B0000u
+#define NOR_POOL_OFF   0x1FC000u
 #define NOR_POOL_SIZE  0x4000u
 #define NOR_FLASH_END  0x400000u
 
@@ -22,6 +23,11 @@ int nor_read(uint32_t off, void *buf, uint32_t len);
 /* JEDEC id via SFI (EF7016 expected); 0 when NOR_WRITE_ENABLE=0. */
 uint32_t nor_jedec(void);
 int nor_sfi_probe(uint32_t out[10]);  /* JEDEC/SR/read diagnostic (-1 when disabled) */
+int nor_read_sr(uint8_t cmd, uint8_t *out); /* 0x05=SR1, 0x35=SR2, 0x15=SR3 */
+/* Volatile-only SR1 BP-bit clear (0x50 + 0x01 0x00 sr2); does NOT persist
+ * across reset/power-off. Returns 0 on success, -1 on SFI error/disabled. */
+int nor_sr_volatile_unlock(uint8_t *sr1_before, uint8_t *sr1_after,
+                           uint8_t *sr2_out);
 /* Erase/program (pool range-checked). Return -1 when NOR_WRITE_ENABLE=0;
  * still HW-pending (see `sfiprobe`/`nortest` probes in main.c). */
 int nor_sector_erase(uint32_t off);

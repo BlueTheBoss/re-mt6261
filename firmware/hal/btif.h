@@ -15,6 +15,7 @@
  * Returns 0 on success, negative on timeout. */
 
 void btif_init(void);
+void btif_set_ctrl(uint16_t val);
 uint32_t btif_rx_drained_count(void);   /* stale RX bytes drained at init */
 uint32_t btif_rx_total_count(void);     /* cumulative RX bytes consumed */
 uint32_t btif_rx_pump(uint8_t *cap, uint32_t caplen);

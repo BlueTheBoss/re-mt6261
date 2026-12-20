@@ -72,6 +72,10 @@ void btif_init(void) {
      * RXIE because its drain is interrupt-driven). */
 }
 
+void btif_set_ctrl(uint16_t val) {
+    BTIF_CTRL = val;
+}
+
 int btif_tx_ready(void) {
     return (BTIF_STA14 & BTIF_TX_READY) != 0u;
 }

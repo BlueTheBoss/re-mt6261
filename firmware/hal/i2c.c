@@ -22,14 +22,13 @@
  * Tail (both): [+0x10] bic bits 4 and 2; [+0x04] low byte =
  *   slave&~1 (write) or slave|1 (read), high byte preserved;
  *   [+0x14] = byte count; TX bytes pushed to DATA port [+0x00]
- *   (write only); start [+0x24] = 1; completion = [+0x0C] bit15.
+ *   (write only); start [+0x24] = 1; completion = [+0x0C] bits[3:0]
+ *   (cam10 HW-verified: bit0 TRANSAC_COMP flips 0->1 at ~139us read /
+ *   ~209us write, stays 0 with no start; bits 1..3 are ACK/HS/TIMEOUT
+ *   errors, write-1-to-clear via [+0x0C]).
  *
  * RX drain in stock is ISR-driven (ctx buffer in RAM); this polled
- * version pops the DATA port after done. The exact busy/done
- * polling semantics and FIFO pop order still need one HW
- * confirmation pass (cam10 diagnostic, docs/STOCK_RE.md §14.2):
- * poll below waits for bit15 clear (busy) then set (done) so a
- * still-idle-high bit15 right after start cannot fake completion. */
+ * version pops the DATA port after done. */
 
 /* I2C_BASE from hal/mt6261.h (single definition) */
 #define I2C_DATA        REG16(I2C_BASE + 0x00u)
@@ -60,18 +59,20 @@ static void i2c_common_setup(void) {
 }
 
 static int i2c_poll_done(void) {
-    /* Fail-closed clear->set transition, GPT4-timeboxed (20 ms) so
-     * clock scaling o0..o4 never alters timeout or stalls scanhw. */
+    /* cam10 HW-verified: I2C_STA0C (+0x0C) starts at 0 after W1C clear
+     * and sets bit0 (TRANSAC_COMP) on completion, bits[3:1] on ACK/HS/
+     * timeout errors. GPT4-timeboxed (20 ms) across PLL steps o0..o4. */
     uint32_t t0 = GPT4_DAT;
     uint32_t ticks = 20u * GPT4_TICKS_MS;
-    while ((I2C_STA0C & 0x8000u) != 0u) {
-        if ((uint32_t)(GPT4_DAT - t0) >= ticks) return -2;
-    }
-    t0 = GPT4_DAT;
-    while ((I2C_STA0C & 0x8000u) == 0u) {
+    for (;;) {
+        uint16_t sta = I2C_STA0C;
+        if ((sta & 0x000Fu) != 0u) {
+            I2C_STA0C = (uint16_t)(sta & 0x000Fu);
+            if ((sta & 0x000Eu) != 0u) return -2;   /* ACK/HS/timeout error */
+            return 0;
+        }
         if ((uint32_t)(GPT4_DAT - t0) >= ticks) return -1;
     }
-    return 0;
 }
 
 /* FIFO depth is unprobed; SCCB callers use 1-3 B. Cap pushes so a
@@ -175,10 +176,10 @@ int i2c_hw_probe_txrx(uint8_t slave_byte, int is_read, uint8_t reg_val,
                 dt_us_samples[polls] = (uint16_t)(us > 0xFFFFu ? 0xFFFFu : us);
             }
         }
-        if (first_clr < 0 && (sta & 0x8000u) == 0u) {
+        if (first_clr < 0 && (sta & 0x000Fu) == 0u) {
             first_clr = (int32_t)polls;
         }
-        if (first_clr >= 0 && first_set < 0 && (sta & 0x8000u) != 0u) {
+        if (first_clr >= 0 && first_set < 0 && (sta & 0x000Fu) != 0u) {
             first_set = (int32_t)polls;
             polls++;
             break;

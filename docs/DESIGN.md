@@ -344,21 +344,18 @@ code — completion is the beep + phase advance only.
 
 ## Known deviations / not-yet-possible
 
-- **NOR-backed settings persistence is HW-unproven**: `sys_cfg_save()` (`ui_power.c:184`) does the full
-  A/B-slot + CRC write (`nor_sector_erase` + `nor_program`).
-  Since 2026-12-14 the flash/superloop images compile the SFI
-  write driver in by default (`NOR_WRITE=1` per-image in the
-  Makefile; RAM-window images pin it 0 - the 10 KB SRAM image
-  has no PSRAM copy path and its SVC budget cannot fit the
-  driver). Until the driver is proven on hardware the shell may
-  still toast `NOT SAVED (NOR RO)` once per row focus while the
-  RAM copy stays authoritative; override with `make NOR_WRITE=0`
-  for read-only builds. This applies to
-  `sys_cfg_t` settings only — Alarm (`/ALARMS.TXT`) and
-  Authenticator (`/AUTH.TXT`) persistence is separate SD text-file
-  I/O and is not gated by NOR writes. Digit quick-launch
-  assignments are RAM-only by construction (toast
-  `RAM ONLY (NO SAVE)`), independent of the NOR gate.
+- **NOR-backed settings persistence is HW-PROVEN (2026-12-20)**:
+  `sys_cfg_save()` (`ui_power.c:184`) does the full A/B-slot + CRC
+  write (`nor_sector_erase` + `nor_program`) into `0x1FC000–0x200000`
+  (relocated below the Winbond W25Q32JV PSL block-protect boundary at
+  `0x200000`, `SR1=0x94`/`SR2=0x03`). With `.psram_text` placement on
+  all write/unlock paths, single-SPI `sfi_go()` cleanup, and
+  `SFI_PROG_CHUNK=64u`, `nortest` passed on device (`erase=0 nonff=0
+  prog=0 rdiff=0 restore=0 match=1`). Override read-only with
+  `make NOR_WRITE=0`. Alarm (`/ALARMS.TXT`) and Authenticator
+  (`/AUTH.TXT`) persistence is separate SD text-file I/O. Digit
+  quick-launch assignments remain RAM-only by construction (toast
+  `RAM ONLY (NO SAVE)`).
 - **Some exits still snap by design**: confirm-modal execute and
   quick-sheet execute paths close instantly (only their cancel
   paths slide out), and the shutdown card has no exit slide — see

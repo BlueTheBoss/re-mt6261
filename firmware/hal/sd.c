@@ -122,16 +122,20 @@ static void msdc_rst_pulse(void) {
 /* Abort an incomplete/timed-out GDMA SD transfer cleanly so MSDC0 never
  * stays wedged in SDCBUSY/FIFO-full state for subsequent PIO/DMA reads. */
 static void msdc_dma_abort(volatile uint32_t *gd) {
+    uint32_t t0;
     MSDC_CFG &= ~(1u << 17);
     gd[0x18u / 4u] = 0u;
     gd[0x20u / 4u] = 0x8000u;
     msdc_rst_pulse();
-    msdc_clear_fifo();
     (void)SDC_CMDSTA;
     (void)SDC_DATSTA;
+    t0 = GPT4_DAT;
+    while ((SDC_STA & 0x01u) != 0u &&
+           (uint32_t)(GPT4_DAT - t0) < 20u * GPT4_TICKS_MS) {
+    }
     if ((SDC_STA & 0x01u) != 0u) {
-        uint32_t t0 = GPT4_DAT;
-        /* Stock CMD12 STOP template 0x438C (SDC_CMD_STOP | R1b | CMD12) */
+        /* Try STOP (CMD12, stock template 0x438C) to exit card DATA state. */
+        t0 = GPT4_DAT;
         SDC_ARG = 0u;
         SDC_CMD = 0x438Cu;
         while ((uint32_t)(GPT4_DAT - t0) < 10u * GPT4_TICKS_MS) {
@@ -139,9 +143,16 @@ static void msdc_dma_abort(volatile uint32_t *gd) {
         }
         (void)SDC_CMDSTA;
         (void)SDC_DATSTA;
+        t0 = GPT4_DAT;
+        while ((SDC_STA & 0x01u) != 0u &&
+               (uint32_t)(GPT4_DAT - t0) < 20u * GPT4_TICKS_MS) {
+        }
         msdc_rst_pulse();
-        msdc_clear_fifo();
     }
+    if ((SDC_STA & 0x01u) != 0u) {
+        os_log("SDDMA", "abort stuck sta=%08X", SDC_STA);
+    }
+    msdc_clear_fifo();
 }
 
 static int sd_read_sector_pio(uint32_t lba, uint8_t *buf512) {
@@ -234,7 +245,11 @@ int sd_read_sector_dma_ex(uint32_t lba, uint8_t *buf512, uint8_t chan, uint32_t 
            (uint32_t)(GPT4_DAT - t0) < 50u * GPT4_TICKS_MS) {
     }
     if ((REG32(GDMA_BASE) & gdma_mask) != 0u) {
-        os_log("SDDMA", "gdma TO sta=%08X gd=%08X", SDC_STA, REG32(GDMA_BASE));
+        uint32_t ds = SDC_DATSTA & 0xFFFFu;
+        uint32_t gd_sta = REG32(GDMA_BASE);
+        uint32_t rem = gd[0x10u / 4u];
+        os_log("SDDMA", "TO sta=%08X msta=%08X", SDC_STA, MSDC_STA);
+        os_log("SDDMA", "ds=%04X gd=%08X rem=%u", ds, gd_sta, (unsigned)rem);
         msdc_dma_abort(gd);
         return -7;
     }

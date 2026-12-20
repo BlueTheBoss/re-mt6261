@@ -775,8 +775,11 @@ static void probe_camera_cam10(void) {
     delay_ms(20u);
     REG32(CONFIG_BASE + 0x0324u) = (1u << 6);
 
-    /* Group A: pins 43/44 mode1 AND 27..30 mode1 kept (stock §B6.4) */
-    REG32(GPIO_BASE + 0x0C50u) |= (1u << 12) | (1u << 16);
+    /* Group A: pins 43/44 mode1 (masked!) AND 27..30 mode1 kept (stock §B6.4) */
+    REG32(GPIO_BASE + 0x0C50u) = (saved_mode5 & ~((0xFu << 12) | (0xFu << 16))) |
+                                 (1u << 12) | (1u << 16);
+    usb_printf("CAM10 m3=%08X m5=%08X\n", (unsigned)*mode3,
+               (unsigned)REG32(GPIO_BASE + 0x0C50u));
     cam10_case("A", "W80", 0x80u, 0, 0xF0u, 0);
     cam10_case("A", "R80_F0", 0x80u, 1, 0xF0u, 0);
     cam10_case("A", "W80_F1", 0x80u, 0, 0xF1u, 0);
@@ -784,6 +787,16 @@ static void probe_camera_cam10(void) {
     cam10_case("A", "W82", 0x82u, 0, 0xF0u, 0);
     cam10_case("A", "R82", 0x82u, 1, 0xF0u, 0);
     cam10_case("A", "NOSTART", 0x80u, 1, 0xF0u, 1);
+    {
+        uint8_t f0 = 0xFFu, f1 = 0xFFu;
+        uint8_t r0 = 0xF0u, r1 = 0xF1u;
+        int rc0 = i2c_hw_write(0x80u, &r0, 1u) || i2c_hw_read(0x80u, &f0, 1u);
+        int rc1 = i2c_hw_write(0x80u, &r1, 1u) || i2c_hw_read(0x80u, &f1, 1u);
+        const char *verdict = (f0 == 0xBAu) ? "GC6133" :
+                              ((f0 == 0x61u && f1 == 0x53u) ? "GC6153" : "NO-ID");
+        usb_printf("CAM10 ID_A rc0=%d rc1=%d f0=%02X f1=%02X -> %s\n",
+                   rc0, rc1, (unsigned)f0, (unsigned)f1, verdict);
+    }
 
     /* Group B: camera SCCB pins 27/28/30 mode1, 43/44 restored */
     REG32(GPIO_BASE + 0x0C50u) = saved_mode5;
@@ -804,7 +817,7 @@ static void probe_camera_cam10(void) {
         int rc1 = i2c_hw_write(0x80u, &r1, 1u) || i2c_hw_read(0x80u, &f1, 1u);
         const char *verdict = (f0 == 0xBAu) ? "GC6133" :
                               ((f0 == 0x61u && f1 == 0x53u) ? "GC6153" : "NO-ID");
-        usb_printf("CAM10 ID rc0=%d rc1=%d f0=%02X f1=%02X -> %s\n",
+        usb_printf("CAM10 ID_B rc0=%d rc1=%d f0=%02X f1=%02X -> %s\n",
                    rc0, rc1, (unsigned)f0, (unsigned)f1, verdict);
     }
 
@@ -1953,19 +1966,22 @@ static int usb_handle_line_v2(char *line) {
         static uint8_t evbuf[70] __attribute__((section(".psram_bss")));
         static uint8_t nvrec[47] __attribute__((section(".psram_bss")));
         static uint8_t params47[47] __attribute__((section(".psram_bss")));
-        int mode = 2; /* 0 pump, 1 down, 2 seq */
+        int mode = 2; /* 0 pump, 1 down, 2 seq, 3 down+rxie, 4 down+gdma_preset */
         int rc = 0;
         uint32_t n_pump;
         if (ntok >= 2) {
             if (v2_tok_eq(tok[1], tlen[1], "pump")) mode = 0;
             else if (v2_tok_eq(tok[1], tlen[1], "down")) mode = 1;
             else if (v2_tok_eq(tok[1], tlen[1], "seq")) mode = 2;
+            else if (v2_tok_eq(tok[1], tlen[1], "rxie")) mode = 3;
+            else if (v2_tok_eq(tok[1], tlen[1], "dma")) mode = 4;
             else { v2_err(cmd, "BADARG"); return 1; }
         }
         if (mode == 0) {
             n_pump = btif_rx_pump(cap, sizeof(cap));
-            usb_printf("BTPUMP n=%u rxtot=%u sta=%04X data=", (unsigned)n_pump,
-                       (unsigned)btif_rx_total_count(), (unsigned)REG16(0xA00B0014u));
+            usb_printf("BTPUMP n=%u rxtot=%u sta=%04X int=%04X data=", (unsigned)n_pump,
+                       (unsigned)btif_rx_total_count(), (unsigned)REG16(0xA00B0014u),
+                       (unsigned)REG16(0xA00B0008u));
             for (uint32_t i = 0u; i < n_pump && i < sizeof(cap); i++) {
                 usb_printf("%02X", (unsigned)cap[i]);
             }
@@ -1974,18 +1990,28 @@ static int usb_handle_line_v2(char *line) {
             return 1;
         }
         btif_init();
-        usb_printf("BTINIT sta=%04X ctrl=%04X drained=%u rxtot=%u\n",
+        if (mode == 3) btif_set_ctrl(1u);
+        if (mode == 4) {
+            /* RE2 btaudio REPORT: ungate DMA + stock GDMA ch16/ch15 CON presets. */
+            CLKGATE_CTL1_CLR = CLKGATE_CTL1_DMA;
+            REG32(0xA0071014u) = 0x00048010u;
+            REG32(0xA0070F14u) = 0x00000010u;
+        }
+        usb_printf("BTINIT sta=%04X ctrl=%04X int=%04X r48=%04X r4c=%04X drained=%u rxtot=%u\n",
                    (unsigned)REG16(0xA00B0014u), (unsigned)REG16(0xA00B0004u),
+                   (unsigned)REG16(0xA00B0008u), (unsigned)REG16(0xA00B0048u),
+                   (unsigned)REG16(0xA00B004Cu),
                    (unsigned)btif_rx_drained_count(), (unsigned)btif_rx_total_count());
         rc = bt_patch_download();
-        usb_printf("BTPDOWN rc=%d last=%d chunks=%u acks=%u bytes=%u rxtot=%u sta=%04X\n",
+        usb_printf("BTPDOWN rc=%d last=%d chunks=%u acks=%u bytes=%u rxtot=%u sta=%04X int=%04X\n",
                    rc, bt_patch_last_rc(), (unsigned)bt_patch_last_chunks(),
                    (unsigned)bt_patch_last_acks(), (unsigned)bt_patch_last_bytes(),
-                   (unsigned)btif_rx_total_count(), (unsigned)REG16(0xA00B0014u));
+                   (unsigned)btif_rx_total_count(), (unsigned)REG16(0xA00B0014u),
+                   (unsigned)REG16(0xA00B0008u));
         n_pump = btif_rx_pump(cap, sizeof(cap));
         usb_printf("BTPOSTPATCH pump=%u rxtot=%u\n", (unsigned)n_pump,
                    (unsigned)btif_rx_total_count());
-        if (mode == 1 || rc != 0) {
+        if (mode == 1 || mode == 3 || mode == 4 || rc != 0) {
             v2_end(cmd, rc == 0 ? 0 : -1);
             return 1;
         }
@@ -2127,9 +2153,13 @@ static int usb_handle_line_v2(char *line) {
     if (V2_IS("sfiprobe")) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         uint32_t p[10] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+        uint8_t sr2 = 0u, sr3 = 0u;
         int rc = nor_sfi_probe(p);
-        usb_printf("SFIPROBE rc=%d ID=%d,%08X SR=%d,%02X RD=%d,%08X MAC=%08X DIR=%08X MISC=%08X M3=%08X\n",
+        int rc2 = nor_read_sr(0x35u, &sr2);
+        int rc3 = nor_read_sr(0x15u, &sr3);
+        usb_printf("SFIPROBE rc=%d ID=%d,%08X SR=%d,%02X SR2=%d,%02X SR3=%d,%02X RD=%d,%08X MAC=%08X DIR=%08X MISC=%08X M3=%08X\n",
                    rc, (int)p[0], (unsigned)p[1], (int)p[2], (unsigned)p[3],
+                   rc2, (unsigned)sr2, rc3, (unsigned)sr3,
                    (int)p[4], (unsigned)p[5], (unsigned)p[6], (unsigned)p[7],
                    (unsigned)p[8], (unsigned)p[9]);
         v2_end(cmd, rc == 0 ? 0 : -1);
@@ -2140,13 +2170,23 @@ static int usb_handle_line_v2(char *line) {
     }
     if (V2_IS("nortest")) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
-        /* NOR write-path probe (NOR_WRITE=1 builds): JEDEC, erase the
-         * unused pool sector 0x2B3000, program a pattern, readback-verify,
-         * then restore the sector's original contents. */
+        /* NOR write-path probe (NOR_WRITE=1 builds): JEDEC, SR1/SR2 check
+         * (optional `nortest unlock` does volatile-only 0x50+0x01 BP clear),
+         * erase the unused pool sector 0x2B3000, program a pattern,
+         * readback-verify, then restore the sector's original contents. */
         static uint8_t bak[4096] __attribute__((section(".psram_bss"), aligned(4)));
         static uint8_t pat[1024] __attribute__((section(".psram_bss"), aligned(4)));
         static uint8_t rdbuf[1024] __attribute__((section(".psram_bss"), aligned(4)));
         const uint32_t scratch = NOR_POOL_OFF + 0x3000u;
+        uint8_t sr1_pre = 0u, sr1_post = 0u, sr2 = 0u;
+        int do_unlock = (ntok >= 2 && v2_tok_eq(tok[1], tlen[1], "unlock"));
+        if (do_unlock) {
+            (void)nor_sr_volatile_unlock(&sr1_pre, &sr1_post, &sr2);
+        } else {
+            (void)nor_read_sr(0x05u, &sr1_pre);
+            sr1_post = sr1_pre;
+            (void)nor_read_sr(0x35u, &sr2);
+        }
         uint32_t jedec = nor_jedec();
         int rc_erase = -99, rc_prog = -99, rc_restore = -99;
         uint32_t nonff = 0xFFFFu, rdiff = 0xFFFFu, match = 0u;
@@ -2171,8 +2211,10 @@ static int usb_handle_line_v2(char *line) {
             }
         }
         match = (rc_prog == 0 && rdiff == 0u) ? 1u : 0u;
-        usb_printf("NORTEST jedec=%06X erase=%d nonff=%u prog=%d rdiff=%u restore=%d match=%u\n",
-                   (unsigned)jedec, rc_erase, (unsigned)nonff, rc_prog,
+        usb_printf("NORTEST jedec=%06X sr1=%02X->%02X sr2=%02X bp=%u erase=%d nonff=%u prog=%d rdiff=%u restore=%d match=%u\n",
+                   (unsigned)jedec, (unsigned)sr1_pre, (unsigned)sr1_post,
+                   (unsigned)sr2, (unsigned)((sr1_post & 0x7Cu) != 0u),
+                   rc_erase, (unsigned)nonff, rc_prog,
                    (unsigned)rdiff, rc_restore, (unsigned)match);
         v2_end(cmd, match ? 0 : -1);
 #else

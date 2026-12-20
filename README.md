@@ -15,7 +15,7 @@ Experimental bare-metal OS (`BareOS`), FreeRTOS port, HAL drivers, USB debug too
 | USB BROM ID | `0E8D:0003` (hold `0` or `*` while plugging powered-off phone) |
 | SPI NOR Flash | Winbond `0xEF7016` (4 MB / 32 Mbit, XIP at `0x10000000`) |
 | Display | `ST7735S` (`0x89F0`) / `GC9106` (`0x9108`) 128×160 RGB565, SIF `0xA0450F80/0F90`, ISINK0–2 backlight |
-| Custom XIP Slot | `0x00A000–0x2B0000` (unsigned `sig=0` GFH slot; `EXT_BOOTLOADER` jumps to `0x1000A5B0` with no hash check; `0x2B0000–0x2B4000` reserved for NOR settings pool) |
+| Custom XIP Slot | `0x00A000–0x1FC000` (unsigned `sig=0` GFH slot; `EXT_BOOTLOADER` jumps to `0x1000A5B0` with no hash check; `0x1FC000–0x200000` reserved for NOR settings pool below Winbond PSL lock) |
 | SRAM / PSRAM | SYSRAM `0x70000000–0x7000B000` (`52 KB` ceiling); 4 MB PSRAM at `0x00000000` when `EMI_REMAP=3` |
 | Stock Firmware Build | `ZB1803_INDIA_PCB01_GSM_MT6261_S00.LAVA_A3_032_024_V3.0_M017_20191107_ENG_IN.BIN` |
 | Stock HW Tag | `LAVA61M_2432_11C_HW` (`2019/11/07`) |
@@ -86,16 +86,18 @@ python3 lava_dbg.py diag
 
 ## What Is Left for the Device
 
-### 1. Pending On-Device Hardware Probes (`fw_flash_gfh.bin` Ready)
-Flash `fw_flash_gfh.bin` and run these diagnostic commands one at a time via `python3 lava_dbg.py`:
-- **`cam10`:** Determine `I2C_STA0C` bit 15 busy/done waveform polarity and confirm `GC6133` (`0xBA`) / `GC6153` (`0x61:0x53`) presence vs. stuck-low SDA.
-- **`fmprobe`:** Confirm whether the VCAMA-LDO power sequence wakes FM FSPI and whether the expected finals + reg62 health read back (headset inserted as antenna).
-- **`btpatch down` / `btpatch` / `btnvr`:** Confirm whether BT RX emits Command Complete / script events after patch download and whether `BTIF_CTRL=1` (RXIE) or DMA ch15/16 is required. `MP33_004` is absent from this unit's FTL (RE2), so the sec-main defaults are used.
-- **`audafe 1`:** Verify AFE digital/DAC power-up (`0x82CD0000`) on real hardware.
-- **`sddma` / `panel`:** Confirm SD GDMA channel/control matching against PIO (`match=1`) and record the unit's physical panel ID (`0x89F0` vs `0x9108`) + GPIO47 strap.
+### 1. On-Device Hardware Probe Results (2026-12-20, `fw_flash_gfh.bin`)
+Verified live via `python3 lava_dbg.py`:
+- **`sfiprobe` / `nortest` (PASS):** `ID=EF7016`, `SR=94 SR2=03 SR3=60`, `RD="SF_B"`, `MAC=00010000`, `M3=00007000`. Winbond `SR1=0x94` + `SR2=0x03` (`SRP0=1, SRP1=1, BP2:0=101`) is **Power-Supply Lock-Down (PSL)** locking `0x200000–0x3FFFFF` (verified via `nortest unlock`: `0x50` set `WEL` `94→96`, `0x01` ignored). Relocating `NOR_POOL_OFF` to `0x1FC000–0x200000`, moving `nor_sector_erase`/`nor_program`/`nor_sr_volatile_unlock` into `.psram_text`, and capping writes to `SFI_PROG_CHUNK=64u` (`68 B` per `0x02` cmd) achieved **`nortest` `erase=0 nonff=0 prog=0 rdiff=0 restore=0 match=1`** at `0x1FF000`.
+- **`tasks` / `stack` / `heap` (PASS):** `UI` peaks at `274w` (`110w` free of `384w`); `STACK free=536 used=808` (`7000A7C0..7000AD00`); `HEAP total=4608 free=864 used=3744 walkok=1 fails=0`; `USBQ fldrop=0/0 rxdrop=0/0`.
+- **`cam10` (I2C polling PASS, sensor pending):** `I2C_STA0C` bit 0 (`TRANSAC_COMP`) is DONE (`rc=0` on started transfers, `rc=-1` on `NOSTART`), `m3=11111111 m5=11111111` (masked cleanly). `ID_A`/`ID_B` both return `f0=00 f1=00`, and `scanhw 1` reports all 112 addresses (`ACK-UNVERIFIED` because `0x0001` fires even without ACK).
+- **`fmprobe` (FSPI alive, partial):** `FM init=1`, `r62=6261` (`HEALTHY`), `FMFINALS pass=11/19` (`hs=0`). Registers `0x60..0xFF` match except `r60=008F`/`r70=0000`; bank `<0x60` (`03/0F/15/16/17/21`) reads `0000`.
+- **`btpatch` / `btnvr` (pending):** `BTNVR rc=-2` (matches RE2: `MP33_004` absent). Default, `btpatch rxie` (`BTIF_CTRL=1`), and `btpatch dma` (GDMA ch16/ch15 `CON` presets) all return `acks=0 rxtot=0 sta=0060`.
+- **`audafe 1` / `0` (PASS):** DAC/AFE bits toggle cleanly (`dac=0C3C` ↔ `0C30`, `vmcu=003C/0028` ↔ `003C/0000`).
+- **`sddma 0` / `panel` (recorded):** `SDDMA` times out with `sta=00008015 msta=0000808D ds=0000 gd=00000001 rem=128` (GDMA ch1 moves 0 words and leaves `SDCBUSY` stuck; PIO works: 32 GB SDHC mounted). `PANEL id=13C0 gpio47=0 dma_to=0`.
 
-### 2. Unimplemented Firmware Subsystems
-- **SPI NOR Erase / Program & settings persistence (`hal/nor.c`, `ui_power.c`):** the SFI erase/program driver is implemented behind `NOR_WRITE_ENABLE` (flash images default to `NOR_WRITE=1`, RAM images pin 0; override with `make NOR_WRITE=0`) and runs from PSRAM (`.psram_text`, copied by `irq_init()`), so it costs no SRAM. **Root cause of the "device crashes/reboots on any settings change" bug:** the stock EF7016 `DIRECT_CTL=0xEB0B57F0` has bit31 set for the quad XIP read (CMD1 `0xEB`), and the transcribed MAC-enable copied that into `MAC_CTL` bit 4 (`MAC_SIO_SEL`). That framed every MAC command (JEDEC `9F`, RDSR `05`, erase `20`, program `02`) for four data lines while the flash is in single-SPI mode, so the flash never answered (`GPRAM=FFFFFF9F`, `JEDEC=FFFFFF`); a settings change then polled a stuck RDSR for the full 3 s timeout with IRQs disabled, which is the freeze/reboot seen on the device. The only write path proven on this phone is the BROM DA (`mediatek_flash/payload/sfi.h`): it sends every command with `qpi=0` (bit 4 clear) and never rewrites the COMBO_MEM_SFI table. `sfi_go()` now matches it, the redundant stock `0x50`/`0x01 02 02` status-register init sequences were dropped, and the bootloader's own EF7016 table is left untouched. HW verdict pending: `sfiprobe` (JEDEC `EF7016` + RDSR + `0x03` read) and `nortest` (erase/program/readback/restore of scratch pool sector `0x2B3000`); until they pass, the RAM copy of `sys_cfg_t` remains authoritative. (Alarm/Authenticator SD `.TXT` persistence is separate SD text I/O and is not NOR-gated.)
+### 2. Unimplemented / Remaining Firmware Subsystems
+- **SPI NOR Erase / Program & settings persistence (`hal/nor.c`, `ui_power.c`):** **HW-PROVEN (`nortest match=1` on 2026-12-20).** Three root causes fixed: (1) `sfi_go()` cleared `MAC_SIO_SEL` bit 4 (single-SPI mode matching the BROM DA) and always unmasks AHB ch2 on timeout; (2) `nor_sector_erase()`, `nor_program()`, and `nor_sr_volatile_unlock()` run wholly from `.psram_text` so no XIP flash fetch/veneer executes during `WIP=1`; (3) `NOR_POOL_OFF` relocated from PSL-locked `0x2B0000` to `0x1FC000–0x200000` (16 KB below `0x200000`) and `nor_program()` chunked to `SFI_PROG_CHUNK=64u` (`68 B` per `0x02` cmd, fitting MT6261 GPRAM / 8-bit `MAC_OUTL`). Override read-only with `make NOR_WRITE=0`. (Alarm/Authenticator SD `.TXT` persistence is separate SD text I/O.)
 - **Bluetooth Host Stack & Patch Storage:** `bt_patch_download()` reads the 29 KB patch from stock XIP `0x1007C9E6` (needs bundling or streaming if that flash range is erased), and L2CAP/RFCOMM/HFP/A2DP/pairing/`@BT` persistence are not implemented.
 - **FM Tuning & Audio Routing:** Frequency tuning, RSSI seek, stereo/mono, and AFE/headset routing still need implementation on top of `fm_init()`.
 - **Camera Sensor Driver (`hal/camera.c`):** GC6133/GC6153 register init tables, CAM DMA capture, and viewfinder scene depend on `cam10` passing.

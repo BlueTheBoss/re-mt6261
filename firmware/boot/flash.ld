@@ -5,7 +5,7 @@ ENTRY(_start)
 
 MEMORY
 {
-    FLASH (rx) : ORIGIN = 0x1000A5B0, LENGTH = 0x002A5A50   /* ends 0x2B0000: settings pool reserved above */
+    FLASH (rx) : ORIGIN = 0x1000A5B0, LENGTH = 0x001F1A50   /* ends 0x1FC000: settings pool below PSL lock @ 0x200000 */
     /* MT6261 BROM SYSRAM ceiling is 0x7000B000 */
     SRAM  (rwx) : ORIGIN = 0x70008000, LENGTH = 0x00003000
     /* PSRAM window (EMI_REMAP=3, see docs/HARDWARE_NOTES.md §10): UI

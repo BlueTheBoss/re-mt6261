@@ -34,8 +34,8 @@ VERIFY_BIN = ROOT / ".verify_readback.bin"
 LAST_FLASH_META = ROOT / ".last_flash_len"
 
 FLASH_SLOT_START = 0x00A000
-FLASH_SLOT_END = 0x2B0000  # matches flash.ld/mk_gfh.py; 0x2B0000..0x2B4000 is the NOR settings pool
-FLASH_SLOT_MAX_LEN = FLASH_SLOT_END - FLASH_SLOT_START  # 0x2A6000 (~2.65 MB)
+FLASH_SLOT_END = 0x1FC000  # matches flash.ld/mk_gfh.py; 0x1FC000..0x200000 is the NOR settings pool (below PSL lock)
+FLASH_SLOT_MAX_LEN = FLASH_SLOT_END - FLASH_SLOT_START  # 0x1F2000 (~1.95 MB)
 RAM_BASE = 0x70008800
 SYSRAM_TOP = 0x7000B000  # verified BROM SYSRAM ceiling (brom.bin 0x0034/0x81ec)
 RAM_SIZE = SYSRAM_TOP - RAM_BASE
@@ -81,7 +81,7 @@ def sha256_file(path: Path) -> str:
 
 
 def validate_flash_image(path: Path) -> tuple[bool, str]:
-    """Ensure the custom firmware image has a valid unsigned GFH header and fits 0x00a000..0x2b0000."""
+    """Ensure the custom firmware image has a valid unsigned GFH header and fits 0x00a000..0x1fc000."""
     if not path.exists():
         return False, f"Missing {path.name}. Run [1] Build first."
     data = path.read_bytes()

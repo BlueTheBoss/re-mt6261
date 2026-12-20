@@ -64,6 +64,7 @@ static inline int nor_in_pool(uint32_t off, uint32_t len) {
 #define SFI_OP_PROG       0x02u
 #define SFI_OP_RDSR       0x05u
 #define SFI_OP_ERASE4K    0x20u
+#define SFI_PROG_CHUNK    64u    /* fits MT6261 GPRAM (<=128/160 B) & 8-bit MAC_OUTL */
 #define SFI_WAIT_MS_MAC   100u   /* single MAC transfer / bus-idle poll */
 #define SFI_WAIT_MS_ERASE 500u   /* covers Winbond W25Q32 4K tSE max (400 ms) */
 
@@ -219,6 +220,50 @@ SFI_CODE int nor_sfi_probe(uint32_t out[10]) {
     return 0;
 }
 
+SFI_CODE int nor_read_sr(uint8_t cmd, uint8_t *out) {
+    uint32_t cpsr;
+    uint32_t w;
+    if (!out) return -2;
+    cpsr = hal_irq_save();
+    if (sfi_xfer(&cmd, 1u, 1u) != 0) {
+        hal_irq_restore(cpsr);
+        return -1;
+    }
+    w = SFI_GRAM[0];
+    hal_irq_restore(cpsr);
+    *out = (uint8_t)((w >> 8) & 0xFFu);
+    return 0;
+}
+
+/* Volatile-only SR1 BP-bit clear (0x50 + 0x01 0x00 sr2): preserves SR2
+ * (QE) and never alters non-volatile flash lock bits. */
+SFI_CODE __attribute__((noinline)) int nor_sr_volatile_unlock(uint8_t *sr1_before,
+                                    uint8_t *sr1_after, uint8_t *sr2_out) {
+    uint8_t cmd, sr1 = 0u, sr2 = 0u, wr[3];
+    uint32_t cpsr = hal_irq_save();
+    int rc = -1;
+    cmd = 0x05u;
+    if (sfi_xfer(&cmd, 1u, 1u) != 0) goto out;
+    sr1 = (uint8_t)((SFI_GRAM[0] >> 8) & 0xFFu);
+    cmd = 0x35u;
+    if (sfi_xfer(&cmd, 1u, 1u) != 0) goto out;
+    sr2 = (uint8_t)((SFI_GRAM[0] >> 8) & 0xFFu);
+    if (sr1_before) *sr1_before = sr1;
+    if (sr2_out) *sr2_out = sr2;
+    cmd = 0x50u;                                         /* volatile SR WREN */
+    if (sfi_xfer(&cmd, 1u, 0u) != 0) goto out;
+    wr[0] = 0x01u; wr[1] = 0x00u; wr[2] = sr2;           /* clear BP bits, keep SR2 */
+    if (sfi_xfer(wr, 3u, 0u) != 0) goto out;
+    if (sfi_wait_ready() != 0) goto out;
+    cmd = 0x05u;
+    if (sfi_xfer(&cmd, 1u, 1u) != 0) goto out;
+    if (sr1_after) *sr1_after = (uint8_t)((SFI_GRAM[0] >> 8) & 0xFFu);
+    rc = 0;
+out:
+    hal_irq_restore(cpsr);
+    return rc;
+}
+
 /* JEDEC ID via SFI MAC read (cmd 0x9F, 3 data bytes: EF 70 16 on the
  * fitted Winbond part). GRAM word0 = cmd | id0<<8 | id1<<16 | id2<<24. */
 SFI_CODE uint32_t nor_jedec(void) {
@@ -248,6 +293,15 @@ int nor_sfi_probe(uint32_t out[10]) {
     (void)out;
     return -1;
 }
+int nor_read_sr(uint8_t cmd, uint8_t *out) {
+    (void)cmd; (void)out;
+    return -1;
+}
+int nor_sr_volatile_unlock(uint8_t *sr1_before, uint8_t *sr1_after,
+                           uint8_t *sr2_out) {
+    (void)sr1_before; (void)sr1_after; (void)sr2_out;
+    return -1;
+}
 #endif
 
 #if NOR_WRITE_ENABLE
@@ -274,6 +328,7 @@ SFI_CODE int nor_program(uint32_t off, const void *buf, uint32_t len) {
         uint32_t room = 256u - (a & 255u);
         uint32_t n = len - done;
         if (n > room) n = room;
+        if (n > SFI_PROG_CHUNK) n = SFI_PROG_CHUNK;
         if (sfi_wren() != 0 || sfi_program_page(a, p + done, n) != 0 ||
             sfi_wait_ready() != 0) {
             goto out;
