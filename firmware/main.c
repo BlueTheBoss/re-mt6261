@@ -34,10 +34,10 @@
 #endif
 
 #ifndef SCHED_STACK_HB
-#define SCHED_STACK_HB 56u
+#define SCHED_STACK_HB 112u
 #endif
 #ifndef SCHED_STACK_BAT
-#define SCHED_STACK_BAT 96u
+#define SCHED_STACK_BAT 128u
 #endif
 #ifndef SCHED_STACK_UI
 /* 384w: proven by bisect (A1d) — the UI tick->timer->paint chain
@@ -2912,6 +2912,8 @@ int main(void) {
     /* Boot splash, then homescreen (ui_app_init) */
 #if defined(FLASH_BUILD)
 #ifndef RAM_SCHED_TEST
+    /* Ensure PSRAM bank 0 is mapped before any .psram_bss service init. */
+    EMI_REMAP = (uint16_t)((EMI_REMAP & ~3u) | 3u);
     bus_init();     /* static message bus + service registry */
     scene_init();   /* scene/app registry */
     apps_register_all(); /* app manifest: apps/ register their scenes */
@@ -3065,12 +3067,31 @@ int main(void) {
 #ifndef RAM_SCHED_TEST
 static kernel_task_info_t g_hb_infos[5] __attribute__((section(".psram_bss"), aligned(4)));
 #endif
+static uint32_t g_hb_prev_hb, g_hb_prev_bat, g_hb_prev_ui, g_hb_prev_usb;
+
+static __attribute__((noinline)) void hb_log_sample(void) {
+#ifndef RAM_SCHED_TEST
+    uint32_t n = kernel_task_snapshot(g_hb_infos, 5u);
+    for (uint32_t i = 0u; i < n; i++) {
+        os_log("STK", "%s hwm=%u/%u", g_hb_infos[i].pcName,
+               (unsigned)g_hb_infos[i].usStackHWMWords,
+               (unsigned)g_hb_infos[i].usStackDepth);
+    }
+#endif
+    os_log("LOAD", "hb=%u bat=%u ui=%u usb=%u",
+           (unsigned)(g_run_hb - g_hb_prev_hb), (unsigned)(g_run_bat - g_hb_prev_bat),
+           (unsigned)(g_run_ui - g_hb_prev_ui), (unsigned)(g_run_usb - g_hb_prev_usb));
+    g_hb_prev_hb = g_run_hb;
+    g_hb_prev_bat = g_run_bat;
+    g_hb_prev_ui = g_run_ui;
+    g_hb_prev_usb = g_run_usb;
+}
+
 static void vHeartbeatTask(void *pvParameters) {
     (void)pvParameters;
     TickType_t last_wake = xTaskGetTickCount();
     uint32_t wedged_logged = 0u;
     uint16_t sample_div = 0u;
-    uint32_t prev_hb = 0u, prev_bat = 0u, prev_ui = 0u, prev_usb = 0u;
 #ifdef RAM_SCHED_TEST
     (void)last_wake;
 #endif
@@ -3096,21 +3117,7 @@ static void vHeartbeatTask(void *pvParameters) {
 #endif
         if (++sample_div >= 60u) { /* 60 x 500 ms = 30 s */
             sample_div = 0u;
-#ifndef RAM_SCHED_TEST
-            uint32_t n = kernel_task_snapshot(g_hb_infos, 5u);
-            for (uint32_t i = 0u; i < n; i++) {
-                os_log("STK", "%s hwm=%u/%u", g_hb_infos[i].pcName,
-                       (unsigned)g_hb_infos[i].usStackHWMWords,
-                       (unsigned)g_hb_infos[i].usStackDepth);
-            }
-#endif
-            os_log("LOAD", "hb=%u bat=%u ui=%u usb=%u",
-                   (unsigned)(g_run_hb - prev_hb), (unsigned)(g_run_bat - prev_bat),
-                   (unsigned)(g_run_ui - prev_ui), (unsigned)(g_run_usb - prev_usb));
-            prev_hb = g_run_hb;
-            prev_bat = g_run_bat;
-            prev_ui = g_run_ui;
-            prev_usb = g_run_usb;
+            hb_log_sample();
         }
         TASK_LOOP_END();
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(500u));
