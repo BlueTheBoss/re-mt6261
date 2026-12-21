@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 void audio_init(void);
+void audio_unmute(void);
 void audio_mute(void);
 void audio_beep(uint16_t freq_hz, uint16_t dur_ms);
 void audio_click(void);

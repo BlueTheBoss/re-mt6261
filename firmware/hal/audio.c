@@ -104,6 +104,14 @@ uint8_t audio_get_volume(void) {
     return spk_vol;
 }
 
+void audio_unmute(void) {
+    audio_init();
+    GPIO_DOUT_SET(GPIO_AUDIO_PA_PIN) = (1u << GPIO_AUDIO_PA_PIN);
+    PMU_SPK_CON0 = (uint16_t)((PMU_SPK_CON0 & (uint16_t)~SPK_VOL_MASK) |
+                              SPK_CON0_EN | (uint16_t)((spk_vol & 3u) << 4));
+    PMU_SPK_CON7 |= 0x0100u;
+}
+
 void audio_mute(void) {
     GPIO_DOUT_CLR(GPIO_AUDIO_PA_PIN) = (1u << GPIO_AUDIO_PA_PIN);
     PMU_SPK_CON0 &= (uint16_t)~SPK_CON0_EN;

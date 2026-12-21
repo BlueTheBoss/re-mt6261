@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include "hal/audio.h"
 #include "hal/audio_pcm.h"
+#include "hal/dsp_patch_data.h"
 
 void *memset(void *dst, int v, size_t n);
 
@@ -202,8 +203,14 @@ int audio_pcm_dsp_cold_boot(void) {
     REG32(0x83010800u) = (REG32(0x83010800u) & ~0x1F00u) | 0x0100u;
     REG32(0x83010800u) &= ~0x2000u;
 #endif
-    /* 0xF028D164: DSP clock gate readback + hardware ROM patch slots 0..1 */
+    /* 0xF028D164 + 0x10033F72: DSP clock gate readback + PM24 ROM patch to 0x8202F000 */
     pcm_write16(0x82C00040u, pcm_read16(0x82C00040u));
+    pcm_write16(0x83030000u, 0x000Cu);
+    pcm_write16(0x83030000u, 0x000Du);
+    pcm_write16(0x83030000u, 0x000Eu);
+    pcm_write16(0x83030000u, 0x000Fu);
+    pcm_write16(0x83030000u, 0x000Cu);
+    pcm_write16(0x83030000u, 0x000Du);
     pcm_write16(0x82CC0100u, 0u);
     for (uint32_t i = 0u; i < 2u; i++) {
         uint32_t base = 0x82CC0000u + (i << 4);
@@ -212,6 +219,15 @@ int audio_pcm_dsp_cold_boot(void) {
         pcm_write16(base + 0x8u, dsp_patch_slots[i].lo);
         pcm_write16(base + 0xCu, dsp_patch_slots[i].hi);
     }
+#ifndef AUDIO_PCM_HOST_SIM
+    {
+        volatile uint32_t *pm_dst = (volatile uint32_t *)0x8202F000u;
+        uint32_t n_words = (uint32_t)(sizeof(dsp_pm_patch_words) / sizeof(dsp_pm_patch_words[0]));
+        for (uint32_t i = 0u; i < 0x3FFu; i++) {
+            pm_dst[i] = (i < n_words) ? dsp_pm_patch_words[i] : 0u;
+        }
+    }
+#endif
     pcm_write16(0x82CC0100u, 3u);
 
     /* Hold DSP in reset, enable DSP 0x40 CG CLR, release reset 6->7 */
@@ -272,13 +288,19 @@ int audio_pcm_dsp_cold_boot(void) {
     /* 0xF028D01E..0xF028D030: dump.bin @ 0x100654DC (0xE290) and 0x10065524 (0x0480) */
     pcm_write16(0x82207486u, 0xE290u);
     pcm_write16(0x82207488u, 0x0480u);
-    pcm_write16(0x82CA000Cu, (uint16_t)(pcm_read16(0x82CA000Cu) | 0x0080u));
+    pcm_write16(0x82CA000Cu, (uint16_t)(pcm_read16(0x82CA000Cu) | 0x00F0u));
     /* 0xF028D0F0..0xF028D106: DSP TDMA window defaults from 0xF008C35C */
     pcm_write16(0x83030018u, 7u);
     pcm_write16(0x8303001Cu, 0x07FFu);
     pcm_write16(0x83030020u, 25u);
     pcm_write16(0x83030024u, 50u);
+    /* 0xF027D7E4 + 0xF028D10C + 0xF030A3B0: TDMA DSP frame sync & DM/idle ctrl */
+    pcm_write32(0x83020184u, 0x0000026Fu);
+    pcm_write16(0x830204F0u, (uint16_t)(pcm_read16(0x830204F0u) | 0x0016u));
+    (void)pcm_read16(0x82100000u);
+    pcm_write16(0x82207410u, 0x000Bu);
     g_dsp_booted = 1u;
+    (void)audio_pcm_dsp_boot_handshake(0u);
     return 0;
 }
 
@@ -349,6 +371,66 @@ void audio_pcm_afe_route_apply(int on, int spk_mode) {
     }
 }
 
+/* Transcribed from secmain @ 0xF02B6528 / 0xF02B6678. */
+static uint8_t afe_rate_code(uint32_t hz, uint8_t *idx_out) {
+    uint8_t idx = 4u, code = 0x20u;
+    if (hz <= 8000u)       { idx = 0u;  code = 0x00u; }
+    else if (hz <= 11025u) { idx = 1u;  code = 0x11u; }
+    else if (hz <= 12000u) { idx = 2u;  code = 0x12u; }
+    else if (hz <= 16000u) { idx = 4u;  code = 0x20u; }
+    else if (hz <= 22050u) { idx = 5u;  code = 0x21u; }
+    else if (hz <= 24000u) { idx = 6u;  code = 0x22u; }
+    else if (hz <= 32000u) { idx = 8u;  code = 0x40u; }
+    else if (hz <= 44100u) { idx = 9u;  code = 0x41u; }
+    else                   { idx = 10u; code = 0x42u; }
+    if (idx_out) *idx_out = idx;
+    return code;
+}
+
+/* Transcribed from secmain @ 0xF02B69B8 (Audio_PlaybackOn) + 0xF0303070 + 0xF03052F4. */
+static void dsp_pcm_playback_on(uint32_t sample_rate_hz, uint16_t frame_cnt) {
+    uint8_t idx = 4u;
+    uint8_t code = afe_rate_code(sample_rate_hz, &idx);
+    uint32_t sr = sample_rate_hz ? sample_rate_hz : AUDIO_PCM_DEFAULT_RATE;
+    uint16_t sr_div = (uint16_t)(0x0BB7E890u / sr + 1u);
+
+    pcm_write16(0x82CD0024u,
+                (uint16_t)((pcm_read16(0x82CD0024u) & (uint16_t)~(0x000Fu << 6)) |
+                           (uint16_t)((uint16_t)idx << 6)));
+    pcm_write16(0x82207E52u, sr_div);
+    pcm_write16(0x82207AF8u, 0x0400u);
+    pcm_write16(0x82207E7Au, (uint16_t)(pcm_read16(0x82207E7Au) | 0x0008u));
+
+    pcm_write16(0x82207DF0u, 0x0020u);
+    pcm_write16(0x82207DF2u, (uint16_t)code);
+    pcm_write16(0x82207DF4u, 0x0020u);
+    pcm_write16(0x82207DF6u, 0x0800u);
+    pcm_write16(0x82207DF8u, 0x0800u);
+    pcm_write16(0x82207E7Eu, frame_cnt ? frame_cnt : AUDIO_PCM_DEFAULT_CNT);
+    pcm_write16(0x82207B14u, 0x8000u);
+
+    /* 0xF02F5F84(2) -> secmain @ 0xF036BBCA[2] */
+    pcm_write16(0x82207ADAu, 0x000Au);
+    pcm_write16(0x82207ADCu, 0x000Au);
+    pcm_write16(0x82207ADEu, 0x424Fu);
+    pcm_write16(0x82207AE6u, 0x0000u);
+
+    pcm_write16(0x83030004u, 0x0838u);
+}
+
+/* Transcribed from secmain @ 0xF02B6914 (Audio_PlaybackOff) + 0xF02E3498. */
+static void dsp_pcm_playback_off(void) {
+    pcm_write16(0x82207E7Au, (uint16_t)(pcm_read16(0x82207E7Au) & (uint16_t)~0x0008u));
+    pcm_write16(0x82207DF0u, 0u);
+    pcm_write16(0x82207DF2u, 0u);
+    pcm_write16(0x82207DF4u, 0x005Fu);
+    pcm_write16(0x82207DF8u, 0x005Fu);
+    pcm_write16(0x82207DF6u, 0u);
+    pcm_write16(0x82207B14u, 0x8000u);
+    pcm_write16(0x83030004u, 0x0839u);
+    pcm_write16(0x82207CA8u, (uint16_t)(pcm_read16(0x82207CA8u) & (uint16_t)~0x0003u));
+}
+
 void audio_pcm_set_window(uint16_t bank, uint16_t off_words, uint16_t count) {
     if (count == 0u) count = AUDIO_PCM_DEFAULT_CNT;
     if (count > AUDIO_PCM_MAX_FRAME) count = AUDIO_PCM_MAX_FRAME;
@@ -406,8 +488,24 @@ int audio_pcm_init(uint32_t sample_rate_hz) {
     pcm_write16(0x82CD0018u, (uint16_t)(pcm_read16(0x82CD0018u) | 0x0028u));
     pcm_write16(0x82CD0024u, (uint16_t)(pcm_read16(0x82CD0024u) | 0x003Cu));
     pcm_write16(0x82CD0000u, (uint16_t)(pcm_read16(0x82CD0000u) | 0x0001u));
+    audio_unmute();
 
     g_pcm.sample_rate = sample_rate_hz;
+    if (g_pcm.dsp_boot_rc == 0) {
+        uint16_t fcnt = g_custom_window ? g_pcm.count : AUDIO_PCM_DEFAULT_CNT;
+        dsp_pcm_playback_on(sample_rate_hz, fcnt);
+#ifndef AUDIO_PCM_HOST_SIM
+        for (uint32_t w = 0u; w < 40u; w++) {
+            pcm_delay_ms(1u);
+            if ((pcm_read16(0x82207B14u) & 0x8000u) == 0u ||
+                (pcm_read16(DSP_MBOX_LEN) & 0x3FFFu) != 0u) {
+                break;
+            }
+        }
+#else
+        pcm_delay_ms(2u);
+#endif
+    }
     if (!g_custom_window) {
         audio_pcm_sync_dsp_geom(AUDIO_PCM_DEFAULT_BANK, AUDIO_PCM_DEFAULT_OFF, AUDIO_PCM_DEFAULT_CNT);
     }
@@ -424,6 +522,9 @@ int audio_pcm_init(uint32_t sample_rate_hz) {
 
 void audio_pcm_stop(void) {
     audio_pcm_silence();
+    if (g_pcm.dsp_boot_rc == 0) {
+        dsp_pcm_playback_off();
+    }
     pcm_write16(0x82CD000Cu, (uint16_t)(pcm_read16(0x82CD000Cu) | 0x0200u));
     pcm_write16(0x82CD0018u, (uint16_t)(pcm_read16(0x82CD0018u) & (uint16_t)~0x006Au));
     pcm_write16(0x82CD0024u, (uint16_t)(pcm_read16(0x82CD0024u) & (uint16_t)~0x000Cu));
@@ -567,6 +668,12 @@ int audio_pcm_dsp_boot_handshake(uint16_t mode) {
     for (spins = 0u; spins < 0x20000u; spins++) {
         if (pcm_read16(DSP_MBOX_BOOT_FLAG) == 0x8888u) {
             pcm_write16(DSP_MBOX_BOOT_FLAG, 0u);
+            audio_pcm_dsp_write_pm24(4u, DSP_ISLAND_C03_OFF,
+                                     dsp_island_c03_pm24,
+                                     (uint32_t)sizeof(dsp_island_c03_pm24));
+            audio_pcm_dsp_write_pm24(4u, DSP_ISLAND_C02_OFF,
+                                     dsp_island_c02_pm24,
+                                     (uint32_t)sizeof(dsp_island_c02_pm24));
             pcm_write16(DSP_MBOX_BOOT_CTRL, 0u);
             pcm_write16(DSP_TDMA_CTRL_H, 1u);
             for (uint32_t j = 0u; j < 0x20000u; j++) {
@@ -651,6 +758,8 @@ int audio_pcm_sine_test(uint16_t freq_hz, uint16_t dur_ms) {
         }
     }
 
+    g_pcm.last_b14 = pcm_read16(0x82207B14u);
+    g_pcm.last_e7a = pcm_read16(0x82207E7Au);
     audio_pcm_stop();
     return (int)sent;
 }

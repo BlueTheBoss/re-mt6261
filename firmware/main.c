@@ -2378,11 +2378,12 @@ static int usb_handle_line_v2(char *line) {
         audio_wav_stop();
         int sent = audio_pcm_sine_test((uint16_t)freq, (uint16_t)dur);
         const audio_pcm_state_t *st = audio_pcm_state();
-        usb_printf("AUDSINE freq=%u dur=%u sent=%d bnk=%u off=%04X/%04X cnt=%u dsp=%d/%d geom=%u cur=%04X d74=%04X/%04X\n",
+        usb_printf("AUDSINE freq=%u dur=%u sent=%d bnk=%u off=%04X/%04X cnt=%u dsp=%d/%d geom=%u cur=%04X b14=%04X e7a=%04X d74=%04X/%04X\n",
                    (unsigned)freq, (unsigned)dur, sent, (unsigned)st->bank,
                    (unsigned)st->off0, (unsigned)st->off1, (unsigned)st->count,
                    audio_pcm_dsp_is_booted(), (int)st->dsp_boot_rc,
                    (unsigned)st->dsp_geom_ok, (unsigned)st->cursor,
+                   (unsigned)st->last_b14, (unsigned)st->last_e7a,
                    (unsigned)REG16(0x82207400u), (unsigned)REG16(0x82207402u));
         v2_end(cmd, sent > 0 ? 0 : -1);
 #else

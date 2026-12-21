@@ -501,6 +501,7 @@ int sd_seek_sector(sd_open_file_t *f, uint32_t byte_off)
 
 /* ---------------- Audio / torch / headset stubs ---------------- */
 void audio_init(void) { }
+void audio_unmute(void) { }
 void audio_mute(void) { }
 void audio_beep(uint16_t freq_hz, uint16_t dur_ms)
 {
