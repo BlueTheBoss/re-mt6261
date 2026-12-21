@@ -5,6 +5,15 @@
 
 #include "services/sha1.h"
 
+#ifdef FLASH_BUILD
+#define SHA1_SCRATCH_BSS __attribute__((section(".psram_bss"), aligned(4)))
+#else
+#define SHA1_SCRATCH_BSS
+#endif
+
+static uint32_t g_sha1_w[80]   SHA1_SCRATCH_BSS;
+static uint8_t  g_sha1_tail[128] SHA1_SCRATCH_BSS;
+
 static uint32_t rol32(uint32_t x, unsigned n)
 {
     return (x << n) | (x >> (32u - n));
@@ -26,7 +35,7 @@ static void put32be(uint8_t *p, uint32_t v)
 
 static void sha1_block(uint32_t h[5], const uint8_t *p)
 {
-    uint32_t w[80];
+    uint32_t *w = g_sha1_w;
     uint32_t a, b, c, d, e, f, k, tmp;
     int i;
 
@@ -66,7 +75,7 @@ void sha1_digest(const uint8_t *data, uint32_t len, uint8_t out[20])
     uint32_t h[5];
     uint32_t full, rem, i, tail_len;
     uint64_t bitlen;
-    uint8_t tail[128];
+    uint8_t *tail = g_sha1_tail;
 
     if (out == NULL)
         return;

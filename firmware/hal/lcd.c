@@ -244,9 +244,10 @@ static void lcd_init_interface(lcd_panel_t panel) {
         tim |= (1u << 16);
     }
     if (mpll_active) {
-        /* Exact stock 132 MHz timings from dump.bin (0x10022d70 / 0x10022e58) */
+        /* Exact stock 132 MHz timings from dump.bin (0x10022d70 / 0x10022e58);
+         * ST7735S 0xCC34 byte time is ~545 ns (~14.2 GPT4 ticks @ 26 MHz). */
         tim = (tim & ~0xFFFFu) | (panel == LCD_PANEL_GC9106 ? 0x9910u : 0xCC34u);
-        sif_wait_ticks = (panel == LCD_PANEL_GC9106) ? 10u : 24u;
+        sif_wait_ticks = (panel == LCD_PANEL_GC9106) ? 8u : 15u;
     } else {
         /* 26 MHz XTAL timing (~770 ns/byte, faster PIO under BROM SRAM boot) */
         tim = (tim & ~0xFFFFu) | 0x2210u;

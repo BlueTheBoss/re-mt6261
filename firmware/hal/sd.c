@@ -822,10 +822,10 @@ int sd_write_sector(uint32_t lba, const uint8_t *buf512) {
 
     if (g_sd.present != 1u || buf512 == NULL) return -1;
     t0 = GPT4_DAT;
-    while ((SDC_STA & 0x01u) != 0u &&
-           (uint32_t)(GPT4_DAT - t0) < 10u * GPT4_TICKS_MS) {
+    while ((SDC_STA & 0x8001u) != 0u &&
+           (uint32_t)(GPT4_DAT - t0) < 250u * GPT4_TICKS_MS) {
     }
-    if ((SDC_STA & 0x01u) != 0u) return -1;
+    if ((SDC_STA & 0x8001u) != 0u) return -1;
     (void)SDC_CMDSTA;
     (void)SDC_DATSTA;
 
@@ -872,7 +872,7 @@ int sd_write_sector(uint32_t lba, const uint8_t *buf512) {
     }
     /* Wait for the card's programming busy on DAT0 to clear. */
     t0 = GPT4_DAT;
-    while ((SDC_STA & 0x01u) != 0u &&
+    while ((SDC_STA & 0x8001u) != 0u &&
            (uint32_t)(GPT4_DAT - t0) < 500u * GPT4_TICKS_MS) {
     }
     return 0;

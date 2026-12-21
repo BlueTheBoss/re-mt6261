@@ -37,6 +37,7 @@ typedef struct {
     int16_t          s_prev;
     int16_t          s_next;
     uint8_t          eof_flush;
+    uint8_t          just_finished;
 } wav_ctx_t;
 
 static wav_ctx_t g_wav;
@@ -278,39 +279,46 @@ static int wav_begin_playback(const char *name) {
     return 0;
 }
 
+static void wav_scan_dir_append(uint32_t dir_clus, sd_file_t *tmp_dir,
+                                sd_file_t *out, uint8_t max_out, uint8_t *cnt) {
+    int total = sd_list_dir(dir_clus, tmp_dir, 32u);
+    if (total <= 0) return;
+    for (int i = 0; i < total && *cnt < max_out; i++) {
+        if (!tmp_dir[i].is_dir && has_wav_ext(tmp_dir[i].name)) {
+            uint8_t dup = 0u;
+            for (uint8_t j = 0u; j < *cnt; j++) {
+                if (out[j].first_clus == tmp_dir[i].first_clus &&
+                    out[j].size == tmp_dir[i].size) {
+                    dup = 1u;
+                    break;
+                }
+            }
+            if (!dup) out[(*cnt)++] = tmp_dir[i];
+        }
+    }
+}
+
 int audio_wav_scan(sd_file_t *out, uint8_t max_out, uint8_t *from_audio_dir) {
     if (!out || max_out == 0u) return -1;
     if (from_audio_dir) *from_audio_dir = 0u;
     if (!g_sd.mounted) return -2;
 
     static sd_file_t tmp_dir[32] WAV_PSRAM_BSS;
-    static sd_file_t audio_dir WAV_PSRAM_BSS;
-    uint32_t scan_clus = g_sd.root_clus;
-
-    if (sd_find_entry(g_sd.root_clus, "AUDIO", &audio_dir) == 0 && audio_dir.is_dir) {
-        scan_clus = audio_dir.first_clus;
-        if (from_audio_dir) *from_audio_dir = 1u;
-    }
-
-    int total = sd_list_dir(scan_clus, tmp_dir, 32u);
-    if (total < 0) return total;
-
+    static sd_file_t sub_dir WAV_PSRAM_BSS;
     uint8_t cnt = 0u;
-    for (int i = 0; i < total && cnt < max_out; i++) {
-        if (!tmp_dir[i].is_dir && has_wav_ext(tmp_dir[i].name)) {
-            out[cnt++] = tmp_dir[i];
-        }
-    }
 
-    /* If \Audio\ existed but held no WAVs, fall back to root directory. */
-    if (cnt == 0u && scan_clus != g_sd.root_clus) {
-        if (from_audio_dir) *from_audio_dir = 0u;
-        total = sd_list_dir(g_sd.root_clus, tmp_dir, 32u);
-        for (int i = 0; i < total && cnt < max_out; i++) {
-            if (!tmp_dir[i].is_dir && has_wav_ext(tmp_dir[i].name)) {
-                out[cnt++] = tmp_dir[i];
-            }
-        }
+    if (sd_find_entry(g_sd.root_clus, "MUSIC", &sub_dir) == 0 && sub_dir.is_dir) {
+        wav_scan_dir_append(sub_dir.first_clus, tmp_dir, out, max_out, &cnt);
+        if (cnt > 0u && from_audio_dir) *from_audio_dir = 1u;
+    }
+    if (cnt < max_out &&
+        sd_find_entry(g_sd.root_clus, "AUDIO", &sub_dir) == 0 && sub_dir.is_dir) {
+        uint8_t prev = cnt;
+        wav_scan_dir_append(sub_dir.first_clus, tmp_dir, out, max_out, &cnt);
+        if (cnt > prev && from_audio_dir) *from_audio_dir = 1u;
+    }
+    if (cnt < max_out) {
+        wav_scan_dir_append(g_sd.root_clus, tmp_dir, out, max_out, &cnt);
     }
     return (int)cnt;
 }
@@ -367,6 +375,59 @@ void audio_wav_stop(void) {
     }
     g_wav.info.state = AUDIO_WAV_STOPPED;
     g_wav.eof_flush = 0u;
+    g_wav.just_finished = 0u;
+}
+
+int audio_wav_seek_sec(int32_t delta_sec) {
+    if (g_wav.info.state != AUDIO_WAV_PLAYING &&
+        g_wav.info.state != AUDIO_WAV_PAUSED) {
+        return -1;
+    }
+    uint32_t frame_bytes = (uint32_t)g_wav.info.channels *
+                           (uint32_t)(g_wav.info.bits_per_sample >> 3);
+    uint32_t bps = g_wav.info.src_rate * frame_bytes;
+    if (frame_bytes == 0u || bps == 0u) return -2;
+
+    int64_t target = (int64_t)g_wav.info.data_read + (int64_t)delta_sec * (int64_t)bps;
+    if (target < 0) target = 0;
+    if ((uint64_t)target > (uint64_t)g_wav.info.data_size) {
+        target = (int64_t)g_wav.info.data_size;
+    }
+    uint32_t rel = (uint32_t)target;
+    rel -= (rel % frame_bytes);
+    uint32_t abs_off = g_wav.info.data_offset + rel;
+
+    if (g_wav.use_mem) {
+        g_wav.mem_pos = abs_off;
+    } else {
+        if (sd_seek_sector(&g_wav.sd_file, abs_off) != 0) return -3;
+    }
+    g_wav.io_head = 0u;
+    g_wav.io_tail = 0u;
+    g_wav.stream_eof = 0u;
+    g_wav.phase_q16 = 0u;
+    g_wav.eof_flush = 0u;
+    g_wav.info.data_read = rel;
+    g_wav.info.elapsed_sec = rel / bps;
+
+    (void)wav_fill_io();
+    if (!g_wav.use_mem) {
+        uint32_t sec_skip = abs_off & 511u;
+        if (g_wav.io_tail - g_wav.io_head >= sec_skip) {
+            g_wav.io_head += sec_skip;
+        }
+    }
+    g_wav.s_prev = 0;
+    g_wav.s_next = 0;
+    return 0;
+}
+
+int audio_wav_just_finished(void) {
+    if (g_wav.just_finished) {
+        g_wav.just_finished = 0u;
+        return 1;
+    }
+    return 0;
 }
 
 int audio_wav_tick(void) {
@@ -379,6 +440,7 @@ int audio_wav_tick(void) {
 
         if (g_wav.eof_flush) {
             audio_wav_stop();
+            g_wav.just_finished = 1u;
             return 0;
         }
 

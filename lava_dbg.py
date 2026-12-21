@@ -20,6 +20,7 @@ Write-deny ranges mirror the device-side dbg_denied() table; the device
 check is authoritative — --force/--yes only bypass this host layer.
 """
 import argparse
+import datetime
 import fnmatch
 import glob
 import hashlib
@@ -328,6 +329,54 @@ def cmd_ver(ctx):
     return 0
 
 
+def _timesync_cmd():
+    now = datetime.datetime.now().astimezone()
+    off = now.utcoffset()
+    tz_min = int(off.total_seconds() // 60) if off is not None else 0
+    return (f"timesync {now.year} {now.month} {now.day} "
+            f"{now.hour} {now.minute} {now.second} {tz_min}")
+
+
+def cmd_timesync(ctx):
+    lines = ctx.run(_timesync_cmd())
+    ctx.out(lines)
+    return 0
+
+
+def run_sync_watch(args):
+    """Watch for USB /dev/ttyACM* connect and sync date/time automatically."""
+    was_present = False
+    print("sync-watch: waiting for USB CDC device (/dev/ttyACM*)...", flush=True)
+    while True:
+        try:
+            port = args.port if (args.port and os.path.exists(args.port)) else None
+            if port is None and not args.port:
+                ports = sorted(glob.glob("/dev/ttyACM*"))
+                port = ports[0] if ports else None
+            if port and not was_present:
+                time.sleep(0.8)
+                link = None
+                try:
+                    link = Link(port, verbose_async=False)
+                    link.sync()
+                    now = datetime.datetime.now()
+                    lines, rc = link.cmd(_timesync_cmd(), timeout=3.0)
+                    for l in lines:
+                        print(f"[{now.strftime('%H:%M:%S')}] {l}", flush=True)
+                    was_present = (rc == 0)
+                except Exception as e:
+                    print(f"sync-watch: {e}", file=sys.stderr, flush=True)
+                finally:
+                    if link is not None:
+                        link.close()
+            elif not port and was_present:
+                was_present = False
+                print("sync-watch: USB disconnected, re-armed", flush=True)
+            time.sleep(0.5)
+        except KeyboardInterrupt:
+            return 0
+
+
 def cmd_diag(ctx):
     lines = ctx.run("diag") if not ctx.link.legacy else ctx.run("i")
     if ctx.args.json:
@@ -590,6 +639,17 @@ def cmd_sd(ctx):
                   f"fnv={fnv1a32(bytes(data)):08X}")
             return 0
         lines = [f"SDSEC lba={lba:X} bytes={len(data)} fnv={fnv1a32(bytes(data)):08X}"]
+    elif sub == "put":
+        with open(ctx.args.local, "rb") as f:
+            payload = f.read()
+        if len(payload) > 16384:
+            raise DbgError(f"file too large ({len(payload)} > 16384)", code=2)
+        remote = ctx.args.remote or os.path.basename(ctx.args.local)
+        ctx.run("sdput reset")
+        for off in range(0, len(payload), 20):
+            chunk = payload[off:off + 20].hex()
+            ctx.run(f"sdput data {chunk}", timeout=5.0)
+        lines = ctx.run(f"sdput commit {remote}", timeout=10.0)
     else:
         lines = ctx.run("sd", timeout=10.0)
     ctx.out(lines)
@@ -825,6 +885,8 @@ def build_parser():
     sub = p.add_subparsers(dest="command")
 
     sub.add_parser("ver")
+    sub.add_parser("timesync")
+    sub.add_parser("sync-watch")
     sub.add_parser("diag")
     sub.add_parser("tick")
     sub.add_parser("state")
@@ -848,6 +910,7 @@ def build_parser():
     sd_sub.add_parser("info"); sd_sub.add_parser("ls"); sd_sub.add_parser("init")
     sdr = sd_sub.add_parser("read"); sdr.add_argument("lba"); sdr.add_argument("count", nargs="?", type=int, default=1)
     sdr.add_argument("-o", "--output", default=None)
+    sdp = sd_sub.add_parser("put"); sdp.add_argument("local"); sdp.add_argument("remote", nargs="?", default=None)
     i2 = sub.add_parser("i2c"); i2s = i2.add_subparsers(dest="i2c_cmd")
     b = i2s.add_parser("scan"); b.add_argument("--hw", action="store_true"); b.add_argument("--bus", type=int, default=0)
     i2s.add_parser("scanbb")
@@ -892,7 +955,7 @@ def dispatch(ctx, argv, in_batch=False):
         PARSER.print_help()
         return 2
     fn = {
-        "ver": cmd_ver, "diag": cmd_diag, "tick": cmd_tick, "state": cmd_state,
+        "ver": cmd_ver, "timesync": cmd_timesync, "diag": cmd_diag, "tick": cmd_tick, "state": cmd_state,
         "tasks": cmd_tasks, "heap": cmd_heap, "crash": cmd_crash,
         "peek": cmd_peek, "rd": cmd_peek, "poke": cmd_poke, "wr": cmd_poke,
         "memdump": cmd_memdump, "log": cmd_log, "regs": cmd_regs,
@@ -914,6 +977,8 @@ def dispatch(ctx, argv, in_batch=False):
 def main():
     ap = build_parser()
     args = ap.parse_args(sys.argv[1:])
+    if args.command == "sync-watch":
+        return run_sync_watch(args)
     link = None
     try:
         port = find_port(args.port)

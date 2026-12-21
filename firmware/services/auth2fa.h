@@ -9,10 +9,10 @@
  * (issuer/account are single whitespace-free tokens; blank lines
  * and lines starting with '#' are ignored, not counted bad). */
 
-#define AUTH_MAX_ENTRIES   16
+#define AUTH_MAX_ENTRIES   32
 #define AUTH_ISSUER_MAX    20 /* incl NUL */
 #define AUTH_ACCOUNT_MAX   32 /* incl NUL */
-#define AUTH_SECRET_MAX    20 /* bytes */
+#define AUTH_SECRET_MAX    48 /* bytes */
 
 typedef struct {
     char    issuer[AUTH_ISSUER_MAX];

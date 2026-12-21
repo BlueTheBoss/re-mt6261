@@ -890,6 +890,89 @@ static const app_def_t APPS[APP_COUNT] = {
     { "Pomodoro",  "POMO",    SCENE_POMODORO,  ICON_POMODORO },
 };
 
+static uint8_t g_app_order[APP_COUNT] __attribute__((section(".psram_bss"), aligned(4)));
+static uint8_t g_app_order_loaded;
+static uint8_t g_launcher_reorder;
+
+static void app_order_reset(void)
+{
+    uint8_t i;
+    for (i = 0u; i < APP_COUNT; i++) g_app_order[i] = i;
+}
+
+static uint8_t app_id_at(uint8_t pos)
+{
+    uint8_t id;
+    if (!g_app_order_loaded) {
+        app_order_reset();
+        g_app_order_loaded = 1u;
+    }
+    if (pos >= APP_COUNT) return 0u;
+    id = g_app_order[pos];
+    return (id < APP_COUNT) ? id : pos;
+}
+
+static const app_def_t *app_at(uint8_t pos)
+{
+    return &APPS[app_id_at(pos)];
+}
+
+static uint8_t g_app_ord_buf[128] __attribute__((section(".psram_bss"), aligned(4)));
+
+static uint8_t app_order_save(void)
+{
+    uint32_t p = 0u;
+    uint8_t i;
+    if (!g_sd.mounted) return 0u;
+    for (i = 0u; i < APP_COUNT; i++) {
+        uint8_t v = app_id_at(i);
+        if (i > 0u) g_app_ord_buf[p++] = (uint8_t)' ';
+        if (v >= 10u) g_app_ord_buf[p++] = (uint8_t)('0' + (v / 10u));
+        g_app_ord_buf[p++] = (uint8_t)('0' + (v % 10u));
+    }
+    g_app_ord_buf[p++] = (uint8_t)'\n';
+    g_app_ord_buf[p] = 0u;
+    return (sd_create_file(0u, "APPORD.TXT", g_app_ord_buf, p, NULL) == 0) ? 1u : 0u;
+}
+
+static sd_file_t *find_root_file(const char *name);
+static uint32_t load_root_text(const char *name, uint8_t *buf, uint32_t cap);
+static int32_t rtc_tz_min(void);
+
+static void app_order_load(void)
+{
+    uint32_t len, i = 0u;
+    uint8_t tmp[APP_COUNT];
+    uint8_t seen[APP_COUNT];
+    uint8_t cnt = 0u;
+
+    if (g_app_order_loaded) return;
+    app_order_reset();
+    g_app_order_loaded = 1u;
+    if (!g_sd.mounted || find_root_file("APPORD.TXT") == NULL) return;
+    len = load_root_text("APPORD.TXT", g_app_ord_buf, sizeof(g_app_ord_buf));
+    if (len == 0u) return;
+    for (uint8_t k = 0u; k < APP_COUNT; k++) seen[k] = 0u;
+    while (i < len && cnt < APP_COUNT) {
+        uint32_t val = 0u;
+        while (i < len && (g_app_ord_buf[i] == ' ' || g_app_ord_buf[i] == '\n' ||
+                           g_app_ord_buf[i] == '\r' || g_app_ord_buf[i] == '\t')) {
+            i++;
+        }
+        if (i >= len || g_app_ord_buf[i] < '0' || g_app_ord_buf[i] > '9') break;
+        while (i < len && g_app_ord_buf[i] >= '0' && g_app_ord_buf[i] <= '9') {
+            val = val * 10u + (uint32_t)(g_app_ord_buf[i] - '0');
+            i++;
+        }
+        if (val >= APP_COUNT || seen[val]) return;
+        seen[val] = 1u;
+        tmp[cnt++] = (uint8_t)val;
+    }
+    if (cnt == APP_COUNT) {
+        for (uint8_t k = 0u; k < APP_COUNT; k++) g_app_order[k] = tmp[k];
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* RTC helpers (rtc_field adapted from the retired ui_app.c: BCD      */
 /* first, binary-masked fallback)                                     */
@@ -897,8 +980,8 @@ static const app_def_t APPS[APP_COUNT] = {
 
 static uint32_t rtc_field(uint16_t raw, uint32_t bin_mask, uint32_t max_ok)
 {
-    uint32_t bcd = (uint32_t)(((raw >> 4) & 0xFu) * 10u + (raw & 0xFu));
-    if (bcd <= max_ok) return bcd;
+    /* MT6261 RTC_TC_* registers store binary values, not BCD. */
+    (void)max_ok;
     return (uint32_t)raw & bin_mask;
 }
 
@@ -927,26 +1010,28 @@ static void rtc_parts(uint32_t now, uint32_t *hh, uint32_t *mm,
     *valid = v;
 }
 
-/* inverse packing for RTC writes: BCD, matching the primary read path */
-static uint16_t bcd2(uint32_t v)
+/* MT6261 RTC_TC_* registers are binary; commit with WRTGR + CBUSY wait. */
+static void rtc_commit(void)
 {
-    v %= 100u;
-    return (uint16_t)(((v / 10u) << 4) | (v % 10u));
+    uint32_t guard = 50000u;
+    RTC_WRTGR = 1u;
+    while ((RTC_BBPU & 0x0040u) && guard-- > 0u) {
+    }
 }
 
 static void rtc_write_time(uint32_t hh, uint32_t mm)
 {
-    RTC_TC_HOU = bcd2(hh);
-    RTC_TC_MIN = bcd2(mm);
-    RTC_WRTGR = 1u;
+    RTC_TC_HOU = (uint16_t)(hh % 24u);
+    RTC_TC_MIN = (uint16_t)(mm % 60u);
+    rtc_commit();
 }
 
 static void rtc_write_date(uint32_t dd, uint32_t mo, uint32_t yy)
 {
-    RTC_TC_DOM = bcd2(dd);
-    RTC_TC_MTH = bcd2(mo);
-    RTC_TC_YEA = bcd2(yy);
-    RTC_WRTGR = 1u;
+    RTC_TC_DOM = (uint16_t)dd;
+    RTC_TC_MTH = (uint16_t)mo;
+    RTC_TC_YEA = (uint16_t)(yy % 100u);
+    rtc_commit();
 }
 
 /* hh:mm honouring the 12H/24H flag; appends A/P suffix in 12H mode */
@@ -1437,16 +1522,16 @@ static void draw_status_bar(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
         ui_fill_rect(99, 7, 2, 4, th->accent);
     }
 
-    /* Battery icon: 18x9 outline at (104,3) + 2x5 nub. Segment colours
-     * keep the previous gauge semantics (done=ok solid, charging=
-     * accent rising fill, <=5% err blink at 1 Hz, else bar_text). */
+    /* Battery icon: 19x9 outline at (103,3) + 2x5 nub at x=122.
+     * Segments at 105,109,113,117 (3 px wide) leave 1 px inner padding
+     * on both left (x=104) and right (x=120) inside the x=103..121 box. */
     if (pct <= 5u) seg_col = th->err;
     else if (pct <= 15u) seg_col = th->warn;
     else seg_col = th->bar_text;
     if (bat_done()) seg_col = th->ok;
     else if (bat_charging()) seg_col = th->accent;
 
-    ui_draw_box_border(104, 3, 18, 9, th->bar_text);
+    ui_draw_box_border(103, 3, 19, 9, th->bar_text);
     ui_fill_rect(122, 5, 2, 5, th->bar_text);
 
     filled = segs;
@@ -1461,7 +1546,7 @@ static void draw_status_bar(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     }
     for (i = 0u; i < 4u; i++) {
         uint16_t c = (i < filled) ? fcol : th->bar_bg;
-        ui_fill_rect((int16_t)(106 + i * 4), 5, 3, 5, c);
+        ui_fill_rect((int16_t)(105 + i * 4), 5, 3, 5, c);
     }
 }
 
@@ -1804,25 +1889,29 @@ static void draw_launcher(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
         }
     }
     /* Drawer header (old style): accent APPS card + page dashes */
-    ui_draw_card_nb(4, 18, 120, 18, th->accent, true);
-    ui_fill_string_box(8, 21, 80, 11, "APPS", FONT_BODY, th->accent_fg,
-                       th->accent, UI_JUST_LEFT, true);
+    ui_draw_card_nb(4, 18, 120, 18, g_launcher_reorder ? th->accent2 : th->accent, true);
+    ui_fill_string_box(8, 21, 80, 11, g_launcher_reorder ? "MOVE: ^/v" : "APPS",
+                       FONT_BODY, g_launcher_reorder ? th->ink : th->accent_fg,
+                       g_launcher_reorder ? th->accent2 : th->accent, UI_JUST_LEFT, true);
     for (i = 0u; i < 5u; i++) {
         ui_fill_rect((int16_t)(88 + i * 7), 31, 4, 2,
-                     ((uint16_t)(s->scroll + i) == s->cursor) ? th->accent_fg : th->border);
+                     ((uint16_t)(s->scroll + i) == s->cursor)
+                         ? (g_launcher_reorder ? th->ink : th->accent_fg) : th->border);
     }
-    ui_draw_card_nb(4, pill_y, 120, 18, th->accent, false);
+    ui_draw_card_nb(4, pill_y, 120, 18, g_launcher_reorder ? th->accent2 : th->accent, false);
     for (i = 0u; i < APP_COUNT; i++) {
         int16_t ry;
         uint16_t tcol, icol;
+        const app_def_t *ap = app_at(i);
         if (i < s->scroll || i >= (uint8_t)(s->scroll + 5u)) continue;
         ry = launcher_row_y(i, s->scroll);
-        tcol = (i == s->cursor) ? th->accent_fg : th->fg;
-        icol = (i == s->cursor) ? th->accent_fg : th->accent;
-        ui_blit_1bit(8, (int16_t)(ry + 1), 16, 16, APPS[i].icon, icol);
-        txt(30, (int16_t)(ry + 5), FONT_BODY, APPS[i].name, tcol, 84);
+        tcol = (i == s->cursor) ? (g_launcher_reorder ? th->ink : th->accent_fg) : th->fg;
+        icol = (i == s->cursor) ? (g_launcher_reorder ? th->ink : th->accent_fg) : th->accent;
+        ui_blit_1bit(8, (int16_t)(ry + 1), 16, 16, ap->icon, icol);
+        txt(30, (int16_t)(ry + 5), FONT_BODY, ap->name, tcol, 84);
         if (i == s->cursor) {
-            txt_right(120, (int16_t)(ry + 5), FONT_BODY, ">", tcol, 10);
+            txt_right(120, (int16_t)(ry + 5), FONT_BODY,
+                      g_launcher_reorder ? "^" : ">", tcol, 10);
         }
     }
     draw_scrollbar((uint16_t)s->scroll, (uint16_t)APP_COUNT, 5u);
@@ -1845,7 +1934,7 @@ enum {
     SR_SDINFO, SR_SAFEEJECT, SR_FORMAT,
     SR_ABOUT, SR_PERFHUD, SR_UARTLOG, SR_LASTCRASH, SR_EXPORT,
     SR_AUD_BEEP, SR_AUD_SINE,
-    SR_FACTORY, SR_BOOTLOADER, SR_DIAG, SR_COUNT
+    SR_FACTORY, SR_BOOTLOADER, SR_DIAG, SR_TZ, SR_RSTAPPS, SR_COUNT
 };
 
 typedef struct { uint8_t id; uint8_t kind; const char *label; } set_row_t;
@@ -1893,6 +1982,8 @@ static const set_row_t SET_ROWS[] = {
     { SR_ABOUT,   RK_NAV,   "About" },
     { SR_FACTORY, RK_ACT,   "Factory Rst" },
     { SR_BOOTLOADER, RK_ACT, "Bootloader" },
+    { SR_TZ,      RK_CYCLE, "Timezone" },
+    { SR_RSTAPPS, RK_ACT,   "Reset Apps" },
 };
 #define SET_ROW_COUNT ((uint16_t)(sizeof(SET_ROWS) / sizeof(SET_ROWS[0])))
 
@@ -1949,6 +2040,17 @@ static void settings_value(uint8_t id, char *buf, uint8_t cap, sys_cfg_t *cfg)
     case SR_LOWCHIME: scopy(buf, cap, chime_on() ? "ON" : "OFF"); break;
     case SR_FMT24:   scopy(buf, cap, (cfg->flags & SYS_CFG_FLAG_24H) ? "ON" : "OFF"); break;
     case SR_REPEAT:  scopy(buf, cap, OPT_REPEAT[(cfg->key_repeat_speed <= 2u) ? cfg->key_repeat_speed : 1u]); break;
+    case SR_TZ: {
+        int32_t tzm = rtc_tz_min();
+        int32_t ah = (tzm < 0 ? -tzm : tzm) / 60;
+        int32_t am = (tzm < 0 ? -tzm : tzm) % 60;
+        buf[0] = (tzm < 0) ? '-' : '+';
+        fmt2(buf, 1u, (uint32_t)ah);
+        buf[3] = ':';
+        fmt2(buf, 4u, (uint32_t)am);
+        buf[6] = '\0';
+        break;
+    }
     case SR_PERFHUD: scopy(buf, cap, g_perf_hud ? "ON" : "OFF"); break;
     case SR_UARTLOG: scopy(buf, cap, OPT_UART[(g_uart_level <= 3u) ? g_uart_level : 2u]); break;
     default:
@@ -2090,6 +2192,15 @@ static void settings_adjust(uint8_t id, int8_t dir, ui_key_ev_t ev)
     case SR_VIBE: flip_flag((uint8_t)SYS_CFG_FLAG_VIBE); break;
     case SR_LOWCHIME: flip_flag((uint8_t)FLAG_CHIME_OFF); break;
     case SR_FMT24: flip_flag((uint8_t)SYS_CFG_FLAG_24H); break;
+    case SR_TZ: {
+        int32_t tzm = rtc_tz_min() + (dir > 0 ? 30 : -30);
+        if (tzm > 840) tzm = -720;
+        if (tzm < -720) tzm = 840;
+        RTC_SPAR0 = (uint16_t)(0xA500u | (uint16_t)((tzm / 15) + 48));
+        rtc_commit();
+        g_redraw = 1u;
+        return;
+    }
     case SR_REPEAT: cfg->key_repeat_speed = (uint8_t)((cfg->key_repeat_speed + (dir > 0 ? 1u : 2u)) % 3u); break;
     case SR_PERFHUD: g_perf_hud = g_perf_hud ? 0u : 1u; g_redraw = 1u; return;
     case SR_UARTLOG: g_uart_level = (uint8_t)((g_uart_level + (dir > 0 ? 1u : 3u)) % 4u); g_redraw = 1u; return;
@@ -2158,6 +2269,13 @@ static void settings_activate(uint8_t id, uint32_t now)
         break;
     case SR_FORMAT:
         confirm_open("FORMAT SD?", "ERASE ALL DATA", 1u, PEND_FORMAT);
+        break;
+    case SR_RSTAPPS:
+        app_order_reset();
+        g_app_order_loaded = 1u;
+        (void)app_order_save();
+        toast_show("APPS RESET", 1200u);
+        ui_feedback(FB_CLICK);
         break;
     case SR_LASTCRASH:
         info_open("LAST CRASH");
@@ -5039,12 +5157,23 @@ static void draw_simon(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
 /* MUSIC (SD WAV Player)                                              */
 /* ------------------------------------------------------------------ */
 
-#define MUSIC_MAX_TRACKS 16u
+#define MUSIC_MAX_TRACKS 24u
+
+enum {
+    MUSIC_MODE_NORM = 0,
+    MUSIC_MODE_ALL  = 1,
+    MUSIC_MODE_ONE  = 2,
+    MUSIC_MODE_SHUF = 3,
+};
 
 static sd_file_t g_music_tracks[MUSIC_MAX_TRACKS] __attribute__((section(".psram_bss"), aligned(4)));
 static uint8_t   g_music_cnt = 0u;
 static uint8_t   g_music_from_audio = 0u;
 static uint8_t   g_music_active_idx = 0xFFu;
+static uint8_t   g_music_mode = MUSIC_MODE_ALL;
+static uint8_t   g_music_np_view = 0u;
+
+static const char *const MUSIC_MODE_LBL[4] = { "SEQ", "ALL", "1", "SHF" };
 
 static void music_fmt_mmss(char *out, uint8_t cap, uint32_t sec)
 {
@@ -5067,6 +5196,52 @@ static void music_enter(void)
         int n = audio_wav_scan(g_music_tracks, MUSIC_MAX_TRACKS, &g_music_from_audio);
         if (n > 0) g_music_cnt = (uint8_t)n;
     }
+    if (g_music_active_idx >= g_music_cnt) g_music_active_idx = 0xFFu;
+}
+
+static int music_play_idx(uint8_t idx)
+{
+    int rc;
+    if (idx >= g_music_cnt) return -1;
+    rc = audio_wav_play_clus(g_music_tracks[idx].first_clus,
+                             g_music_tracks[idx].size,
+                             g_music_tracks[idx].name);
+    if (rc == 0) {
+        g_music_active_idx = idx;
+    }
+    return rc;
+}
+
+static void music_next_track(int8_t dir, uint32_t now, uint8_t auto_adv)
+{
+    uint8_t next = 0u;
+    if (g_music_cnt == 0u) return;
+    if (auto_adv && g_music_mode == MUSIC_MODE_ONE && g_music_active_idx < g_music_cnt) {
+        (void)music_play_idx(g_music_active_idx);
+        return;
+    }
+    if (g_music_mode == MUSIC_MODE_SHUF && g_music_cnt > 1u) {
+        next = (uint8_t)((now ^ (now >> 7) ^ g_music_active_idx) % g_music_cnt);
+        if (next == g_music_active_idx) next = (uint8_t)((next + 1u) % g_music_cnt);
+    } else if (g_music_active_idx >= g_music_cnt) {
+        next = 0u;
+    } else if (dir > 0) {
+        if ((uint32_t)g_music_active_idx + 1u >= g_music_cnt) {
+            if (auto_adv && g_music_mode == MUSIC_MODE_NORM) {
+                g_music_active_idx = 0xFFu;
+                return;
+            }
+            next = 0u;
+        } else {
+            next = (uint8_t)(g_music_active_idx + 1u);
+        }
+    } else {
+        next = (g_music_active_idx == 0u) ? (uint8_t)(g_music_cnt - 1u)
+                                          : (uint8_t)(g_music_active_idx - 1u);
+    }
+    if (music_play_idx(next) == 0 && top_id() == SCENE_MUSIC) {
+        top_slot()->cursor = next;
+    }
 }
 
 static void music_ensure_visible(stack_slot_t *s)
@@ -5088,14 +5263,27 @@ static void draw_music(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     (void)now;
     (void)cfg;
 
-    /* Accent header (mock): path left in BODY ("/AUDIO" is short
-     * enough at x=12), track count right in MICRO. */
+    /* Accent header: path left, mode + track count right */
     ui_draw_card_nb(4, 16, 120, 16, th->accent, false);
-    txt(12, 18, FONT_BODY, g_music_from_audio ? "/AUDIO" : "/SD",
-        th->accent_fg, 64);
-    fmt_u32(hdr, (uint8_t)sizeof(hdr), g_music_cnt);
-    scat(hdr, (uint8_t)sizeof(hdr), " WAV");
-    txt_right(116, 20, FONT_MICRO, hdr, th->accent_fg, 48);
+    if (g_music_np_view) {
+        txt(10, 18, FONT_BODY, "PLAYER", th->accent_fg, 52);
+        scopy(hdr, (uint8_t)sizeof(hdr), MUSIC_MODE_LBL[g_music_mode & 3u]);
+        if (g_music_cnt > 0u) {
+            uint8_t cur = (g_music_active_idx < g_music_cnt) ? (uint8_t)(g_music_active_idx + 1u) : (uint8_t)(s->cursor + 1u);
+            scat(hdr, (uint8_t)sizeof(hdr), " ");
+            fmt_u32(hdr + slen(hdr), (uint8_t)(sizeof(hdr) - slen(hdr)), cur);
+            scat(hdr, (uint8_t)sizeof(hdr), "/");
+            fmt_u32(hdr + slen(hdr), (uint8_t)(sizeof(hdr) - slen(hdr)), g_music_cnt);
+        }
+        txt_right(118, 20, FONT_MICRO, hdr, th->accent_fg, 56);
+    } else {
+        txt(10, 18, FONT_BODY, g_music_from_audio ? "/MUSIC" : "/SD",
+            th->accent_fg, 56);
+        scopy(hdr, (uint8_t)sizeof(hdr), MUSIC_MODE_LBL[g_music_mode & 3u]);
+        scat(hdr, (uint8_t)sizeof(hdr), " ");
+        fmt_u32(hdr + slen(hdr), (uint8_t)(sizeof(hdr) - slen(hdr)), g_music_cnt);
+        txt_right(118, 20, FONT_MICRO, hdr, th->accent_fg, 56);
+    }
 
     if (!g_sd.mounted) {
         txt_cx(64, 62, FONT_BODY, "NO SD CARD", th->fg, 100);
@@ -5104,7 +5292,67 @@ static void draw_music(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     }
     if (g_music_cnt == 0u) {
         txt_cx(64, 60, FONT_BODY, "NO WAV FILES", th->fg, 100);
-        txt_cx(64, 76, FONT_MICRO, "ADD .WAV IN /AUDIO", th->muted, 112);
+        txt_cx(64, 76, FONT_MICRO, "ADD .WAV IN /MUSIC", th->muted, 112);
+        return;
+    }
+
+    music_ensure_visible(s);
+    if (g_music_np_view) {
+        const char *st_lbl = "READY";
+        uint16_t st_col = th->muted;
+        char t_el[8], t_tot[8], fmt[20], volbuf[12];
+        uint8_t vol, prog_filled, eq_i;
+        static const uint8_t eq_h[8] = { 6u, 14u, 9u, 18u, 12u, 16u, 7u, 11u };
+
+        if (wi->state == AUDIO_WAV_PLAYING) { st_lbl = "PLAYING"; st_col = th->ok; }
+        else if (wi->state == AUDIO_WAV_PAUSED) { st_lbl = "PAUSED"; st_col = th->warn; }
+        else if (wi->state == AUDIO_WAV_ERROR) { st_lbl = "ERROR"; st_col = th->err; }
+
+        ui_draw_card_elev(4, 35, 120, 103, th->surface);
+        txt_cx(64, 41, FONT_BODY,
+               wi->name[0] ? wi->name : g_music_tracks[s->cursor].name,
+               th->fg, 110);
+
+        if (wi->src_rate > 0u) {
+            fmt_u32(fmt, (uint8_t)sizeof(fmt), wi->src_rate / 1000u);
+            scat(fmt, (uint8_t)sizeof(fmt), "K ");
+            scat(fmt, (uint8_t)sizeof(fmt), (wi->channels == 2u) ? "ST" : "MO");
+            txt(12, 55, FONT_MICRO, fmt, th->muted, 56);
+        }
+        txt_right(116, 55, FONT_MICRO, st_lbl, st_col, 52);
+
+        /* 8-band animated EQ spectrum */
+        for (eq_i = 0u; eq_i < 8u; eq_i++) {
+            uint8_t h = 3u;
+            if (wi->state == AUDIO_WAV_PLAYING || wi->state == AUDIO_WAV_PAUSED) {
+                h = eq_h[(wi->elapsed_sec + eq_i) & 7u];
+            }
+            ui_fill_rect((int16_t)(16 + eq_i * 12), (int16_t)(82 - h),
+                         8, h, (eq_i & 1u) ? th->accent : th->accent2);
+        }
+
+        music_fmt_mmss(t_el, (uint8_t)sizeof(t_el), wi->elapsed_sec);
+        music_fmt_mmss(t_tot, (uint8_t)sizeof(t_tot), wi->total_sec);
+        txt(12, 87, FONT_MICRO, t_el, th->fg, 40);
+        txt_right(116, 87, FONT_MICRO, t_tot, th->muted, 40);
+
+        prog_filled = 0u;
+        if (wi->data_size > 0u && wi->state != AUDIO_WAV_STOPPED) {
+            uint32_t f = (uint32_t)(((uint64_t)wi->data_read * 16u) /
+                                    (uint64_t)wi->data_size);
+            if (f > 16u) f = 16u;
+            prog_filled = (uint8_t)f;
+        }
+        ui_draw_seg_bar(12, 97, 104, 5, prog_filled, 16u, th->accent, th->border);
+
+        txt(12, 107, FONT_MICRO, "1/3:TRK 4/6:SEEK", th->muted, 104);
+        txt(12, 117, FONT_MICRO, "*:MODE #:LIST", th->accent2, 76);
+        vol = ui_cfg()->volume;
+        if (vol > 10u) vol = 10u;
+        scopy(volbuf, (uint8_t)sizeof(volbuf), "V");
+        fmt_u32(volbuf + 1u, (uint8_t)(sizeof(volbuf) - 1u), vol);
+        txt_right(116, 117, FONT_MICRO, volbuf, th->accent2, 28);
+        ui_draw_seg_bar(12, 128, 104, 4, vol, 10u, th->accent2, th->border);
         return;
     }
 
@@ -5230,23 +5478,56 @@ static void key_music(ui_key_t key, ui_key_ev_t ev, uint32_t now)
 
     if (!g_sd.mounted || g_music_cnt == 0u) return;
 
+    if (key == KEY_HASH && ev == EV_PRESS) {
+        g_music_np_view = g_music_np_view ? 0u : 1u;
+        ui_feedback(FB_CLICK);
+        g_redraw = 1u;
+        return;
+    }
+    if (key == KEY_STAR && ev == EV_PRESS) {
+        g_music_mode = (uint8_t)((g_music_mode + 1u) & 3u);
+        toast_show(MUSIC_MODE_LBL[g_music_mode], 800u);
+        ui_feedback(FB_CLICK);
+        g_redraw = 1u;
+        return;
+    }
+    if (ev == EV_PRESS && (key == KEY_1 || key == KEY_3)) {
+        music_next_track((key == KEY_3) ? 1 : -1, now, 0u);
+        ui_feedback(FB_CLICK);
+        g_redraw = 1u;
+        return;
+    }
+    if (key == KEY_4 || key == KEY_6) {
+        if (audio_wav_seek_sec((key == KEY_6) ? 10 : -10) == 0) {
+            ui_feedback(FB_NAV);
+            g_redraw = 1u;
+        } else if (ev == EV_PRESS) {
+            ui_feedback(FB_BUMP);
+        }
+        return;
+    }
+
     if (key == KEY_OK && ev == EV_PRESS) {
         if (s->cursor == g_music_active_idx && wi->state == AUDIO_WAV_PLAYING) {
             audio_wav_pause(1);
         } else if (s->cursor == g_music_active_idx && wi->state == AUDIO_WAV_PAUSED) {
             audio_wav_pause(0);
         } else {
-            int rc = audio_wav_play_clus(g_music_tracks[s->cursor].first_clus,
-                                         g_music_tracks[s->cursor].size,
-                                         g_music_tracks[s->cursor].name);
-            if (rc == 0) {
-                g_music_active_idx = s->cursor;
-            } else {
+            if (music_play_idx(s->cursor) != 0) {
                 toast_show("WAV ERR", 1200u);
                 ui_feedback(FB_BUMP);
             }
         }
         g_redraw = 1u;
+        return;
+    }
+
+    if (g_music_np_view) {
+        if (ev == EV_PRESS && (key == KEY_UP || key == KEY_DOWN)) {
+            music_next_track((key == KEY_DOWN) ? 1 : -1, now, 0u);
+            ui_feedback(FB_NAV);
+            g_redraw = 1u;
+        }
         return;
     }
 
@@ -6672,7 +6953,8 @@ static int32_t g_alarm_last_sod = -1;
 
 static auth_entry_t g_auth_entries[AUTH_MAX_ENTRIES] __attribute__((section(".psram_bss"), aligned(4)));
 static auth_entry_t g_auth_tmp[AUTH_MAX_ENTRIES] __attribute__((section(".psram_bss"), aligned(4)));
-static uint8_t g_auth_text[4096] __attribute__((section(".psram_bss"), aligned(4)));
+static uint8_t g_auth_text[16384] __attribute__((section(".psram_bss"), aligned(4)));
+static char g_auth_import_name[64] = "AUTH.TXT";
 static uint8_t g_auth_count;
 static int g_auth_skipped;
 static uint8_t g_auth_loaded;
@@ -6680,6 +6962,7 @@ static uint8_t g_auth_file_found;
 static uint8_t g_auth_tmp_count;
 static int g_auth_tmp_skipped;
 static uint8_t g_auth_tmp_found;
+static uint8_t g_auth_reorder;
 
 static sd_file_t g_root_scan[SD_MAX_ROOT_FILES] __attribute__((section(".psram_bss"), aligned(4)));
 
@@ -6845,16 +7128,27 @@ static uint8_t alarm_save(void)
     return (sd_create_file(0u, "ALARMS.TXT", g_alarm_text, p, NULL) == 0) ? 1u : 0u;
 }
 
+static int32_t rtc_tz_min(void)
+{
+    uint16_t sp = RTC_SPAR0;
+    if ((sp & 0xFF00u) == 0xA500u) {
+        return ((int32_t)(sp & 0x00FFu) - 48) * 15;
+    }
+    return 0;
+}
+
 static uint32_t auth_unix_now(uint32_t now_ms)
 {
     uint32_t hh, mm, dd, mo, yy, sec;
     uint8_t v;
+    int32_t local_sec;
     rtc_parts(now_ms, &hh, &mm, &dd, &mo, &yy, &v);
     sec = v ? rtc_field(RTC_TC_SEC, 0x3Fu, 59u) : 0u;
     if (mo < 1u || mo > 12u) mo = 1u;
     if (dd < 1u || dd > 31u) dd = 1u;
-    return (uint32_t)(days_from_civil((int32_t)(2000u + yy), mo, dd) * 86400) +
-           hh * 3600u + mm * 60u + sec;
+    local_sec = days_from_civil((int32_t)(2000u + yy), mo, dd) * 86400 +
+                (int32_t)(hh * 3600u + mm * 60u + sec);
+    return (uint32_t)(local_sec - rtc_tz_min() * 60);
 }
 
 static void auth_code_str(const auth_entry_t *e, uint32_t unix_sec, char *buf)
@@ -6892,35 +7186,86 @@ static uint32_t b32_encode(const uint8_t *data, uint32_t len, char *out)
     return o;
 }
 
+static uint8_t name_has_ext_ci(const char *name, const char *ext)
+{
+    uint32_t nlen = 0u, elen = 0u;
+    while (name[nlen] != '\0') nlen++;
+    while (ext[elen] != '\0') elen++;
+    if (nlen < elen) return 0u;
+    return name_eq_ci(name + nlen - elen, ext);
+}
+
+static sd_file_t *find_auth_json_file(void)
+{
+    sd_file_t *ent = find_root_file("PROTON.JSON");
+    int n, i;
+    if (ent != NULL) return ent;
+    ent = find_root_file("AUTH.JSON");
+    if (ent != NULL) return ent;
+    if (!g_sd.mounted) return NULL;
+    n = sd_list_dir(0u, g_root_scan, SD_MAX_ROOT_FILES);
+    for (i = 0; i < n; i++) {
+        if (!g_root_scan[i].is_dir &&
+            name_has_ext_ci(g_root_scan[i].name, ".JSON")) {
+            return &g_root_scan[i];
+        }
+    }
+    return NULL;
+}
+
 static void auth_parse_tmp(void)
 {
     uint32_t len;
     int skipped = 0;
+    sd_file_t *ent;
 
-    g_auth_tmp_found = (find_root_file("AUTH.TXT") != NULL) ? 1u : 0u;
+    ent = find_auth_json_file();
+    if (ent == NULL) ent = find_root_file("AUTH.TXT");
+    if (ent != NULL) {
+        scopy(g_auth_import_name, sizeof(g_auth_import_name), ent->name);
+        g_auth_tmp_found = 1u;
+    } else {
+        scopy(g_auth_import_name, sizeof(g_auth_import_name), "AUTH.TXT");
+        g_auth_tmp_found = 0u;
+    }
     g_auth_tmp_count = 0u;
     g_auth_tmp_skipped = 0;
     if (!g_auth_tmp_found) return;
-    len = load_root_text("AUTH.TXT", g_auth_text, sizeof(g_auth_text));
+    len = load_root_text(g_auth_import_name, g_auth_text, sizeof(g_auth_text));
     g_auth_tmp_count = (uint8_t)auth2fa_parse((const char *)g_auth_text, len,
                                              g_auth_tmp, AUTH_MAX_ENTRIES, &skipped);
     g_auth_tmp_skipped = skipped;
 }
 
+static uint8_t auth_save(void);
+
 static void auth_load(void)
 {
     int skipped = 0;
     uint32_t len;
+    sd_file_t *ent;
 
     g_auth_loaded = 1u;
-    g_auth_file_found = (find_root_file("AUTH.TXT") != NULL) ? 1u : 0u;
-    g_auth_count = 0u;
-    g_auth_skipped = 0;
-    if (!g_auth_file_found) return;
-    len = load_root_text("AUTH.TXT", g_auth_text, sizeof(g_auth_text));
-    g_auth_count = (uint8_t)auth2fa_parse((const char *)g_auth_text, len,
-                                         g_auth_entries, AUTH_MAX_ENTRIES, &skipped);
-    g_auth_skipped = skipped;
+    ent = find_root_file("AUTH.TXT");
+    {
+        uint8_t from_json = 0u;
+        if (ent == NULL) {
+            ent = find_auth_json_file();
+            from_json = (ent != NULL) ? 1u : 0u;
+        }
+        g_auth_file_found = (ent != NULL) ? 1u : 0u;
+        g_auth_count = 0u;
+        g_auth_skipped = 0;
+        if (!g_auth_file_found) return;
+        scopy(g_auth_import_name, sizeof(g_auth_import_name), ent->name);
+        len = load_root_text(g_auth_import_name, g_auth_text, sizeof(g_auth_text));
+        g_auth_count = (uint8_t)auth2fa_parse((const char *)g_auth_text, len,
+                                             g_auth_entries, AUTH_MAX_ENTRIES, &skipped);
+        g_auth_skipped = skipped;
+        if (from_json && g_auth_count > 0u) {
+            (void)auth_save();
+        }
+    }
 }
 
 static uint8_t auth_save(void)
@@ -6931,7 +7276,7 @@ static uint8_t auth_save(void)
     if (!g_sd.mounted) return 0u;
     for (i = 0u; i < g_auth_count; i++) {
         auth_entry_t *e = &g_auth_entries[i];
-        char sec[40];
+        static char sec[84] __attribute__((section(".psram_bss"), aligned(4)));
         char *q;
         b32_encode(e->secret, e->secret_len, sec);
         for (q = e->issuer; *q != '\0' && p < sizeof(g_auth_text) - 2u; q++) {
@@ -6945,7 +7290,6 @@ static uint8_t auth_save(void)
         for (q = sec; *q != '\0' && p < sizeof(g_auth_text) - 2u; q++) {
             g_auth_text[p++] = (uint8_t)*q;
         }
-        g_alarm_text[p] = 0u; /* keep text buffer clean for other scenes */
         g_auth_text[p++] = (uint8_t)'\n';
         if (p > sizeof(g_auth_text) - 96u) break;
     }
@@ -7254,12 +7598,19 @@ static void draw_auth_list(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     if (g_auth_count > 0u && sl->cursor >= g_auth_count) {
         sl->cursor = (uint8_t)(g_auth_count - 1u);
     }
-    ui_draw_card_nb(4, 16, 120, 16, th->accent, false);
-    txt(12, 20, FONT_MICRO, "AUTHENTICATOR", th->accent_fg, 84);
+    if (sl->cursor < sl->scroll) {
+        sl->scroll = sl->cursor;
+    } else if (sl->cursor >= (uint8_t)(sl->scroll + 3u)) {
+        sl->scroll = (uint8_t)(sl->cursor - 2u);
+    }
+    ui_draw_card_nb(4, 16, 120, 16, g_auth_reorder ? th->accent2 : th->accent, false);
+    txt(12, 20, FONT_MICRO, g_auth_reorder ? "MOVE: ^/v" : "AUTH  *:MOVE",
+        g_auth_reorder ? th->ink : th->accent_fg, 88);
     {
         char buf[8];
         fmt_u32(buf, (uint8_t)sizeof(buf), g_auth_count);
-        txt_right(116, 20, FONT_MICRO, buf, th->accent_fg, 20);
+        txt_right(116, 20, FONT_MICRO, buf,
+                  g_auth_reorder ? th->ink : th->accent_fg, 20);
     }
     if (g_auth_count == 0u) {
         txt_cx(64, 80, FONT_BODY, "NO CODES", th->fg, 80);
@@ -7269,7 +7620,7 @@ static void draw_auth_list(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
         return;
     }
     y = 38;
-    for (i = 0u; i < g_auth_count; i++) {
+    for (i = sl->scroll; i < g_auth_count; i++) {
         auth_entry_t *e = &g_auth_entries[i];
         uint8_t foc = (sl->cursor == i) ? 1u : 0u;
         uint16_t tc = foc ? th->accent_fg : th->fg;
@@ -7302,6 +7653,47 @@ static void key_auth_list(ui_key_t key, ui_key_ev_t ev, uint32_t now)
 
     if (ev == EV_RELEASE) { g_redraw = 1u; return; }
     if (ev != EV_PRESS && ev != EV_REPEAT) return;
+    if (ev == EV_PRESS && key == KEY_STAR && g_auth_count > 1u) {
+        if (g_auth_reorder) {
+            uint8_t ok = auth_save();
+            g_auth_reorder = 0u;
+            toast_show(ok ? "SAVED" : "SD ERR", 1200u);
+            ui_feedback(ok ? FB_CLICK : FB_BUMP);
+        } else {
+            g_auth_reorder = 1u;
+            ui_feedback(FB_CLICK);
+        }
+        g_redraw = 1u;
+        return;
+    }
+    if (g_auth_reorder) {
+        if (ev == EV_PRESS && (key == KEY_OK || key == KEY_CALL)) {
+            uint8_t ok = auth_save();
+            g_auth_reorder = 0u;
+            toast_show(ok ? "SAVED" : "SD ERR", 1200u);
+            ui_feedback(ok ? FB_CLICK : FB_BUMP);
+            g_redraw = 1u;
+            return;
+        }
+        if (key == KEY_UP && sl->cursor > 0u) {
+            auth_entry_t tmp = g_auth_entries[sl->cursor];
+            g_auth_entries[sl->cursor] = g_auth_entries[sl->cursor - 1u];
+            g_auth_entries[sl->cursor - 1u] = tmp;
+            sl->cursor--;
+            ui_feedback(FB_NAV);
+            g_redraw = 1u;
+        } else if (key == KEY_DOWN && (uint32_t)sl->cursor + 1u < g_auth_count) {
+            auth_entry_t tmp = g_auth_entries[sl->cursor];
+            g_auth_entries[sl->cursor] = g_auth_entries[sl->cursor + 1u];
+            g_auth_entries[sl->cursor + 1u] = tmp;
+            sl->cursor++;
+            ui_feedback(FB_NAV);
+            g_redraw = 1u;
+        } else if (ev == EV_PRESS && (key == KEY_UP || key == KEY_DOWN)) {
+            ui_feedback(FB_BUMP);
+        }
+        return;
+    }
     if (ev == EV_PRESS && key == KEY_LSK) {
         scene_push(SCENE_AUTH_IMPORT, 0u, now);
         return;
@@ -7337,10 +7729,10 @@ static void draw_auth_import(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     (void)now;
     (void)cfg;
     ui_draw_card_nb(4, 16, 120, 16, th->surface, true);
-    txt(12, 19, FONT_MICRO, "IMPORT FROM .TXT", th->accent, 104);
+    txt(12, 19, FONT_MICRO, "IMPORT 2FA", th->accent, 104);
     ui_draw_card_nb(4, 36, 120, 18, th->surface, true);
     ui_blit_1bit(8, 37, 16, 16, ICON_READER, th->accent);
-    txt(28, 40, FONT_BODY, "AUTH.TXT", th->fg, 60);
+    txt(28, 40, FONT_BODY, g_auth_import_name, th->fg, 58);
     if (g_auth_tmp_found) {
         /* size from the scan slot is not retained; show entry preview only */
         txt_right(116, 41, FONT_MICRO, "FOUND", th->accent2, 40);
@@ -7348,11 +7740,10 @@ static void draw_auth_import(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
         txt_right(116, 41, FONT_MICRO, "MISSING", th->err, 40);
     }
     ui_draw_card_nb(4, 60, 120, 48, th->surface, true);
-    txt(12, 64, FONT_MICRO, "FORMAT - ONE PER LINE", th->accent2, 104);
-    txt(12, 76, FONT_MICRO, "ISSUER ACCOUNT SECRET", th->fg, 104);
-    txt(12, 87, FONT_MICRO, "EG:", th->muted, 20);
-    txt(30, 87, FONT_MICRO, "GITHUB ARMEVOX", th->fg, 90);
-    txt(30, 98, FONT_MICRO, "JBSWY3DPEHPK3PXP", th->accent2, 90);
+    txt(12, 64, FONT_MICRO, "TXT OR PROTON JSON", th->accent2, 104);
+    txt(12, 76, FONT_MICRO, "AUTH.TXT / *.JSON", th->fg, 104);
+    txt(12, 87, FONT_MICRO, "ISSUER ACCOUNT SECRET", th->muted, 104);
+    txt(12, 98, FONT_MICRO, "OTPAUTH://TOTP/...", th->accent2, 104);
     txt_cx(64, 109, FONT_MICRO, "PLAINTEXT ON SD - NO PIN", th->err, 118);
     fmt_u32(buf, (uint8_t)sizeof(buf), g_auth_tmp_count);
     scat(buf, (uint8_t)sizeof(buf), " FOUND");
@@ -7369,7 +7760,7 @@ static void key_auth_import(ui_key_t key, ui_key_ev_t ev, uint32_t now)
     if (ev != EV_PRESS) return;
     if (key == KEY_OK || key == KEY_CALL || key == KEY_LSK) {
         if (!g_auth_tmp_found) {
-            toast_show("NO AUTH.TXT", 1200u);
+            toast_show("NO AUTH FILE", 1200u);
             ui_feedback(FB_BUMP);
             return;
         }
@@ -7380,6 +7771,7 @@ static void key_auth_import(ui_key_t key, ui_key_ev_t ev, uint32_t now)
         g_auth_skipped = g_auth_tmp_skipped;
         g_auth_file_found = 1u;
         g_auth_loaded = 1u;
+        (void)auth_save();
         toast_show("IMPORTED", 1200u);
         ui_feedback(FB_CLICK);
         scene_pop(now);
@@ -7422,15 +7814,11 @@ static void draw_auth_detail(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
 static void key_auth_detail(ui_key_t key, ui_key_ev_t ev, uint32_t now)
 {
     stack_slot_t *sl = top_slot();
+    (void)now;
     if (ev == EV_RELEASE) { g_redraw = 1u; return; }
     if (ev != EV_PRESS) return;
     if (sl->arg >= g_auth_count) return;
-    if (key == KEY_OK || key == KEY_CALL) {
-        char code[8];
-        auth_code_str(&g_auth_entries[sl->arg], auth_unix_now(now), code);
-        toast_show(code, 2000u);
-        ui_feedback(FB_CLICK);
-    } else if (key == KEY_LSK) {
+    if (key == KEY_LSK) {
         confirm_open("DELETE CODE?", g_auth_entries[sl->arg].issuer, 1u, PEND_AUTHDEL);
     }
 }
@@ -7625,6 +8013,8 @@ static void on_scene_enter(uint8_t id, uint32_t arg, uint32_t now)
         hex_load(arg);
         break;
     case SCENE_LAUNCHER:
+        g_launcher_reorder = 0u;
+        app_order_load();
         if (arg < APP_COUNT) s->cursor = (uint8_t)arg;
         g_gl_active = 0u;
         break;
@@ -7679,6 +8069,7 @@ static void on_scene_enter(uint8_t id, uint32_t arg, uint32_t now)
         }
         break;
     case SCENE_AUTH:
+        g_auth_reorder = 0u;
         auth_load();
         break;
     case SCENE_AUTH_IMPORT:
@@ -8999,11 +9390,11 @@ static const char *soft_left(void)
     switch (top_id()) {
     case SCENE_HOME: return "";
     case SCENE_ALARM_EDIT: return "SAVE";
-    case SCENE_AUTH: return "LOAD";
+    case SCENE_AUTH: return g_auth_reorder ? "" : "LOAD";
     case SCENE_AUTH_DETAIL: return "DEL";
     case SCENE_POMODORO: return "RESET";
     case SCENE_LAUNCHER:
-        return "APPS";
+        return g_launcher_reorder ? "" : "MOVE";
     case SCENE_FILES: return "OPTS";
     case SCENE_HEX: return "PGUP";
     case SCENE_STOPWATCH: return "RESET";
@@ -9041,11 +9432,10 @@ static const char *soft_center(void)
     case SCENE_THEME: return "APPLY";
     case SCENE_ALARM: return "EDIT";
     case SCENE_ALARM_EDIT: return "NEXT";
-    case SCENE_AUTH: return "OPEN";
+    case SCENE_AUTH: return g_auth_reorder ? "DONE" : "OPEN";
     case SCENE_AUTH_IMPORT: return "IMPORT";
-    case SCENE_AUTH_DETAIL: return "COPY";
     case SCENE_POMODORO: return (g_pomo.phase == POMO_IDLE) ? "START" : (g_pomo.running ? "PAUSE" : "RESUME");
-    case SCENE_LAUNCHER: return "OPEN";
+    case SCENE_LAUNCHER: return g_launcher_reorder ? "DONE" : "OPEN";
     case SCENE_SETTINGS: return "OK";
     case SCENE_DIAG: return "OK";
     case SCENE_ABOUT: return "CONTROLS";
@@ -9132,6 +9522,43 @@ static void key_launcher(ui_key_t key, ui_key_ev_t ev, uint32_t now)
     int32_t nc;
     if (!g_boot_skip && ui_boot_active(now)) return;
     if (ev != EV_PRESS && ev != EV_REPEAT) return;
+    if (ev == EV_PRESS && key == KEY_LSK) {
+        if (g_launcher_reorder) {
+            uint8_t ok = app_order_save();
+            g_launcher_reorder = 0u;
+            toast_show(ok ? "SAVED" : "SD ERR", 1200u);
+            ui_feedback(ok ? FB_CLICK : FB_BUMP);
+        } else {
+            g_launcher_reorder = 1u;
+            ui_feedback(FB_CLICK);
+        }
+        g_redraw = 1u;
+        return;
+    }
+    if (g_launcher_reorder) {
+        if (ev == EV_PRESS && (key == KEY_OK || key == KEY_CALL)) {
+            uint8_t ok = app_order_save();
+            g_launcher_reorder = 0u;
+            toast_show(ok ? "SAVED" : "SD ERR", 1200u);
+            ui_feedback(ok ? FB_CLICK : FB_BUMP);
+            g_redraw = 1u;
+            return;
+        }
+        if (key == KEY_UP && s->cursor > 0u) {
+            uint8_t t = g_app_order[s->cursor];
+            g_app_order[s->cursor] = g_app_order[s->cursor - 1u];
+            g_app_order[s->cursor - 1u] = t;
+            launcher_move_to((uint8_t)(s->cursor - 1u), now);
+        } else if (key == KEY_DOWN && (uint32_t)s->cursor + 1u < APP_COUNT) {
+            uint8_t t = g_app_order[s->cursor];
+            g_app_order[s->cursor] = g_app_order[s->cursor + 1u];
+            g_app_order[s->cursor + 1u] = t;
+            launcher_move_to((uint8_t)(s->cursor + 1u), now);
+        } else if (ev == EV_PRESS && (key == KEY_UP || key == KEY_DOWN)) {
+            ui_feedback(FB_BUMP);
+        }
+        return;
+    }
     if (ev == EV_PRESS && key >= KEY_1 && key <= KEY_5) {
         uint8_t idx = (uint8_t)(key - KEY_1);
         uint8_t target = g_numql[idx];
@@ -9140,7 +9567,7 @@ static void key_launcher(ui_key_t key, ui_key_ev_t ev, uint32_t now)
         return;
     }
     if (key == KEY_OK && ev == EV_PRESS) {
-        push_app(s->cursor, 0u, now);
+        push_app(app_id_at(s->cursor), 0u, now);
         return;
     }
     nc = (int32_t)s->cursor;
@@ -10124,7 +10551,7 @@ static void tick_periodic(uint32_t now)
      * flash redraw -- all inside cd_tick(). Ungated by scene and
      * power state (see cd_tick). */
     cd_tick(now);
-    /* WAV audio streamer tick: non-blocking DSP DPRAM feed. */
+    /* WAV audio streamer tick: non-blocking DSP DPRAM feed + auto-advance. */
     if (audio_wav_tick()) {
         static uint32_t prev_wav_sec = 0xFFFFFFFFu;
         const audio_wav_info_t *wi = audio_wav_info();
@@ -10132,6 +10559,10 @@ static void tick_periodic(uint32_t now)
             prev_wav_sec = wi->elapsed_sec;
             g_redraw = 1u;
         }
+    }
+    if (audio_wav_just_finished()) {
+        music_next_track(1, now, 1u);
+        if (top_id() == SCENE_MUSIC || top_id() == SCENE_HOME) g_redraw = 1u;
     }
     /* Animated GIF tick in Photos viewer */
     if (top_id() == SCENE_IMAGE && g_img_view_mode && g_img_ok) {
@@ -10384,7 +10815,7 @@ static void tick_long_polls(uint32_t now)
     if (!ui_input_is_held(KEY_END)) {
         g_end_long_done = 0u;
     } else if (!g_end_long_done &&
-               ui_input_held_ms(KEY_END, now) >= 1100u) {
+               ui_input_held_ms(KEY_END, now) >= 3000u) {
         g_end_long_done = 1u;
         if (!g_confirm_on && !g_info_on && !g_power_on) {
             if (g_quick_on) quick_close(1u);
@@ -10752,12 +11183,12 @@ const char *ui_app_debug_dump(void)
         uint16_t last = (uint16_t)(first + 6u);
         if (last > APP_COUNT) last = APP_COUNT;
         scat(g_dump_buf, cap, " focus=");
-        scat(g_dump_buf, cap, APPS[s->cursor].name);
+        scat(g_dump_buf, cap, app_at(s->cursor)->name);
         scat(g_dump_buf, cap, " rows=");
         for (uint16_t r = first; r < last; r++) {
             if (r != first) scat(g_dump_buf, cap, "|");
             if (r == s->cursor) scat(g_dump_buf, cap, ">");
-            scat(g_dump_buf, cap, APPS[r].name);
+            scat(g_dump_buf, cap, app_at((uint8_t)r)->name);
         }
     }
     return g_dump_buf;

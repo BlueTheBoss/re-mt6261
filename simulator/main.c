@@ -111,20 +111,15 @@ void sim_set_battery(uint32_t mv, uint8_t charger)
     g_charger = charger;
 }
 
-static uint16_t rtc_bcd(uint32_t v)
-{
-    return (uint16_t)(((v / 10u) << 4) | (v % 10u));
-}
-
 void sim_set_rtc(uint32_t hh, uint32_t mm, uint32_t ss,
                  uint32_t dd, uint32_t mo, uint32_t yy)
 {
-    RTC_TC_HOU = rtc_bcd(hh);
-    RTC_TC_MIN = rtc_bcd(mm);
-    RTC_TC_SEC = rtc_bcd(ss);
-    RTC_TC_DOM = rtc_bcd(dd);
-    RTC_TC_MTH = rtc_bcd(mo);
-    RTC_TC_YEA = rtc_bcd(yy);
+    RTC_TC_HOU = (uint16_t)hh;
+    RTC_TC_MIN = (uint16_t)mm;
+    RTC_TC_SEC = (uint16_t)ss;
+    RTC_TC_DOM = (uint16_t)dd;
+    RTC_TC_MTH = (uint16_t)mo;
+    RTC_TC_YEA = (uint16_t)(yy % 100u);
 }
 
 static void sim_write_shot(const char *name)
@@ -301,9 +296,9 @@ int main(void)
     sim_tap(KPD_KEY_RSK);
     sim_advance(300);
 
-    /* Power menu: END held >=1100 ms. */
+    /* Power menu: END held >=3000 ms. */
     sim_key_down(KPD_KEY_END);
-    sim_advance(1250);
+    sim_advance(3100);
     sim_shot("17_power_menu");
     sim_key_up(KPD_KEY_END);
     sim_advance(150);

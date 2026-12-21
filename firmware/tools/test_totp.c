@@ -206,6 +206,84 @@ int main(void) {
               strcmp(entries[0].issuer, "One") == 0);
     }
 
+    /* --- Proton Authenticator JSON export + otpauth:// URI lines --- */
+    {
+        static const char proton_json[] =
+            "{\n"
+            "  \"version\": 1,\n"
+            "  \"entries\": [\n"
+            "    {\n"
+            "      \"id\": \"1\",\n"
+            "      \"content\": {\n"
+            "        \"uri\": \"otpauth:\\/\\/totp\\/Proton%3Aalice%40proton.me?secret=JBSWY3DPEHPK3PXP\\u0026issuer=Proton%20Mail\\u0026digits=6\\u0026period=30\\u0026algorithm=SHA1\",\n"
+            "        \"entry_type\": \"Totp\",\n"
+            "        \"name\": \"alice@proton.me\"\n"
+            "      },\n"
+            "      \"note\": null\n"
+            "    },\n"
+            "    {\n"
+            "      \"id\": \"2\",\n"
+            "      \"content\": {\n"
+            "        \"uri\": \"otpauth://totp/?secret=MZXW6YTBOI======&issuer=GitHub\",\n"
+            "        \"entry_type\": \"Totp\",\n"
+            "        \"name\": \"bob\"\n"
+            "      }\n"
+            "    },\n"
+            "    {\n"
+            "      \"id\": \"3\",\n"
+            "      \"content\": {\n"
+            "        \"uri\": \"otpauth://hotp/Legacy:user?secret=JBSWY3DPEHPK3PXP&counter=1\",\n"
+            "        \"entry_type\": \"Hotp\",\n"
+            "        \"name\": \"user\"\n"
+            "      }\n"
+            "    },\n"
+            "    {\n"
+            "      \"id\": \"4\",\n"
+            "      \"content\": {\n"
+            "        \"uri\": \"otpauth://totp/Bad:x?secret=NOT!BASE32\",\n"
+            "        \"entry_type\": \"Totp\",\n"
+            "        \"name\": \"x\"\n"
+            "      }\n"
+            "    }\n"
+            "  ]\n"
+            "}\n";
+        static const uint8_t want0[10] = {
+            'H','e','l','l','o','!', 0xDE,0xAD,0xBE,0xEF };
+
+        memset(entries, 0, sizeof(entries));
+        skipped = -1;
+        count = auth2fa_parse(proton_json, (uint32_t)strlen(proton_json),
+                              entries, AUTH_MAX_ENTRIES, &skipped);
+        check("proton json count == 2", count == 2);
+        check("proton json skipped == 2 (hotp + bad secret)", skipped == 2);
+        check("proton json entry0 issuer/account",
+              strcmp(entries[0].issuer, "Proton_Mail") == 0 &&
+              strcmp(entries[0].account, "alice@proton.me") == 0);
+        check("proton json entry0 secret",
+              entries[0].secret_len == 10 &&
+              memcmp(entries[0].secret, want0, 10u) == 0);
+        check("proton json entry1 fallback name",
+              strcmp(entries[1].issuer, "GitHub") == 0 &&
+              strcmp(entries[1].account, "bob") == 0 &&
+              entries[1].secret_len == 6 &&
+              memcmp(entries[1].secret, "foobar", 6u) == 0);
+    }
+
+    {
+        static const char uri_lines[] =
+            "otpauth://totp/Cloudflare:ops@cf.com?secret=JBSWY3DPEHPK3PXP\n"
+            "otpauth://totp/MissingSecret:user\n";
+        memset(entries, 0, sizeof(entries));
+        skipped = -1;
+        count = auth2fa_parse(uri_lines, (uint32_t)strlen(uri_lines),
+                              entries, AUTH_MAX_ENTRIES, &skipped);
+        check("otpauth line count == 1", count == 1);
+        check("otpauth line skipped == 1", skipped == 1);
+        check("otpauth line issuer/account",
+              strcmp(entries[0].issuer, "Cloudflare") == 0 &&
+              strcmp(entries[0].account, "ops@cf.com") == 0);
+    }
+
     printf("%s (%d failure%s)\n", failures ? "TOTP TEST FAILED" : "TOTP TEST OK",
            failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;

@@ -26,7 +26,7 @@ typedef struct {
     int8_t   err;
 } audio_wav_info_t;
 
-/* Scan \Audio\ (preferred) or root \ for .WAV files; sets *from_audio_dir=1 if \Audio\ used. */
+/* Scan \Music\, \Audio\ and root \ for .WAV files; sets *from_audio_dir=1 if a subfolder was used. */
 int audio_wav_scan(sd_file_t *out, uint8_t max_out, uint8_t *from_audio_dir);
 
 int audio_wav_play_path(const char *path);
@@ -36,8 +36,14 @@ int audio_wav_play_mem(const uint8_t *buf, uint32_t len, const char *name);
 void audio_wav_pause(int paused);
 void audio_wav_stop(void);
 
+/* Seek forward/backward by delta_sec seconds (clamped to track bounds). */
+int audio_wav_seek_sec(int32_t delta_sec);
+
 /* Non-blocking tick: feeds the next DSP DPRAM frame if due. Returns 1 if active, 0 if idle. */
 int audio_wav_tick(void);
+
+/* Returns 1 once when a track finishes naturally at EOF (consume-on-read). */
+int audio_wav_just_finished(void);
 
 const audio_wav_info_t *audio_wav_info(void);
 

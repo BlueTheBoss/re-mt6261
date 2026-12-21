@@ -28,7 +28,7 @@
 #define UI_FONT_MICRO_ADV    6
 #define UI_FONT_MICRO_LH     9
 #define UI_FONT_BODY_W       6
-#define UI_FONT_BODY_ADV     8
+#define UI_FONT_BODY_ADV     7
 #define UI_FONT_BODY_LH      12
 #define UI_FONT_HERO_W       14
 #define UI_FONT_HERO_ADV     16

@@ -179,6 +179,7 @@ uint32_t auxadc_vbat_mv(uint16_t raw);
 #define RTC_POWERKEY1   REG16(RTC_BASE + 0x0050u)
 #define RTC_POWERKEY2   REG16(RTC_BASE + 0x0054u)
 #define RTC_PDN1        REG16(RTC_BASE + 0x0058u)
+#define RTC_SPAR0       REG16(RTC_BASE + 0x0060u)
 #define RTC_WRTGR       REG16(RTC_BASE + 0x0074u)
 #define RTC_CON         REG16(RTC_BASE + 0x0078u)
 

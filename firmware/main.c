@@ -1048,9 +1048,9 @@ static uint32_t ktest_step(const char *name, int ok) {
 }
 
 static int usb_handle_line_v2(char *line) {
-    char *tok[6];
-    uint8_t tlen[6];
-    int ntok = v2_split(line, tok, tlen, 6);
+    char *tok[8];
+    uint8_t tlen[8];
+    int ntok = v2_split(line, tok, tlen, 8);
     if (ntok == 0) return 0;
     const char *cmd = tok[0];
     uint8_t clen = tlen[0];
@@ -1065,6 +1065,65 @@ static int usb_handle_line_v2(char *line) {
                    ",SD,I2C,FM,BT,AUD,IO"
 #endif
                    "\n");
+        v2_end(cmd, 0);
+        return 1;
+    }
+    if (V2_IS("timesync")) {
+        if (ntok == 1) {
+            uint16_t sp = RTC_SPAR0;
+            int32_t tz = ((sp & 0xFF00u) == 0xA500u)
+                         ? (((int32_t)(sp & 0x00FFu) - 48) * 15) : 0;
+            usb_printf("TIMESYNC %04u-%02u-%02u %02u:%02u:%02u dow=%u tz=%d\n",
+                       2000u + (unsigned)(RTC_TC_YEA & 0x7Fu),
+                       (unsigned)(RTC_TC_MTH & 0x0Fu),
+                       (unsigned)(RTC_TC_DOM & 0x1Fu),
+                       (unsigned)(RTC_TC_HOU & 0x1Fu),
+                       (unsigned)(RTC_TC_MIN & 0x3Fu),
+                       (unsigned)(RTC_TC_SEC & 0x3Fu),
+                       (unsigned)(RTC_TC_DOW & 0x07u),
+                       (int)tz);
+            v2_end(cmd, 0);
+            return 1;
+        }
+        V2_NEED(7);
+        uint32_t yr, mo, dd, hh, mm, ss;
+        if (!v2_parse_dec(tok[1], tlen[1], &yr) || yr < 2000u || yr > 2099u ||
+            !v2_parse_dec(tok[2], tlen[2], &mo) || mo < 1u || mo > 12u ||
+            !v2_parse_dec(tok[3], tlen[3], &dd) || dd < 1u || dd > 31u ||
+            !v2_parse_dec(tok[4], tlen[4], &hh) || hh > 23u ||
+            !v2_parse_dec(tok[5], tlen[5], &mm) || mm > 59u ||
+            !v2_parse_dec(tok[6], tlen[6], &ss) || ss > 59u) {
+            v2_err(cmd, "BADARG");
+            return 1;
+        }
+        if (ntok >= 8) {
+            int neg = (tok[7][0] == '-');
+            uint32_t mag = 0u;
+            const char *tp = neg ? (tok[7] + 1) : tok[7];
+            uint8_t tl = neg ? (uint8_t)(tlen[7] - 1u) : tlen[7];
+            if (tl == 0u || !v2_parse_dec(tp, tl, &mag) || mag > 840u) {
+                v2_err(cmd, "BADARG");
+                return 1;
+            }
+            int32_t tz = neg ? -(int32_t)mag : (int32_t)mag;
+            RTC_SPAR0 = (uint16_t)(0xA500u | (uint16_t)((tz / 15) + 48));
+        }
+        static const uint8_t t_sak[12] = { 0u, 3u, 2u, 5u, 0u, 3u, 5u, 1u, 4u, 6u, 2u, 4u };
+        uint32_t sy = (mo < 3u) ? (yr - 1u) : yr;
+        uint32_t dow0 = (sy + sy / 4u - sy / 100u + sy / 400u + t_sak[mo - 1u] + dd) % 7u;
+        uint32_t dow = (dow0 == 0u) ? 7u : dow0;
+        RTC_TC_YEA = (uint16_t)(yr - 2000u);
+        RTC_TC_MTH = (uint16_t)mo;
+        RTC_TC_DOM = (uint16_t)dd;
+        RTC_TC_DOW = (uint16_t)dow;
+        RTC_TC_HOU = (uint16_t)hh;
+        RTC_TC_MIN = (uint16_t)mm;
+        RTC_TC_SEC = (uint16_t)ss;
+        RTC_WRTGR = 1u;
+        rtc_wait_cbusy();
+        usb_printf("TIMESYNC %04u-%02u-%02u %02u:%02u:%02u dow=%u\n",
+                   (unsigned)yr, (unsigned)mo, (unsigned)dd,
+                   (unsigned)hh, (unsigned)mm, (unsigned)ss, (unsigned)dow);
         v2_end(cmd, 0);
         return 1;
     }
@@ -1715,6 +1774,53 @@ static int usb_handle_line_v2(char *line) {
         v2_err(cmd, "UNAVAIL");
 #endif
         return 1;
+    }
+    if (V2_IS("sdput")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        static uint8_t g_sdput_buf[16384] __attribute__((section(".psram_bss")));
+        static uint32_t g_sdput_len = 0u;
+        V2_NEED(2);
+        if (v2_tok_eq(tok[1], tlen[1], "reset")) {
+            g_sdput_len = 0u;
+            usb_printf("SDPUT RESET\n");
+            v2_end(cmd, 0);
+            return 1;
+        }
+        if (v2_tok_eq(tok[1], tlen[1], "data")) {
+            V2_NEED(3);
+            uint8_t hl = tlen[2];
+            if ((hl & 1u) != 0u || hl == 0u) { v2_err(cmd, "BADARG"); return 1; }
+            for (uint8_t i = 0u; i < hl; i += 2u) {
+                char c0 = tok[2][i], c1 = tok[2][i + 1u];
+                int h0 = (c0 >= '0' && c0 <= '9') ? (c0 - '0') :
+                         (c0 >= 'a' && c0 <= 'f') ? (c0 - 'a' + 10) :
+                         (c0 >= 'A' && c0 <= 'F') ? (c0 - 'A' + 10) : -1;
+                int h1 = (c1 >= '0' && c1 <= '9') ? (c1 - '0') :
+                         (c1 >= 'a' && c1 <= 'f') ? (c1 - 'a' + 10) :
+                         (c1 >= 'A' && c1 <= 'F') ? (c1 - 'A' + 10) : -1;
+                if (h0 < 0 || h1 < 0) { v2_err(cmd, "BADARG"); return 1; }
+                if (g_sdput_len >= sizeof(g_sdput_buf)) { v2_err(cmd, "OVF"); return 1; }
+                g_sdput_buf[g_sdput_len++] = (uint8_t)((h0 << 4) | h1);
+            }
+            usb_printf("SDPUT len=%u\n", (unsigned)g_sdput_len);
+            v2_end(cmd, 0);
+            return 1;
+        }
+        if (v2_tok_eq(tok[1], tlen[1], "commit")) {
+            V2_NEED(3);
+            if (!g_sd.mounted) { v2_err(cmd, "NOSD"); return 1; }
+            int rc = sd_create_file(0u, tok[2], g_sdput_buf, g_sdput_len, NULL);
+            if (rc != 0) { v2_err(cmd, "FAIL"); return 1; }
+            usb_printf("SDPUT COMMIT %s len=%u\n", tok[2], (unsigned)g_sdput_len);
+            v2_end(cmd, 0);
+            return 1;
+        }
+        v2_err(cmd, "BADARG");
+        return 1;
+#else
+        v2_err(cmd, "UNSUP");
+        return 1;
+#endif
     }
     if (V2_IS("sdsec") || V2_IS("sdfile")) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)

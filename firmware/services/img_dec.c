@@ -1291,13 +1291,13 @@ IMG_CODE int img_scan_dir(sd_file_t *out, uint8_t max_out, uint8_t *from_photos_
         if (from_photos_dir) *from_photos_dir = 1u;
     }
 
-    sd_file_t raw[32];
-    int n = sd_list_dir(dir_clus, raw, 32u);
+    static sd_file_t g_img_scan_raw[32] IMG_PSRAM_BSS;
+    int n = sd_list_dir(dir_clus, g_img_scan_raw, 32u);
     if (n < 0) return n;
     uint8_t cnt = 0u;
     for (int i = 0; i < n && cnt < max_out; i++) {
-        if (!raw[i].is_dir && img_is_supported_ext(raw[i].name)) {
-            out[cnt++] = raw[i];
+        if (!g_img_scan_raw[i].is_dir && img_is_supported_ext(g_img_scan_raw[i].name)) {
+            out[cnt++] = g_img_scan_raw[i];
         }
     }
     return (int)cnt;

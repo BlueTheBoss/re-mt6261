@@ -17,6 +17,7 @@ extern uint8_t  g_chg_hw_done;
 
 #define SYS_CFG_SLOT_SIZE   0x1000u /* one 4 KB pool sector per slot */
 #define BAT_SAMPLE_MS       2000u
+#define BAT_PCT_STEP_MS     10000u  /* slew-limit display % to 1% per 10 s */
 #define BAT_CHARGE_OFF_MV   120u    /* IR offset removed while charging */
 #define BAT_CLAMP_MIN_MV    3400u
 #define BAT_DONE_PROXY_MV   4150u   /* no HW charge-done bit: see below */
@@ -41,6 +42,7 @@ static bool            s_filt_valid;
 static bool            s_pct_valid;
 static bool            s_sample_started;
 static uint32_t        s_last_sample_ms;
+static uint32_t        s_last_pct_step_ms;
 static bool            s_below_tracking;
 static uint32_t        s_below_since_ms;
 static bool            s_shutdown_req;
@@ -278,7 +280,7 @@ static void sample_battery(uint32_t now_ms)
         filt       = raw;
         s_filt_valid = true;
     } else {
-        filt = (7u * (uint32_t)s_bat.vbat_filt_mv + raw) / 8u;
+        filt = (15u * (uint32_t)s_bat.vbat_filt_mv + raw + 8u) / 16u;
     }
     s_bat.vbat_filt_mv = (uint16_t)filt;
 
@@ -305,15 +307,32 @@ static void sample_battery(uint32_t now_ms)
     pct_raw = percent_from_mv(adjusted);
     was_valid = s_pct_valid;
     prev      = s_bat.percent;
+    pct       = prev;
     if (!was_valid) {
         pct = pct_raw;
+        s_last_pct_step_ms = now_ms;
     } else if (s_bat.charge_done) {
         pct = 100u;
-    } else if (s_bat.charging) {
-        pct = (pct_raw > prev) ? pct_raw : prev; /* never fall while charging */
-    } else {
-        /* Allow upward recovery beyond 3% hysteresis if load sag clears */
-        pct = (pct_raw < prev || pct_raw > (uint8_t)(prev + 3u)) ? pct_raw : prev;
+        s_last_pct_step_ms = now_ms;
+    } else if ((uint32_t)(now_ms - s_last_pct_step_ms) >= BAT_PCT_STEP_MS ||
+               (!s_bat.charging && adjusted <= BAT_CLAMP_MIN_MV)) {
+        if (s_bat.charging) {
+            /* Rise smoothly while charging, never fall; require +2% margin. */
+            if (pct_raw >= (uint8_t)(prev + 2u) && prev < 100u) {
+                pct = (uint8_t)(prev + 1u);
+                s_last_pct_step_ms = now_ms;
+            }
+        } else {
+            /* Discharging: 2% deadband against ADC ripple, 5% for sag recovery;
+             * step by at most 1% per BAT_PCT_STEP_MS. */
+            if (pct_raw + 2u <= prev && prev > 0u) {
+                pct = (uint8_t)(prev - 1u);
+                s_last_pct_step_ms = now_ms;
+            } else if (pct_raw >= (uint8_t)(prev + 5u) && prev < 100u) {
+                pct = (uint8_t)(prev + 1u);
+                s_last_pct_step_ms = now_ms;
+            }
+        }
     }
     s_bat.percent = pct;
     s_pct_valid   = true;
@@ -481,6 +500,7 @@ void ui_power_init(void)
 
     s_filt_valid       = false;
     s_pct_valid        = false;
+    s_last_pct_step_ms = 0u;
     s_sample_started   = false;
     s_last_sample_ms   = 0u;
     s_below_tracking   = false;
