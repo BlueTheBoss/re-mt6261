@@ -1127,6 +1127,19 @@ static int usb_handle_line_v2(char *line) {
         v2_end(cmd, 0);
         return 1;
     }
+    if (V2_IS("lcddma")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        int rc = lcd_probe_dma(0u);
+        usb_printf("LCDDMA rc=%d timeouts=%u sta=%08X te=%08X\n",
+                   rc, (unsigned)lcd_dma_timeouts(),
+                   (unsigned)LCD_STA, (unsigned)LCD_TEARING);
+        v2_end(cmd, 0);
+        return 1;
+#else
+        v2_err(cmd, "UNSUP");
+        return 1;
+#endif
+    }
     if (V2_IS("uidump")) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         const char *d = ui_app_debug_dump();
@@ -3269,11 +3282,11 @@ static void vUITask(void *pvParameters) {
         bus_pump();      /* cooperative service dispatch (services/bus.h) */
         TASK_LOOP_END();
         /* Always yield >= 1 tick if ui_app_tick() overran 10 ms so HB/BAT never starve. */
-        if ((int32_t)((last_wake + pdMS_TO_TICKS(10u)) - xTaskGetTickCount()) <= 0) {
+        if ((int32_t)((last_wake + pdMS_TO_TICKS(5u)) - xTaskGetTickCount()) <= 0) {
             vTaskDelay(1u);
             last_wake = xTaskGetTickCount();
         } else {
-            vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(10u));
+            vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(5u));
         }
     }
 }

@@ -731,6 +731,10 @@ UIC_CODE static void flush_rect_yielding(ui_rect_t r)
 {
     int32_t rows_done = 0;
     int32_t total_rows = (int32_t)r.h;
+    if (lcd_blit_rgb565((uint16_t)r.x, (uint16_t)r.y, (uint16_t)r.w, (uint16_t)r.h,
+                        &ui_fb[r.y * UI_W + r.x], (uint16_t)UI_W) == 0) {
+        return;
+    }
     while (rows_done < total_rows) {
         int32_t band = total_rows - rows_done;
         int32_t row;
@@ -813,7 +817,10 @@ UIC_CODE static uint32_t flush_diff_run(int32_t y0, int32_t y1, int32_t x0, int3
 {
     int32_t w = x1 - x0 + 1;
     if (w > 96) w = (int32_t)UI_W;
-    push_rows_span_yielding(y0, y1, x0, x1);
+    if (lcd_blit_rgb565((uint16_t)x0, (uint16_t)y0, (uint16_t)w, (uint16_t)(y1 - y0),
+                        &ui_fb[y0 * UI_W + x0], (uint16_t)UI_W) != 0) {
+        push_rows_span_yielding(y0, y1, x0, x1);
+    }
     memcpy(&onscreen[y0 * UI_W], &ui_fb[y0 * UI_W],
            (size_t)(y1 - y0) * UI_W * sizeof(uint16_t));
     return (uint32_t)(y1 - y0) * (uint32_t)w;
@@ -2140,7 +2147,7 @@ UIC_CODE void ui_glide_start(ui_glide_t *g, int16_t from_y, int16_t to_y, uint32
     g->from_y = from_y;
     g->to_y = to_y;
     g->start_ms = now_ms;
-    g->dur_ms = ui_anim_ms(80u); /* spec 2.3 pill glide: 80 ms ease-out */
+    g->dur_ms = ui_anim_ms(140u); /* smooth 60 FPS ease-out pill glide */
     g->active = (g->dur_ms > 0u && from_y != to_y) ? 1u : 0u;
 }
 

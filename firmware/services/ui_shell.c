@@ -1386,7 +1386,7 @@ static void scene_push(uint8_t id, uint32_t arg, uint32_t now)
         ui_feedback(FB_BUMP);
         return;
     }
-    dur = ui_anim_ms(140u);
+    dur = ui_anim_ms(180u);
     if (dur > 0u) {
         ui_snapshot_save(); /* outgoing frame, before new scene draws */
     }
@@ -1414,7 +1414,7 @@ static void scene_pop(uint32_t now)
     g_fx_active = 0u; /* shared-element flight is push-only */
     uint16_t dur;
     if (g_depth <= 1u) return;
-    dur = ui_anim_ms(140u);
+    dur = ui_anim_ms(180u);
     if (dur > 0u) {
         ui_snapshot_save(); /* outgoing scene frame */
     }
@@ -1842,7 +1842,7 @@ static void launcher_move_to(uint8_t nc, uint32_t now)
 {
     stack_slot_t *s = top_slot();
     int16_t from_y, to_y;
-    uint16_t dur = ui_anim_ms(80u);
+    uint16_t dur = ui_anim_ms(140u);
     if (nc >= APP_COUNT) nc = (uint8_t)(APP_COUNT - 1u);
     if (nc == s->cursor) return;
     from_y = (!ui_glide_done(&g_list_glide, now) && g_list_glide.active)
@@ -8435,7 +8435,7 @@ static void draw_confirm_overlay(const ui_theme_t *th)
         g_redraw = 1u;
     } else {
         if (!g_modal_prev_on) { g_modal_enter_ms = now_ms; g_modal_prev_on = 1u; }
-        dur = ui_anim_ms(140u);
+        dur = ui_anim_ms(180u);
         if (dur != 0u) {
             uint32_t el = now_ms - g_modal_enter_ms;
             if (el < dur) {
@@ -8519,7 +8519,7 @@ static void draw_info_overlay(const ui_theme_t *th)
         g_redraw = 1u;
     } else {
         if (!g_modal_prev_on) { g_modal_enter_ms = now_ms; g_modal_prev_on = 1u; }
-        dur = ui_anim_ms(140u);
+        dur = ui_anim_ms(180u);
         if (dur != 0u) {
             uint32_t el = now_ms - g_modal_enter_ms;
             if (el < dur) {
@@ -8574,7 +8574,7 @@ static void draw_sheet_overlay(const ui_theme_t *th)
     uint16_t dur;
     if (!g_sheet_on && !g_sheet_closing) { g_modal_prev_on = 0u; return; }
     now_ms = gpt4_now_ms();
-    dur = ui_anim_ms(140u);
+    dur = ui_anim_ms(180u);
     if (g_sheet_closing) {
         uint32_t cel = (uint32_t)(now_ms - g_sheet_close_ms);
         if (dur == 0u || cel >= (uint32_t)dur) {
@@ -8724,7 +8724,7 @@ static void draw_quick_overlay(const ui_theme_t *th, sys_cfg_t *cfg)
             g_modal_prev_on = 1u;
             g_quick_glide_init = 0u; /* snap pill on open */
         }
-        dur = ui_anim_ms(140u);
+        dur = ui_anim_ms(180u);
         if (dur != 0u) {
             uint32_t el = now_ms - g_modal_enter_ms;
             if (el < dur) {
@@ -8843,7 +8843,7 @@ static void draw_power_overlay(const ui_theme_t *th)
             g_modal_prev_on = 1u;
             g_power_glide_init = 0u; /* snap pill on open */
         }
-        dur = ui_anim_ms(140u);
+        dur = ui_anim_ms(180u);
         if (dur != 0u) {
             uint32_t el = now_ms - g_modal_enter_ms;
             if (el < dur) {
@@ -8898,7 +8898,7 @@ static void draw_shutdown_card(const ui_theme_t *th)
     if (!g_pend_shutdown) { g_modal_prev_on = 0u; return; }
     now_ms = gpt4_now_ms();
     if (!g_modal_prev_on) { g_modal_enter_ms = now_ms; g_modal_prev_on = 1u; }
-    dur = ui_anim_ms(140u);
+    dur = ui_anim_ms(180u);
     if (dur != 0u) {
         uint32_t el = now_ms - g_modal_enter_ms;
         if (el < dur) {
@@ -10815,7 +10815,7 @@ static void tick_long_polls(uint32_t now)
     if (!ui_input_is_held(KEY_END)) {
         g_end_long_done = 0u;
     } else if (!g_end_long_done &&
-               ui_input_held_ms(KEY_END, now) >= 3000u) {
+               ui_input_held_ms(KEY_END, now) >= 5000u) {
         g_end_long_done = 1u;
         if (!g_confirm_on && !g_info_on && !g_power_on) {
             if (g_quick_on) quick_close(1u);
@@ -11082,7 +11082,7 @@ void ui_app_tick(void)
      * flag alone also counts as a draw request (not every handler
      * sets g_redraw); draw_frame clears it when the frame happens. */
     if ((g_redraw || g_key_frame_imm) &&
-        (g_key_frame_imm || (uint32_t)(now - g_last_draw_ms) >= 16u ||
+        (g_key_frame_imm || (uint32_t)(now - g_last_draw_ms) >= 12u ||
          !animating)) {
         draw_frame(now);
         drew = 1u;

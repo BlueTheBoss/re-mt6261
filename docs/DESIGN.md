@@ -312,28 +312,24 @@ that row shows Pomodoro/countdown/stopwatch only.
 
 ### Authenticator (`SCENE_AUTH` / `SCENE_AUTH_IMPORT` / `SCENE_AUTH_DETAIL`)
 
-Pure logic in `auth2fa.h/.c` (+ `sha1.h/.c`): up to 16 entries,
-issuer ≤19 chars, account ≤31, secret ≤20 raw bytes decoded from
+Pure logic in `auth2fa.h/.c` (+ `sha1.h/.c`): up to 32 entries,
+issuer ≤19 chars, account ≤31, secret ≤48 raw bytes decoded from
 base32 (A–Z2–7, padding optional). RFC 6238 TOTP (SHA-1, 30 s
-step, 6 digits) from the RTC-derived Unix time (`auth_unix_now`).
-Storage is the same SD text file used for import: **`/AUTH.TXT`**,
-one `ISSUER ACCOUNT BASE32SECRET` entry per line (blank lines and
-`#` comments ignored, bad lines skipped and counted — the parser
-returns the skipped count, surfaced on the import screen as
-`n FOUND` / `n SKIPPED`). The list (`draw_auth_list`,
-`ui_shell.c:7291`) shows issuer/account, the current spaced code
-(`123 456`, drawn twice 1 px apart as faux-bold) and an 8-segment
-remaining-time bar per entry. The import scene
-(`draw_auth_import`, `ui_shell.c:7379`) previews `AUTH.TXT`
-FOUND/MISSING + counts; centre `IMPORT` replaces the in-RAM entry
-set, and saves re-encode secrets back to base32 lines in
-`AUTH.TXT`. The detail scene (`draw_auth_detail`,
-`ui_shell.c:7433`) shows the account, a **masked** secret
-(`********`), remaining-time bar, and the code in FONT_HERO —
-with the digits **unspaced** (6 glyphs; a 7th space glyph clips
-the card, so detail differs from list/copy formatting). Centre
-`COPY` toasts the spaced code for 2 s. Left softkey `DEL` deletes
-via the confirm modal.
+step, 6 digits) from the RTC-derived UTC Unix time (`auth_unix_now`,
+subtracting the `RTC_SPAR0` timezone offset set via `timesync` or
+Settings › `Timezone`). Storage supports **`/AUTH.TXT`**
+(`ISSUER ACCOUNT BASE32SECRET` or `otpauth://totp/...` lines) as
+well as **Proton Authenticator `.json` exports** (`PROTON.JSON`,
+`AUTH.JSON`, or first root `*.json`). The list (`draw_auth_list`)
+shows issuer/account, the current spaced code (`123 456`), and an
+8-segment remaining-time bar per entry; `*` toggles Move Mode to
+reorder entries and persist to `/AUTH.TXT`. The import scene
+(`draw_auth_import`) previews the detected file (`FOUND`/`MISSING` +
+`n FOUND` / `n SKIPPED`); centre `IMPORT` replaces the in-RAM entry
+set and saves to `AUTH.TXT`. The detail scene (`draw_auth_detail`)
+shows the account, a **masked** secret (`********`), remaining-time
+bar, and the unspaced 6-digit code in `FONT_HERO`; left softkey
+`DEL` deletes via the confirm modal and saves `AUTH.TXT`.
 
 > **Plaintext-secret warning:** secrets sit in `/AUTH.TXT` as
 > readable base32 lines on the card, and the detail screen masks

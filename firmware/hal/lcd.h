@@ -36,6 +36,8 @@ void lcd_draw_string(uint16_t x, uint16_t y, const char *s, uint16_t fg, uint16_
 void lcd_write_rgb565(uint8_t hi, uint8_t lo);
 void lcd_push_pixels(const uint16_t *px, uint32_t count);
 void lcd_push_solid(uint16_t col, uint32_t count);
+int  lcd_blit_rgb565(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h,
+                     const uint16_t *px, uint16_t stride_px);
 void lcd_set_sif_pace(uint32_t ticks);
 void lcd_backlight_set(uint8_t level);
 uint8_t lcd_backlight_get(void);

@@ -11,6 +11,51 @@ History before this file started is recorded in `git log` and `docs/reports/`.
 
 ### Added
 
+- **Proton Authenticator JSON import & TOTP upgrades** (`auth2fa.h/.c`,
+  `ui_shell.c`, `test_totp.c`): streaming parser for Proton Authenticator
+  `entries[].content.uri` (`otpauth://totp/...` with JSON escapes, URL
+  percent-decoding, `+`-separated Base32 secrets, `AUTH_MAX_ENTRIES = 32`,
+  `AUTH_SECRET_MAX = 48`), `*` Move Mode reordering persisted to `/SD/APPORD.TXT`
+  / `/SD/AUTH.TXT`, and battery-backed UTC timezone offset in `RTC_SPAR0`
+  (`0xA0710060`) so TOTP codes use true UTC.
+- **USB date/time sync & SD upload** (`main.c`, `lava_dbg.py`): `timesync`
+  v2 command (with local time + UTC offset minutes), `sync-watch` daemon
+  for auto-sync on USB connect, and `sdput` + `lava_dbg.py sd put` for
+  chunked SD file transfers.
+- **App list reordering & Settings customizations** (`ui_shell.c`): `MOVE`
+  softkey in the Apps drawer to reorder apps (persisted to `/SD/APPORD.TXT`),
+  plus `Timezone` and `Reset Apps` rows under Settings › `SYSTEM`.
+- **Full-featured Music Player** (`audio_wav.h/.c`, `ui_shell.c`): scans
+  `/MUSIC`, `/AUDIO`, and `/SD` root (up to 24 `.WAV` tracks), `1/3` prev/next
+  track, `4/6` ±10 s seeking via `sd_seek_sector()`, `*` play modes
+  (`SEQ`/`ALL`/`1`/`SHF`) with auto-advance, and `#` Now-Playing view with
+  8-band EQ and format metadata.
+- **Crisp UI bitmap fonts** (`ui_core.h/.c`): uniform-stroke `6x9` `FONT_BODY`
+  (`UI_FONT_BODY_ADV = 7`), crisp `5x7` `FONT_MICRO`, and native `14x22`
+  anti-aliased `FONT_HERO` digits.
+
+### Fixed
+
+- **Photos app stack overflow** (`img_dec.c`): moved `sd_file_t raw[32]`
+  (`>2 KB`) out of the `1536 B` UI stack into `.psram_bss`.
+- **Authenticator crash on open** (`sha1.c`, `auth2fa.c`, `ui_shell.c`):
+  moved SHA-1/HOTP scratch buffers (`~700 B`) into `.psram_bss`, avoided
+  `g_root_scan` aliasing in `auth_load()`, and added list scrolling. Removed
+  the unused `COPY` button from `SCENE_AUTH_DETAIL`.
+- **RTC clock & date setting** (`ui_shell.c`, `simulator/main.c`): fixed
+  MT6261 binary `RTC_TC_*` register read/write (was treating binary as BCD,
+  causing `34s -> 30s` jumps) and added `RTC_WRTGR` + `CBUSY` commit wait.
+- **Battery stability & 100% indicator** (`ui_power.c`, `ui_shell.c`):
+  strengthened VBAT EMA to `15/16` (~32 s), added `10 s` slew-rate limiting
+  and `2%`/`5%` deadband hysteresis, and widened status-bar battery box to
+  `19x9` for symmetric `1 px` inner padding at 100%.
+- **UI smoothness & power menu** (`lcd.c`, `ui_core.c`, `ui_shell.c`, `main.c`):
+  tightened `sif_wait_ticks` (`24 -> 15` on ST7735S), `64`-row flush bands,
+  `5 ms` `vUITask` cadence, `12 ms` frame gate, `140 ms`/`180 ms` animations,
+  and `5 s` (`5000 ms`) `KEY_END` hold for the power menu.
+- **SD write busy wait** (`hal/sd.c`): wait on `SDC_STA & 0x8001u` (DAT0
+  programming busy) in `sd_write_sector()`.
+
 - Static message bus and cooperative service registry (`services/bus.h/.c`):
   fixed-size messages from a PSRAM pool, channel multicast + unicast,
   topological service init with logged failures, reverse-order deinit, and a

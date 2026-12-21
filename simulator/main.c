@@ -296,9 +296,9 @@ int main(void)
     sim_tap(KPD_KEY_RSK);
     sim_advance(300);
 
-    /* Power menu: END held >=3000 ms. */
+    /* Power menu: END held >=5000 ms. */
     sim_key_down(KPD_KEY_END);
-    sim_advance(3100);
+    sim_advance(5100);
     sim_shot("17_power_menu");
     sim_key_up(KPD_KEY_END);
     sim_advance(150);

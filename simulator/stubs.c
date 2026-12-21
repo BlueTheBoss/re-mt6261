@@ -89,6 +89,13 @@ void lcd_push_solid(uint16_t col, uint32_t count)
         panel_put(col);
 }
 
+int lcd_blit_rgb565(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h,
+                    const uint16_t *px, uint16_t stride_px)
+{
+    (void)x0; (void)y0; (void)w; (void)h; (void)px; (void)stride_px;
+    return -1;
+}
+
 void lcd_write_rgb565(uint8_t hi, uint8_t lo)
 {
     panel_put((uint16_t)((hi << 8) | lo));

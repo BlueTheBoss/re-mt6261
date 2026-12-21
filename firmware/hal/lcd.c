@@ -4,7 +4,7 @@
 
 static uint16_t dma_buf[36] __attribute__((aligned(4)));
 static uint32_t dma_timeout_cnt = 0u;
-static uint8_t dma_dead = 0u;
+static uint8_t dma_dead = 1u;
 static lcd_panel_t active_panel = LCD_PANEL_ST7735S;
 static uint32_t sif_wait_ticks = 22u;
 /* Tracked panel display state for idempotent on/off below. Both
@@ -264,7 +264,7 @@ void lcd_refresh_bus(void) {
 void lcd_set_dma(uint8_t enable) {
 #ifndef LCD_DMA_DIAG
     (void)enable;
-    dma_dead = 1u;   /* DMA stays quarantined unless a HW-proven diag enables it (F4) */
+    dma_dead = 1u;   /* Keep PIO active: ui_fb is pre-swapped for PIO */
 #else
     dma_dead = enable ? 0u : 1u;
 #endif
@@ -411,7 +411,8 @@ void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1) {
     lcd_cmd(0x2C);
 }
 
-static int lcd_dma_blit(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint32_t src_addr) {
+static int lcd_dma_blit_stride(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h,
+                               uint32_t src_addr, uint16_t stride_px) {
     /* Stock LCD_START ROI DMA sequence (verified against dump.bin @ 0x1001ca60). */
     CLKGATE_CTL1_CLR = CLKGATE_CTL1_DMA;
     LCD_START = 1u;
@@ -438,7 +439,7 @@ static int lcd_dma_blit(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint32
     LCD_LAYER0_OFFSET = 0x04000400u;
     LCD_LAYER0_SRC = src_addr;
     LCD_LAYER0_SIZE = ((uint32_t)h << 16) | w;
-    LCD_LAYER0_PITCH = (uint16_t)(w * 2u);
+    LCD_LAYER0_PITCH = (uint16_t)(stride_px * 2u);
 
     LCD_INTEN |= 1u;
     (void)LCD_INTSTAT;
@@ -458,7 +459,7 @@ static int lcd_dma_blit(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint32
     }
     guard = 1000000u;
     while ((LCD_STA & 1u) &&
-           (uint32_t)(gpt4_now() - t_start) < (10u * GPT4_TICKS_MS) &&
+           (uint32_t)(gpt4_now() - t_start) < (60u * GPT4_TICKS_MS) &&
            guard--) {
         saw_busy = 1;
     }
@@ -476,6 +477,18 @@ static int lcd_dma_blit(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint32
     LCD_INTEN &= ~1u;
     (void)LCD_INTSTAT;
     return 0;
+}
+
+static int lcd_dma_blit(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint32_t src_addr) {
+    return lcd_dma_blit_stride(x0, y0, w, h, src_addr, w);
+}
+
+int lcd_blit_rgb565(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h,
+                    const uint16_t *px, uint16_t stride_px) {
+    if (dma_dead || px == NULL || w == 0u || h == 0u) return -1;
+    if (((uint32_t)px & 3u) != 0u) return -1;
+    if (x0 + w > LCD_WIDTH || y0 + h > LCD_HEIGHT) return -1;
+    return lcd_dma_blit_stride(x0, y0, w, h, (uint32_t)px, stride_px);
 }
 
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
