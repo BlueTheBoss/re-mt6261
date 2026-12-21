@@ -19,6 +19,7 @@ void btif_set_ctrl(uint16_t val);
 uint32_t btif_rx_drained_count(void);   /* stale RX bytes drained at init */
 uint32_t btif_rx_total_count(void);     /* cumulative RX bytes consumed */
 uint32_t btif_rx_pump(uint8_t *cap, uint32_t caplen);
+int btif_try_read(uint8_t *out);        /* 0 = byte read, -1 = RX empty */
 uint32_t btif_last_header(void);          /* last event hdr, packed 24-bit */
 int btif_tx_ready(void);
 int btif_rx_avail(void);
@@ -26,8 +27,8 @@ int btif_send(const uint8_t *buf, uint32_t len);
 int btif_recv(uint8_t *buf, uint32_t len, uint32_t timeout_loops);
 
 /* Minimal HCI framing on top of the byte transport. */
-int hci_send_cmd(uint16_t opcode, const uint8_t *params, uint8_t plen);
-int hci_recv_event(uint8_t *code_out, uint8_t *buf, uint32_t cap,
+int btif_hci_send_cmd(uint16_t opcode, const uint8_t *params, uint8_t plen);
+int btif_hci_recv_event(uint8_t *code_out, uint8_t *buf, uint32_t cap,
                    uint32_t *len_out);
 
 /* Stock HCI init script (primary 0x10066F40: 11 commands) — params

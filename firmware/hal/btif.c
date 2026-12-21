@@ -54,6 +54,13 @@ uint32_t btif_rx_pump(uint8_t *cap, uint32_t caplen) {
     return n;
 }
 
+int btif_try_read(uint8_t *out) {
+    if (out == NULL || !btif_rx_avail()) return -1;
+    *out = (uint8_t)BTIF_DATA;
+    btif_rx_total_cnt++;
+    return 0;
+}
+
 void btif_init(void) {
     /* BT clock gates first (stock clock-on Fn 0x1032B3B4 +
      * prim 0x1002394C): without these the core is unclocked and
@@ -118,7 +125,7 @@ int btif_recv(uint8_t *buf, uint32_t len, uint32_t timeout_loops) {
     return (int)got;
 }
 
-int hci_send_cmd(uint16_t opcode, const uint8_t *params, uint8_t plen) {
+int btif_hci_send_cmd(uint16_t opcode, const uint8_t *params, uint8_t plen) {
     if (plen > 0u && params == NULL) return -2;
     uint8_t hdr[4];
     hdr[0] = 0x01u;
@@ -150,7 +157,7 @@ int bt_hci_script_run(const uint8_t *params47) {
         uint16_t opcode = (uint16_t)bt_script_table[i * 3u] |
                           ((uint16_t)bt_script_table[i * 3u + 1u] << 8);
         uint8_t plen = bt_script_table[i * 3u + 2u];
-        int rc = hci_send_cmd(opcode, cursor, plen);
+        int rc = btif_hci_send_cmd(opcode, cursor, plen);
         if (rc != 0) return rc;
         cursor += plen;
     }
@@ -198,7 +205,7 @@ int bt_patch_download(void) {
         /* Flow control: wait for HCI Command Complete / event between chunks. */
         uint8_t ev = 0u, ev_buf[16];
         uint32_t ev_len = 0u;
-        rc = hci_recv_event(&ev, ev_buf, sizeof(ev_buf), &ev_len);
+        rc = btif_hci_recv_event(&ev, ev_buf, sizeof(ev_buf), &ev_len);
         bt_patch_rc_last = rc;
         if (rc != 0) return rc;
         bt_patch_acks_done++;
@@ -255,7 +262,7 @@ static void btif_drain(uint32_t n) {
     }
 }
 
-int hci_recv_event(uint8_t *code_out, uint8_t *buf, uint32_t cap,
+int btif_hci_recv_event(uint8_t *code_out, uint8_t *buf, uint32_t cap,
                    uint32_t *len_out) {
     uint8_t hdr[3];   /* type=0x04, event code, param length */
     if (code_out == NULL || len_out == NULL || (cap > 0u && buf == NULL)) return -5;

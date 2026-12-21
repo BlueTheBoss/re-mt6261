@@ -20,4 +20,5 @@ dump_*.bin
 # These are included as documentation/reference only
 refs/fernly/
 refs/GFP-105A-jailbreak/
+refs/btstack/
 caps/

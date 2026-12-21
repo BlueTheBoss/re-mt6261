@@ -1993,7 +1993,7 @@ static int usb_handle_line_v2(char *line) {
                 params[i] = (uint8_t)byte_v;
             }
         }
-        int rc = hci_send_cmd((uint16_t)op, plen ? params : (const uint8_t *)0, (uint8_t)plen);
+        int rc = btif_hci_send_cmd((uint16_t)op, plen ? params : (const uint8_t *)0, (uint8_t)plen);
         usb_printf("BTCMD op=%04X rc=%d\n", (unsigned)op, rc);
         v2_end(cmd, rc == 0 ? 0 : -1);
 #else
@@ -2006,7 +2006,7 @@ static int usb_handle_line_v2(char *line) {
         uint8_t code = 0u;
         static uint8_t buf[70] __attribute__((section(".psram_bss"), aligned(4)));
         uint32_t elen = 0u;
-        int rc = hci_recv_event(&code, buf, sizeof(buf), &elen);
+        int rc = btif_hci_recv_event(&code, buf, sizeof(buf), &elen);
         usb_printf("BTEV rc=%d hdr=%06X code=%02X len=%u data=", rc,
                    (unsigned)btif_last_header(), (unsigned)code, (unsigned)elen);
         if (rc == 0) {
@@ -2127,13 +2127,13 @@ static int usb_handle_line_v2(char *line) {
             return 1;
         }
         delay_ms(10u);
-        rc = hci_send_cmd(0x0C03u, (const uint8_t *)0, 0u);
+        rc = btif_hci_send_cmd(0x0C03u, (const uint8_t *)0, 0u);
         usb_printf("BTRESET txrc=%d rxtot=%u\n", rc, (unsigned)btif_rx_total_count());
         if (rc == 0) {
             uint8_t code = 0u;
             uint32_t elen = 0u;
             delay_ms(10u);
-            int erc = hci_recv_event(&code, evbuf, sizeof(evbuf), &elen);
+            int erc = btif_hci_recv_event(&code, evbuf, sizeof(evbuf), &elen);
             usb_printf("BTRESETEV rc=%d hdr=%06X code=%02X len=%u data=", erc,
                        (unsigned)btif_last_header(), (unsigned)code, (unsigned)elen);
             if (erc == 0) {
@@ -2152,7 +2152,7 @@ static int usb_handle_line_v2(char *line) {
         for (uint32_t i = 0u; i < 8u; i++) {
             uint8_t code = 0u;
             uint32_t elen = 0u;
-            int erc = hci_recv_event(&code, evbuf, sizeof(evbuf), &elen);
+            int erc = btif_hci_recv_event(&code, evbuf, sizeof(evbuf), &elen);
             usb_printf("BTSCRIPTEV i=%u rc=%d hdr=%06X code=%02X len=%u\n",
                        (unsigned)i, erc, (unsigned)btif_last_header(),
                        (unsigned)code, (unsigned)elen);
