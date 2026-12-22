@@ -132,8 +132,16 @@ Live findings on `fw_flash_gfh.bin` (hash 41f5586):
   the BTIF init in `btif.c` already matches the stock sequence in
   `docs/reports/re2-artifacts/btaudio/REPORT.md` §A2.
 
+- **Stock power-on path fully traced** (2026-12-23): ALICE_2
+  `0x102BE54C` waits, calls `0x1032B3A0(0, 0xCA)` -> stores the BT module
+  id at `0xF0057972` and calls the BTIF init `0x10028700`; the clock
+  writes are in `0x1032B3B4` (`0xA200` / `|=0x44` / `[0xA0010328]=2`).
+  All of it is already implemented in `btif.c` - there is no AP-side
+  reset-release or ROM-handshake register left to apply.
+
 **Next step:** find what starts the BT CPU (reset release / power domain /
-ROM boot handshake) before HCI work can continue.
+ROM boot handshake) before HCI work can continue - not present in the AP
+images; needs BT-core-level documentation or a stock bus capture.
 
 ## P13 — LCD DMA bring-up (session 2026-12-22) — PARKED
 
