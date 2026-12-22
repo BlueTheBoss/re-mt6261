@@ -427,55 +427,61 @@ typedef struct {
  * ROI_CTRL->0x80000050, LAYER0/ROI_OFFSET=0x02000200,
  * LAYER0/ROI_SIZE=0x014000F0 and LAYER0_CTRL bit20. */
 static const lcd_probe_cfg_t PROBE_MODES[12] = {
-    { 0x80000050u, 0x00100000u, 0x02000200u, 0u,          0u, 0u }, /* 0 STOCK cfg */
-    { 0x80000050u, 0x00100000u, 0x02000200u, 0u,          0u, 1u }, /* 1 STOCK, swapped src */
-    { 0x80000050u, 0x00100000u, 0x02000200u, 0x014000F0u, 0u, 0u }, /* 2 STOCK + STOCK size */
-    { 0x80000050u, 0x00100000u, 0x02000200u, 0x014000F0u, 0u, 1u }, /* 3 = 2 swapped src */
-    { 0x80000050u, 0x00100000u, 0x00000000u, 0u,          0u, 0u }, /* 4 STOCK roi, ofs 0 */
-    { 0x80000050u, 0x00100000u, 0x02000200u, 0u,          1u, 0u }, /* 5 pitch in px */
-    { 0x80000050u, 0x00000000u, 0x02000200u, 0u,          0u, 0u }, /* 6 L0 ctrl 0 */
-    { 0x80000010u, 0x00100000u, 0x02000200u, 0u,          0u, 0u }, /* 7 roi bit4 off */
-    { 0x80000051u, 0x00100000u, 0x02000200u, 0u,          0u, 0u }, /* 8 roi EN0+4+0 */
-    { 0x80000050u, 0x00100000u, 0x02000000u, 0u,          0u, 0u }, /* 9 ofs x only */
-    { 0x80000050u, 0x00100000u, 0x00000200u, 0u,          0u, 0u }, /* 10 ofs y only */
-    { 0x80000011u, 0x00100000u, 0x04000400u, 0u,          0u, 0u }, /* 11 old stock-guess */
+    { 0x00000011u, 0x00100000u, 0x04000400u, 0u,          0u, 0u }, /* 0 EXACT stock (primary 0x1001CA60) */
+    { 0x00000011u, 0x00100000u, 0x04000400u, 0u,          0u, 1u }, /* 1 stock, byte-swapped src */
+    { 0x00000011u, 0x00100000u, 0x00000000u, 0u,          0u, 0u }, /* 2 stock, offsets 0 */
+    { 0x00000011u, 0x00000000u, 0x04000400u, 0u,          0u, 0u }, /* 3 stock, L0_CTRL 0 */
+    { 0x00000050u, 0x00100000u, 0x02000200u, 0u,          0u, 0u }, /* 4 alice-frag values */
+    { 0x00000011u, 0x00100000u, 0x04000400u, 0u,          1u, 0u }, /* 5 pitch in px */
+    { 0x00000011u, 0x00100000u, 0x04000400u, 0x014000F0u, 0u, 0u }, /* 6 stock + raw size */
+    { 0x00000011u, 0x00500000u, 0x04000400u, 0u,          0u, 0u }, /* 7 CLRDPT=5<<20 */
+    { 0x00000011u, 0x00100000u, 0x02000200u, 0u,          0u, 0u }, /* 8 alice offsets */
+    { 0x00000011u, 0x00100000u, 0x04000400u, 0u,          0u, 1u }, /* 9 stock swapped dup */
+    { 0x00000010u, 0x00100000u, 0x04000400u, 0u,          0u, 0u }, /* 10 no EN0 */
+    { 0x00000011u, 0x00100000u, 0x04000401u, 0u,          0u, 0u }, /* 11 offset +1 */
 };
 static uint32_t roi_probe_mode = 0xFFu;
 
 static int lcd_dma_blit_stride(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h,
                                uint32_t src_addr, uint16_t stride_px) {
-    /* Stock LCD_START ROI DMA sequence (verified against dump.bin @ 0x1001ca60). */
+    /* Exact stock LCD ROI DMA sequence, transcribed from primary
+     * 0x1001CA60 (plaintext Thumb in dump.bin). Ordering matters and
+     * mirrors the stock disassembly instruction for instruction; the
+     * PIO window commands are sent by lcd_set_window where stock calls
+     * its driver vtable window function. */
     const lcd_probe_cfg_t *pc = (roi_probe_mode < 12u) ? &PROBE_MODES[roi_probe_mode] : NULL;
     uint32_t ofs  = pc ? pc->ofs : 0x04000400u;
-    uint32_t roic = pc ? pc->roi_ctrl : 0x80000011u;
+    uint32_t roic = (pc ? pc->roi_ctrl : 0x11u) & 0x7FFFFFFFu; /* bit31 set below */
     uint32_t l0c  = pc ? pc->l0_ctrl : 0x00100000u;
+    uint32_t size = (pc && pc->raw_size) ? pc->raw_size : (((uint32_t)h << 16) | w);
     CLKGATE_CTL1_CLR = CLKGATE_CTL1_DMA;
     LCD_START = 1u;
     LCD_START = 0u;
     LCD_INTEN = 0u;
-    LCD_TEARING = 0u;
-    LCD_GMC_CTRL = 0u;
     LCD_FREERUN_CTRL = 0u;
+    LCD_ROI_CTRL = 0u;
+    LCD_TEARING = 0u;   /* stock zeroes these in its interface init */
+    LCD_GMC_CTRL = 0u;
+    LCD_START = 1u;
+    LCD_START = 0u;
     LCD_ROI_CTRL = (LCD_ROI_CTRL & 0xFDFFFF00u) | 0x11u;
     LCD_ROI_CMD_ADDR = LCD_BASE + 0x0F80u;
     LCD_ROI_DATA_ADDR = LCD_BASE + 0x0F90u;
 
     lcd_set_window(x0, y0, (uint16_t)(x0 + w - 1u), (uint16_t)(y0 + h - 1u));
 
-    LCD_START = 1u;
-    LCD_START = 0u;
-    LCD_ROI_CTRL = (LCD_ROI_CTRL & 0xFDFFFF00u) | roic; /* EN0 | RGB565 [| BGR] */
+    LCD_ROI_CTRL |= 0x80000000u;
+    LCD_ROI_CTRL = (LCD_ROI_CTRL & 0xFDFFFF00u) | roic;
     LCD_ROI_CMD_ADDR = LCD_BASE + 0x0F80u;
     LCD_ROI_DATA_ADDR = LCD_BASE + 0x0F90u;
     LCD_ROI_OFFSET = ofs;
-    LCD_ROI_SIZE = (pc && pc->raw_size) ? pc->raw_size
-                                        : (((uint32_t)h << 16) | w);
+    LCD_ROI_SIZE = size;
 
-    LCD_LAYER0_CTRL = l0c; /* CLRDPT_RGB565 in the stock path */
+    LCD_LAYER0_CTRL = 0u;
+    LCD_LAYER0_CTRL |= l0c; /* CLRDPT_RGB565 in the stock path */
     LCD_LAYER0_OFFSET = ofs;
+    LCD_LAYER0_SIZE = size;
     LCD_LAYER0_SRC = src_addr;
-    LCD_LAYER0_SIZE = (pc && pc->raw_size) ? pc->raw_size
-                                           : (((uint32_t)h << 16) | w);
     LCD_LAYER0_PITCH = (uint16_t)((pc && pc->pitch_px) ? stride_px
                                                        : stride_px * 2u);
 

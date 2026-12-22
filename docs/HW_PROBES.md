@@ -150,9 +150,23 @@ ROM boot handshake) before HCI work can continue.
   runtime vtable (`[0xF01099F4]`), so they are not statically
   recoverable; the LCD driver proper lives in the primary image, which
   is ALICE-compressed with a preset-dict scheme not yet decoded here.
-- **Next step:** decompile the primary image's LCD driver (or capture
-  the vtable targets from a live stock boot) and transcribe the exact
-  SRC/PITCH/start sequence.
+- **Exact stock sequence now transcribed** from the plaintext primary
+  image (dump.bin VA `0x1001CA60`, Thumb): `START=1/0, INTEN=0,
+  FREERUN=0, ROI_CTRL=0, interface_init, START=1/0, ROI_CTRL=(x&0xFDFFFF00)|0x11,
+  CMD/DATA_ADDR=0xA0450F80/90, window via driver vtable, ROI_CTRL|=0x80000000,
+  ROI_CTRL=(x&0xFDFFFF00)|0x11, ROI_OFFSET=LAYER0_OFFSET=0x04000400,
+  ROI_SIZE=LAYER0_SIZE=(h<<16)|w, LAYER0_CTRL|=1<<20, LAYER0_SRC=src,
+  PITCH=w*2`, then polls `LCD_STA` bit0 (timeout 1000 units -> error 6).
+  Note: `LAYER0_CTRL |= 0x04000400<<10` is how stock produces bit20.
+- Replicating that order on device still garbles, and byte-swapped
+  source, zeroed offsets, and `CLRDPT=5<<20` all fail differently
+  (CLRDPT changes the output => the field is live; best case showed
+  white/grey, not the source pattern).
+- **Suspects left:** the LCD DMA master's view of the PSRAM source
+  address, the driver vtable window call ordering (window is sent
+  *after* the ROI config in stock, before ours), and SIF data-path
+  config from stock's interface init. Needs a stock runtime capture or
+  the vtable targets - parked.
 
 ## P14 — Audio DSP bring-up (session 2026-12-22)
 
