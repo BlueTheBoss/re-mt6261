@@ -249,6 +249,16 @@ images; needs BT-core-level documentation or a stock bus capture.
   only changes are mirrored random blocks and single-bit drifts in
   `0x82207Fxx`, i.e. unstable/aliased memory, not firmware init. The
   loaded firmware does not initialize anything visible in DPRAM.
+- **Selector ids are DDID firmware-module ids** (MT6261 SDK
+  `inc_dsp_ram.h`, 2026-12-23): `DDID_PCM=31`, `DDID_AAC=5`,
+  `DDID_WAVETABLE=3`, `DDID_EES/AEC/NR=7`, `DDID_I2S=25 (0x19)`,
+  `DDID_Internal_Header_Kernal=255 (0xFF)`, `DDID_AudioHeader=24 (0x18)`,
+  `DDID_SPH_TCH_1..3=6001..6003` (matching the loader's `0x1771`
+  dispatch). The DSP firmware is a set of dynamically downloaded
+  modules (`DSP_DynamicDownload(dsp_fw_id)`), with DM table pages 5/6
+  (`DSP_AUDIO_DM_TABLE_PAGE1/2`) matching our bank-6 writes. Selector 5
+  is the AAC/music module - loading it is correct for playback, yet the
+  DSP still never starts the PCM service.
 - **DSP-side mailbox search** (2026-12-23): the mailbox addresses
   (`0x82207E6C/6E/70`, `0x7C40/58/5A`, `0x7CF4`, `0x7E50` as DSP word
   offsets `0x3F36/3F30/3E7A/3E20/3E2C/3E2D/3F28`) appear as literals in
