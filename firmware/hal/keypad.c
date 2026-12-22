@@ -55,7 +55,7 @@ void kpd_init(void) {
     for (uint8_t i = 0; i < 5u; i++) {
         kpd_prev[i] = REG16(KPD_BASE + 0x0004u + (uint32_t)i * 4u);
     }
-    end_prev = (REG16(0xA0730048u) & 1u) ? 1u : 0u;
+    end_prev = (REG16(0xA0730048u) & 1u) ? 0u : 1u; /* active-low: 0=pressed, 1=released */
     end_cand = end_prev;
     end_cand_ms = gpt4_now_ms();
 }
@@ -63,9 +63,9 @@ void kpd_init(void) {
 uint8_t kpd_poll(struct kpd_event *ev) {
     if (ev == NULL) return 0u;
     uint32_t cpsr = hal_irq_save();
-    /* END/POWER: analog-die sense bit [0xA0730048] bit0 with 20 ms software debounce */
+    /* END/POWER: analog-die sense bit [0xA0730048] bit0 (active-low) with 20 ms debounce */
     {
-        uint8_t end_now = (REG16(0xA0730048u) & 1u) ? 1u : 0u;
+        uint8_t end_now = (REG16(0xA0730048u) & 1u) ? 0u : 1u;
         if (end_prev == 0xFFu) {
             end_prev = end_now;
             end_cand = end_now;

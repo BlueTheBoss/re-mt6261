@@ -56,8 +56,11 @@ FLASH_SRCS := $(RAM_SRCS) \
               hal/sd.c hal/audio.c hal/audio_pcm.c hal/irq.c services/log.c services/bus.c services/settings.c services/scene.c services/lapdm.c \
               services/audio_wav.c services/inflate.c services/img_dec.c \
               services/ui_core.c services/ui_input.c services/ui_power.c services/ui_shell.c \
+              services/widgets.c services/popup.c \
               services/sha1.c services/auth2fa.c services/alarm.c services/pomodoro.c \
-              apps/apps.c apps/app_calc.c \
+              apps/apps.c apps/app_calc.c apps/app_clock.c apps/app_calendar.c \
+              apps/app_games.c apps/app_auth.c apps/app_sysmon.c apps/app_files.c \
+              apps/app_reader.c apps/app_photos.c apps/app_music.c \
               kernel/port/port.c kernel/port/port_arm.S kernel/port/mem.S kernel/tasks.c kernel/queue.c kernel/semaphore.c
 
 # RAM scheduler test: FLASH_BUILD code linked into the SRAM window with a
@@ -70,12 +73,12 @@ RAM_SCHED_CFLAGS := $(CFLAGS) -DFLASH_BUILD -DRAM_SCHED_TEST -DENABLE_SCHEDULER 
 # that streams the LZMA preset-dict history buffer over USB. Not in `all`.
 DUMP_SRCS := boot/start.S hal/usb_serial.c dump_main.c
 
-.PHONY: all clean check check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings test-log test-scene
+.PHONY: all clean check check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings test-log test-scene test-widgets
 
 # One gate for CI and local use. The tests are listed explicitly (not via
 # a wildcard) so a renamed or skipped test fails loudly instead of
 # silently disappearing from the run.
-check: check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings test-log test-scene
+check: check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings test-log test-scene test-widgets
 
 HOSTCC ?= gcc
 # Host unit test for the LFN assembler (hal/fat_lfn.h) -- runs on the PC,
@@ -140,6 +143,11 @@ test-log: | build
 	$(HOSTCC) -std=c99 -Wall -Wextra -I. -DFLASH_BUILD tools/test_log.c \
 		services/log.c -o build/test_log
 	./build/test_log
+
+test-widgets: | build
+	$(HOSTCC) -std=c99 -Wall -Wextra -I. tools/test_widgets_popup.c \
+		services/widgets.c services/popup.c -o build/test_widgets_popup
+	./build/test_widgets_popup
 
 all: check-layers build/fw_ram.bin build/fw_flash_gfh.bin
 

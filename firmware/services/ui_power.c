@@ -17,8 +17,14 @@ extern uint8_t  g_chg_hw_done;
 
 #define SYS_CFG_SLOT_SIZE   0x1000u /* one 4 KB pool sector per slot */
 #define BAT_SAMPLE_MS       2000u
-#define BAT_PCT_STEP_MS     10000u  /* slew-limit display % to 1% per 10 s */
-#define BAT_CHARGE_OFF_MV   120u    /* IR offset removed while charging */
+#ifdef UI_HOST_SIM
+#define BAT_PCT_STEP_MS     10000u  /* simulator timing budget */
+#define BAT_EMA_SHIFT       4u
+#else
+#define BAT_PCT_STEP_MS     30000u  /* slew-limit display % to 1% per 30 s */
+#define BAT_EMA_SHIFT       5u      /* heavier smoothing against load sag */
+#endif
+#define BAT_CHARGE_OFF_MV   150u    /* IR offset removed while charging */
 #define BAT_CLAMP_MIN_MV    3400u
 #define BAT_DONE_PROXY_MV   4150u   /* no HW charge-done bit: see below */
 #define LOWBAT_PCT          15u
@@ -280,7 +286,8 @@ static void sample_battery(uint32_t now_ms)
         filt       = raw;
         s_filt_valid = true;
     } else {
-        filt = (15u * (uint32_t)s_bat.vbat_filt_mv + raw + 8u) / 16u;
+        uint32_t w = (1u << BAT_EMA_SHIFT);
+        filt = ((w - 1u) * (uint32_t)s_bat.vbat_filt_mv + raw + (w >> 1)) >> BAT_EMA_SHIFT;
     }
     s_bat.vbat_filt_mv = (uint16_t)filt;
 

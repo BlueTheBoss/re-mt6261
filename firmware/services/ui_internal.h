@@ -27,4 +27,9 @@ uint8_t ui_slen(const char *s);
 /* Request a redraw on the next tick. */
 void ui_request_redraw(void);
 
+/* Scene stack & toast bridges for app modules in apps/. */
+void ui_scene_push(uint8_t id, uint32_t arg, uint32_t now);
+void ui_scene_pop(uint32_t now);
+void ui_toast(const char *msg, uint16_t dur_ms);
+
 #endif /* UI_INTERNAL_H */

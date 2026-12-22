@@ -41,6 +41,7 @@ sd_info_t g_sd __attribute__((section(".psram_bss"), aligned(4)));
 static uint32_t sd_scratch32[128] __attribute__((section(".psram_bss"), aligned(4)));
 static uint32_t sd_fat_cache32[128] __attribute__((section(".psram_bss"), aligned(4)));
 static uint32_t sd_fat_cache_lba = 0xFFFFFFFFu;
+static uint8_t sd_nfats = 1u;
 
 static void sd_delay_us(uint32_t us) {
     uint32_t ticks = us * 26u;
@@ -448,6 +449,7 @@ static void parse_fat32(void) {
 
     g_sd.part_lba = base;
     g_sd.fat_lba = base + rsvd;
+    sd_nfats = nfats;
     g_sd.data_lba = g_sd.fat_lba + (uint32_t)nfats * fatsz;
     g_sd.fat_secs = fatsz;
     g_sd.tot_secs = tot32;
@@ -478,6 +480,7 @@ void sd_boot_reset(void) {
     uint8_t *p = (uint8_t *)&g_sd;
     for (uint32_t i = 0u; i < (uint32_t)sizeof(g_sd); i++) p[i] = 0u;
     sd_fat_cache_lba = 0xFFFFFFFFu;
+    sd_nfats = 1u;
 }
 
 int sd_init(void) {
@@ -687,6 +690,7 @@ uint32_t sd_fat_next_clus(uint32_t clus) {
     if (fat_sec != sd_fat_cache_lba) {
         if (sd_read_sector(fat_sec, (uint8_t *)sd_fat_cache32) != 0) {
             sd_fat_cache_lba = 0xFFFFFFFFu;
+    sd_nfats = 1u;
             return 0u;
         }
         sd_fat_cache_lba = fat_sec;
@@ -830,6 +834,7 @@ int sd_write_sector(uint32_t lba, const uint8_t *buf512) {
     (void)SDC_DATSTA;
 
     addr = g_sd.sdhc ? lba : (lba << 9);
+    MSDC_CFG &= ~(1u << 17);                /* ensure PIO (DMAEN off) */
     SDC_CFG = (SDC_CFG & ~0xFFFu) | 512u;   /* BLKLEN */
     MSDC_CFG &= ~(1u << 2);                 /* NOCRC off */
     msdc_fifo_clear();
@@ -862,10 +867,10 @@ int sd_write_sector(uint32_t lba, const uint8_t *buf512) {
     for (;;) {
         dsta = SDC_DATSTA;
         if ((dsta & 0x01u) != 0u) break;              /* BLKDONE */
-        if ((dsta & (0x02u | 0xFCFCu)) != 0u) break;  /* DATTO / CRC/errors */
+        if ((dsta & 0x3Eu) != 0u) break;              /* DATTO | DATCRCERR */
         if ((uint32_t)(GPT4_DAT - t0) >= 500u * GPT4_TICKS_MS) break;
     }
-    if ((dsta & 0x01u) == 0u || (dsta & (0x02u | 0xFCFCu)) != 0u) {
+    if ((dsta & 0x01u) == 0u || (dsta & 0x3Eu) != 0u) {
         msdc_fifo_clear();
         os_log("SDW", "dsta=%04X", dsta & 0xFFFFu);
         return -4;
@@ -885,9 +890,21 @@ static int sd_fat_ensure(uint32_t fat_sec) {
     if (sd_fat_cache_lba == lba) return 0;
     if (sd_read_sector(lba, (uint8_t *)sd_fat_cache32) != 0) {
         sd_fat_cache_lba = 0xFFFFFFFFu;
+    sd_nfats = 1u;
         return -1;
     }
     sd_fat_cache_lba = lba;
+    return 0;
+}
+
+static int sd_fat_write_cur(uint32_t fs) {
+    if (sd_write_sector(sd_fat_cache_lba, (uint8_t *)sd_fat_cache32) != 0) {
+        return -1;
+    }
+    if (sd_nfats > 1u && g_sd.fat_secs != 0u) {
+        (void)sd_write_sector(g_sd.fat_lba + g_sd.fat_secs + fs,
+                              (uint8_t *)sd_fat_cache32);
+    }
     return 0;
 }
 
@@ -896,7 +913,7 @@ static int sd_fat_set(uint32_t clus, uint32_t val) {
     if (g_sd.fat_secs == 0u || fs >= g_sd.fat_secs) return -1;
     if (sd_fat_ensure(fs) != 0) return -1;
     sd_fat_cache32[clus & 127u] = val;
-    return (sd_write_sector(sd_fat_cache_lba, (uint8_t *)sd_fat_cache32) == 0) ? 0 : -1;
+    return sd_fat_write_cur(fs);
 }
 
 static uint32_t sd_alloc_cluster(void) {
@@ -909,8 +926,7 @@ static uint32_t sd_alloc_cluster(void) {
             if (cl < 2u || cl >= maxc) continue;
             if ((sd_fat_cache32[i] & 0x0FFFFFFFu) == 0u) {
                 sd_fat_cache32[i] = 0x0FFFFFFFu;
-                if (sd_write_sector(sd_fat_cache_lba,
-                                    (uint8_t *)sd_fat_cache32) != 0) {
+                if (sd_fat_write_cur(fs) != 0) {
                     return 0u;
                 }
                 return cl;
@@ -928,7 +944,7 @@ static int sd_free_chain(uint32_t clus) {
         if (fs >= g_sd.fat_secs || sd_fat_ensure(fs) != 0) return -1;
         next = sd_fat_cache32[clus & 127u] & 0x0FFFFFFFu;
         sd_fat_cache32[clus & 127u] = 0u;
-        if (sd_write_sector(sd_fat_cache_lba, (uint8_t *)sd_fat_cache32) != 0) {
+        if (sd_fat_write_cur(fs) != 0) {
             return -1;
         }
         clus = next;
@@ -1073,11 +1089,12 @@ static int sd_dir_locate(uint32_t dir_clus, const char *name, sd_slot_t *slot) {
     uint32_t clus = dir_clus ? dir_clus : g_sd.root_clus;
     uint8_t *sec = (uint8_t *)sd_scratch32;
     fat_lfn_t lfn;
-    uint32_t free_lba = 0u;
+    uint32_t free_lba = 0u, prev_clus = 0u;
     uint16_t free_off = 0u;
     int have_free = 0;
     fat_lfn_reset(&lfn);
     for (uint32_t hops = 0u; clus >= 2u && hops < SD_DIR_MAX_CLUSTERS; hops++) {
+        prev_clus = clus;
         uint32_t base = clus_to_lba(clus);
         if (base == 0u) break;
         for (uint32_t s = 0u; s < g_sd.sec_per_clus; s++) {
@@ -1148,6 +1165,23 @@ static int sd_dir_locate(uint32_t dir_clus, const char *name, sd_slot_t *slot) {
         slot->off = free_off;
         return 0;
     }
+    /* Directory chain is full: allocate & zero a new cluster so writes succeed. */
+    if (prev_clus >= 2u) {
+        uint32_t nc = sd_alloc_cluster();
+        if (nc >= 2u) {
+            uint32_t nb = clus_to_lba(nc);
+            for (uint32_t i = 0u; i < 512u; i++) sd_wr_bounce[i] = 0u;
+            for (uint32_t s = 0u; s < g_sd.sec_per_clus && nb != 0u; s++) {
+                if (sd_write_sector(nb + s, sd_wr_bounce) != 0) { nb = 0u; break; }
+            }
+            if (nb != 0u && sd_fat_set(prev_clus, nc) == 0) {
+                slot->lba = nb;
+                slot->off = 0u;
+                return 0;
+            }
+            (void)sd_free_chain(nc);
+        }
+    }
     return -1;
 }
 
@@ -1162,6 +1196,7 @@ static int sd_dirent_update(const sd_slot_t *slot, uint32_t first, uint32_t size
     if (!sd_slot_valid(slot)) return -1;
     if (sd_read_sector(slot->lba, sec) != 0) return -1;
     sec[slot->off + 20u] = (uint8_t)((first >> 16) & 0xFFu);
+    sec[slot->off + 21u] = (uint8_t)((first >> 24) & 0x0Fu);
     sec[slot->off + 26u] = (uint8_t)(first & 0xFFu);
     sec[slot->off + 27u] = (uint8_t)((first >> 8) & 0xFFu);
     sec[slot->off + 28u] = (uint8_t)(size & 0xFFu);
@@ -1181,6 +1216,7 @@ static int sd_dirent_new(const sd_slot_t *slot, const char *name,
     for (uint32_t i = 0u; i < 11u; i++) ent[i] = n11[i];
     ent[11] = 0x20u;   /* archive */
     ent[20] = (uint8_t)((first >> 16) & 0xFFu);
+    ent[21] = (uint8_t)((first >> 24) & 0x0Fu);
     ent[26] = (uint8_t)(first & 0xFFu);
     ent[27] = (uint8_t)((first >> 8) & 0xFFu);
     ent[28] = (uint8_t)(size & 0xFFu);

@@ -24,6 +24,7 @@
 #define CHR_CON2_CS_VTH(v)      (((uint16_t)(v) & 0x0Fu) << 0)
 #define CHR_CON2_CS_EN          (1u << 8)
 #define CHR_CS_VTH_450MA        0x0Cu
+#define CHR_CS_VTH_300MA        0x0Du
 #define CHR_CS_VTH_200MA        0x0Eu
 
 #define CHR_CON4_CSDLY_128US    (3u << 12)
@@ -149,7 +150,7 @@ void pmu_init(void) {
                                CHR_CON0_VCDT_HV_EN);
     PMU_CHR_CON1  = (uint16_t)(CHR_CON1_CV_VTH(CHR_CV_VTH_4200V) |
                                CHR_CON1_CC_VTH(CHR_CC_VTH_340V));
-    PMU_CHR_CON2  = (uint16_t)CHR_CON2_CS_VTH(CHR_CS_VTH_450MA);
+    PMU_CHR_CON2  = (uint16_t)CHR_CON2_CS_VTH(CHR_CS_VTH_300MA);
     PMU_CHR_CON4  = CHR_CON4_CSDLY_128US;
     PMU_CHR_CON5  = (uint16_t)((PMU_CHR_CON5 & ~0x0070u) |
                                CHR_CON5_OV_VTH(CHR_OV_VTH_425V) |
@@ -317,13 +318,13 @@ void pmu_charger_poll(uint32_t vbat_mv, uint32_t isense_mv) {
         g_pmu.state = PMU_CHG_PRE;
         g_pmu.target_ma = 200u;
     } else if (is_cv) {
-        pmu_hw_enable_charger(CHR_CS_VTH_450MA, 0, con1);
+        pmu_hw_enable_charger(CHR_CS_VTH_300MA, 0, con1);
         g_pmu.state = PMU_CHG_CV;
-        g_pmu.target_ma = 450u;
+        g_pmu.target_ma = 300u;
     } else {
-        pmu_hw_enable_charger(CHR_CS_VTH_450MA, 1, con1);
+        pmu_hw_enable_charger(CHR_CS_VTH_300MA, 1, con1);
         g_pmu.state = PMU_CHG_CC;
-        g_pmu.target_ma = 450u;
+        g_pmu.target_ma = 300u;
     }
 
     g_pmu.charging = 1u;

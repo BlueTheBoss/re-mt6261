@@ -189,7 +189,83 @@ static void rtc_wait_cbusy(void) {
     }
 }
 
+#ifndef RAM_SCHED_TEST
+#define FQMTR_CON0   REG16(0xA0700FF0u)
+#define FQMTR_DATA   REG16(0xA0700FF8u)
+#define FQMTR_WINSET REG16(0xA0700FFCu)
+
+static void rtc_write_osc32con(uint16_t target) {
+    RTC_OSC32CON = 0x1A57u;
+    rtc_wait_cbusy();
+    RTC_OSC32CON = 0x2B68u;
+    rtc_wait_cbusy();
+    RTC_OSC32CON = target;
+    rtc_wait_cbusy();
+}
+
+/* Measure 26 MHz ticks over `winset` 32 kHz cycles using MT6261 FQMTR
+ * (stock 0x35360). Returns 0 on timeout so callers never hang. */
+static uint16_t rtc_fqmtr_measure(uint16_t winset) {
+    uint32_t t0;
+    FQMTR_CON0 = 0x2000u; /* reset */
+    t0 = GPT4_DAT;
+    while ((FQMTR_CON0 & 0x8000u) != 0u &&
+           (uint32_t)(GPT4_DAT - t0) < 10u * GPT4_TICKS_MS) {
+    }
+    FQMTR_WINSET = winset;
+    FQMTR_CON0 = 0x4000u; /* start */
+    t0 = GPT4_DAT;
+    while ((FQMTR_CON0 & 0x8000u) != 0u &&
+           (uint32_t)(GPT4_DAT - t0) < 20u * GPT4_TICKS_MS) {
+    }
+    if ((FQMTR_CON0 & 0x8000u) != 0u) return 0u;
+    return FQMTR_DATA;
+}
+
+/* Binary-search RTC_OSC32CON[4:0] (stock 0x24EA0..0x24F38) when the 32 kHz
+ * clock is >1% off 32.768 kHz (e.g. uncalibrated internal EOSC32 RC). */
+static void rtc_calibrate_32k(void) {
+    const uint16_t win = 32u;
+    const uint32_t target = 25391u; /* 32 * 26,000,000 / 32,768 */
+    uint16_t base = RTC_OSC32CON & (uint16_t)~0x001Fu;
+    uint16_t cur = rtc_fqmtr_measure(win);
+    uint8_t lo = 0u, hi = 31u, best = (uint8_t)(RTC_OSC32CON & 0x1Fu);
+    uint32_t best_err;
+
+    if (cur == 0u) return;
+    best_err = (cur > target) ? (cur - target) : (target - cur);
+    if (best_err <= 254u) return; /* already within +/-1% (e.g. crystal) */
+
+    while (lo <= hi) {
+        uint8_t mid = (uint8_t)((lo + hi) >> 1);
+        uint16_t val;
+        uint32_t err;
+        rtc_write_osc32con((uint16_t)(base | mid));
+        val = rtc_fqmtr_measure(win);
+        if (val == 0u) break;
+        err = (val > target) ? (val - target) : (target - val);
+        if (err < best_err) {
+            best_err = err;
+            best = mid;
+        }
+        if (val == target) break;
+        /* Higher cali lowers RC frequency -> higher 26M count (or vice versa);
+         * test monotonicity dynamically by comparing against target. */
+        if (val > target) {
+            if (mid == 0u) break;
+            hi = (uint8_t)(mid - 1u);
+        } else {
+            lo = (uint8_t)(mid + 1u);
+        }
+    }
+    rtc_write_osc32con((uint16_t)(base | best));
+}
+#endif
+
 static void rtc_latch_power(void) {
+    uint8_t cold_rtc = (RTC_POWERKEY1 != 0xA357u ||
+                        RTC_POWERKEY2 != 0x67D2u ||
+                        (RTC_CON & 0x8000u) != 0u) ? 1u : 0u;
     for (uint32_t t = 0; t < 16u; t++) {
         RTC_BBPU = (uint16_t)(RTC_BBPU | 0x430Cu);
         RTC_WRTGR = 1u;
@@ -211,18 +287,16 @@ static void rtc_latch_power(void) {
     rtc_wait_cbusy();
 
 #ifndef RAM_SCHED_TEST
-    /* Stock OSC32CON unlock (0x10028CC0 / 0x10024F48): direct unlock keys
-     * 0x1A57 -> 0x2B68 -> target (not WRTGR-shadowed). */
-    {
+    /* Stock 0x24F6C..0x24F8E: only reset OSC32CON on cold RTC POR so warm
+     * boots keep BL1 / calibrated oscillator trim intact, then calibrate
+     * if 32 kHz RC is >1% off 32.768 kHz. */
+    if (cold_rtc) {
         uint16_t osc_target = (RTC_OSC32CON & (1u << 5)) ? 0x040Fu : 0x0407u;
-        RTC_OSC32CON = 0x1A57u;
-        rtc_wait_cbusy();
-        RTC_OSC32CON = 0x2B68u;
-        rtc_wait_cbusy();
-        RTC_OSC32CON = osc_target;
-        rtc_wait_cbusy();
+        rtc_write_osc32con(osc_target);
     }
+    rtc_calibrate_32k();
 #else
+    (void)cold_rtc;
     RTC_OSC32CON = 0x040Fu;
     RTC_WRTGR = 1u;
     rtc_wait_cbusy();
@@ -2173,7 +2247,7 @@ static int usb_handle_line_v2(char *line) {
         static uint8_t evbuf[70] __attribute__((section(".psram_bss")));
         static uint8_t nvrec[47] __attribute__((section(".psram_bss")));
         static uint8_t params47[47] __attribute__((section(".psram_bss")));
-        int mode = 2; /* 0 pump, 1 down, 2 seq, 3 down+rxie, 4 down+gdma_preset */
+        int mode = 2; /* 0 pump, 1 down, 2 seq, 3 down+rxie, 4 down+gdma_preset, 5 reset-only, 6 nozero */
         int rc = 0;
         uint32_t n_pump;
         if (ntok >= 2) {
@@ -2182,6 +2256,8 @@ static int usb_handle_line_v2(char *line) {
             else if (v2_tok_eq(tok[1], tlen[1], "seq")) mode = 2;
             else if (v2_tok_eq(tok[1], tlen[1], "rxie")) mode = 3;
             else if (v2_tok_eq(tok[1], tlen[1], "dma")) mode = 4;
+            else if (v2_tok_eq(tok[1], tlen[1], "reset")) mode = 5;
+            else if (v2_tok_eq(tok[1], tlen[1], "nozero")) mode = 6;
             else { v2_err(cmd, "BADARG"); return 1; }
         }
         if (mode == 0) {
@@ -2221,29 +2297,34 @@ static int usb_handle_line_v2(char *line) {
             REG32(0xA0070F10u) = sizeof(bt_rx_ring);
             REG32(0xA0070F18u) = 0x8000u;   /* arm RX ring only (TX stays PIO) */
         }
-        usb_printf("BTINIT sta=%04X ctrl=%04X int=%04X r48=%04X r4c=%04X drained=%u rxtot=%u\n",
+        usb_printf("BTINIT sta=%04X ctrl=%04X int=%04X r48=%04X r4c=%04X drained=%u rxtot=%u pdn0=%08X pdn2=%08X topsm=%08X clk214=%08X\n",
                    (unsigned)REG16(0xA00B0014u), (unsigned)REG16(0xA00B0004u),
                    (unsigned)REG16(0xA00B0008u), (unsigned)REG16(0xA00B0048u),
                    (unsigned)REG16(0xA00B004Cu),
-                   (unsigned)btif_rx_drained_count(), (unsigned)btif_rx_total_count());
-        rc = bt_patch_download();
-        usb_printf("BTPDOWN rc=%d last=%d chunks=%u acks=%u bytes=%u rxtot=%u sta=%04X int=%04X\n",
-                   rc, bt_patch_last_rc(), (unsigned)bt_patch_last_chunks(),
-                   (unsigned)bt_patch_last_acks(), (unsigned)bt_patch_last_bytes(),
-                   (unsigned)btif_rx_total_count(), (unsigned)REG16(0xA00B0014u),
-                   (unsigned)REG16(0xA00B0008u));
-        n_pump = btif_rx_pump(cap, sizeof(cap));
-        usb_printf("BTPOSTPATCH pump=%u rxtot=%u\n", (unsigned)n_pump,
-                   (unsigned)btif_rx_total_count());
-        if (mode == 4) {
-            uint32_t rem = REG32(0xA0070F10u);
-            REG32(0xA0070F18u) = 0u;
-            usb_printf("BTDMA rx_rem=%u gd=%08X\n", (unsigned)rem,
-                       (unsigned)REG32(0xA0070000u));
-        }
-        if (mode == 1 || mode == 3 || mode == 4 || rc != 0) {
-            v2_end(cmd, rc == 0 ? 0 : -1);
-            return 1;
+                   (unsigned)btif_rx_drained_count(), (unsigned)btif_rx_total_count(),
+                   (unsigned)REG32(0xA0010300u), (unsigned)REG32(0xA0010308u),
+                   (unsigned)REG32(0xA0180804u), (unsigned)REG32(0xA0010214u));
+        if (mode != 5) {
+            extern int bt_patch_download_raw(void);
+            rc = (mode == 6) ? bt_patch_download_raw() : bt_patch_download();
+            usb_printf("BTPDOWN rc=%d last=%d chunks=%u acks=%u bytes=%u rxtot=%u sta=%04X int=%04X\n",
+                       rc, bt_patch_last_rc(), (unsigned)bt_patch_last_chunks(),
+                       (unsigned)bt_patch_last_acks(), (unsigned)bt_patch_last_bytes(),
+                       (unsigned)btif_rx_total_count(), (unsigned)REG16(0xA00B0014u),
+                       (unsigned)REG16(0xA00B0008u));
+            n_pump = btif_rx_pump(cap, sizeof(cap));
+            usb_printf("BTPOSTPATCH pump=%u rxtot=%u\n", (unsigned)n_pump,
+                       (unsigned)btif_rx_total_count());
+            if (mode == 4) {
+                uint32_t rem = REG32(0xA0070F10u);
+                REG32(0xA0070F18u) = 0u;
+                usb_printf("BTDMA rx_rem=%u gd=%08X\n", (unsigned)rem,
+                           (unsigned)REG32(0xA0070000u));
+            }
+            if (mode == 1 || mode == 3 || mode == 4 || rc != 0) {
+                v2_end(cmd, rc == 0 ? 0 : -1);
+                return 1;
+            }
         }
         delay_ms(10u);
         rc = btif_hci_send_cmd(0x0C03u, (const uint8_t *)0, 0u);

@@ -1,6 +1,6 @@
 # Roadmap — re-mt6261 (`KOZO OS` / Lava A3)
 
-Integrated plan combining verified hardware status (`master` @ `b5461ad`) with the **MuditaOS vs re-mt6261 gap analysis** (2026-12-20, @Irfan).
+Integrated plan combining verified hardware status (`master` @ `d1fd9cf`+) with the **MuditaOS vs re-mt6261 gap analysis** (2026-12-20, @Irfan; updated 2026-12-22).
 
 > **Hard constraints (MT6261):** 4,608 B FreeRTOS heap (`864 B` free right now), ~12 KB usable SYSRAM (`432 B` main SVC stack free), cooperative scheduler (`configUSE_PREEMPTION=0`), 4 MB PSRAM (`~2.1 MB` free in `.psram_bss`), 4 MB Winbond W25Q32JV NOR (`0x1FC000–0x200000` writable pool below PSL lock at `0x200000`).
 >
@@ -47,14 +47,25 @@ Unblocks every later phone feature and retires the 11.1k-line `ui_shell.c` maint
    - Periodic task stack HWM + CPU load sampling into `os_log`. ✅ every 30 s (`STK` per-task HWM, `LOAD` activity counters).
 3. **Keyed Settings service:** ✅ done 2026-12-20
    - Keep existing `sys_cfg_t` A/B CRC32 NOR storage; add keyed get/set API that broadcasts change notifications over the bus. ✅ (`services/settings.h/.c`, USB `set`/`get`, shell subscribes on `BUS_CH_CFG`)
-4. **Popup / notification queue & reusable widgets:**
-   - Priority popup queue with per-state filter (locked, charging, DND, future in-call).
-   - Extract reusable C widgets (`list_view` with lazy `get_row(i)`, `value_row`, `check_row`, `progress_bar`, `text_field`).
-5. **App / scene split:** → started 2026-12-20
-   - Define `scene_t { enter, leave, draw, key }` + app manifest table; split `ui_shell.c` incrementally (Settings, Files, Music, Alarm/Auth/Pomodoro, Games, Tools).
-   - ✅ Contract + registry (`services/scene.h/.c`, hooks `enter`/`leave`/`draw`/`key`/`soft`), shell internals seam (`services/ui_internal.h`), app manifest (`apps/apps.c`), host test `test-scene`.
-   - ✅ First app moved: Calculator (`apps/app_calc.c`, 634 lines out of `ui_shell.c`), verified by pixel-identical simulator output (all 103 shots).
-   - ⬜ Remaining apps follow the same pattern (Settings, Files, Music, Alarm/Auth/Pomodoro, Games, Tools).
+4. **Popup / notification queue & reusable widgets:** → in progress (2026-12-22)
+   - Priority popup queue (`services/popup.h/.c`) with per-state filter (locked, charging, DND, in-call).
+   - Reusable C widgets (`services/widgets.h/.c`: `list_view`, `value_row`, `check_row`, `progress_bar`, `text_field`).
+5. **App / scene split & Phase 1 UI/App Overhaul:** → in progress (2026-12-22)
+   - Define `scene_t { enter, leave, draw, key }` + app manifest table; split `ui_shell.c` incrementally.
+   - ✅ Contract + registry (`services/scene.h/.c`), shell internals seam (`services/ui_internal.h`), app manifest (`apps/apps.c`), Calculator (`apps/app_calc.c`).
+   - 🔄 **Expanded Phase 1 App & UX Overhaul (2026-12-22):**
+     - **New Homescreen:** cleaner layout, quick stats/next-alarm/music-pill, quick-launch shortcuts.
+     - **Categorized Settings:** group Settings into clean categories (`DISPLAY`, `SOUND`, `SYSTEM`, `STORAGE`, `DEVICE`).
+     - **Replace/Remove Signal app:** replace dummy Signal screen with a useful **System Monitor** (`app_sysmon.c`: CPU/Heap/Stack/Battery/HW/SD/NOR).
+     - **All-in-One Clock app (`app_clock.c`):** World Clock (IST, UTC, London, NY, Dubai, Tokyo, Sydney), Alarm, Stopwatch (laps), Countdown Timer, and Pomodoro in one tabbed hub.
+     - **All-in-One Games Hub (`app_games.c`):** Snake, Simon, and 2048 with Easy/Normal/Hard difficulty, audio SFX/soundtracks, and persistent high scores (`/GAMES.DAT`).
+     - **Calendar with Indian Holidays (`app_calendar.c`):** month grid, leap-year math, fixed & 2025–2027 Indian festival/national holidays, jump-to-today.
+     - **Better Files (`app_files.c`):** breadcrumbs, SD space badge, sort/filter, type routing, Hex & Text viewers, rename/delete.
+     - **Enhanced Reader (`app_reader.c`):** `.TXT`/`.MD`/`.CSV`/`.LOG` word-wrap, font size toggle, auto-scroll, progress bar, persistent bookmarks (`/READBM.DAT`).
+     - **Enhanced Photos (`app_photos.c`):** cached `.psram_bss` decode, 1:1/2x zoom & pan, 3s slideshow, multi-frame GIF, EXIF/info card.
+     - **iPod-inspired Music app (`app_music.c`):** Songs/Folders/Playlists (`.M3U`)/Recent/Now-Playing, `.WAV`/`.PCM`/`.M3U`, volume/seek/shuffle/repeat/EQ.
+     - **Enhanced Authenticator (`app_auth.c`):** single shared 30s countdown timer & bar at top of screen + smaller `NEXT` code preview per entry.
+     - **Fixes & Credits:** `@armevox` credits in boot screen and About section; fix `KEY_END` active-low polarity in `hal/keypad.c` so power menu no longer triggers after a single tap + any keypress.
 6. **Logging & crash durability:** ✅ done 2026-12-20
    - Module log levels + ring buffer flushed to SD on clean shutdown and post-crash boot (with build ID + task name). ✅ (`loglevel` console command with per-tag overrides; the ring now lives in `.noinit` so lines survive a crash/reset; clean shutdown writes `LOG.TXT`, the boot after a crash writes `CRASH.TXT` with a `KOZO OS <hash> <date> reason= task=` header; host test `test-log`)
 
@@ -80,9 +91,9 @@ Unblocks every later phone feature and retires the 11.1k-line `ui_shell.c` maint
    - Structured framed request/response protocol over USB CDC (`service-desktop` analogue; MSC later).
 
 ### Phase 3 — Pending Hardware Bring-Up *(Parallel Track)*
-1. **Audio DSP (`dsp=0/-1`):** decompress `secmain.bin` offline to disassemble `0xF027D720` / `0xF028D164` / `0xF028CFD6`; resolve why `0x83010800` / `0xA0180800` stays `0x44` and confirm whether `Island A` DSP tables (`0x1005B8A0`) are needed for `0x82207400 == 0x5555`. Re-test WAV playback speed (target `1×` on 48 kHz stereo or verify 8–16 kHz mono); add MP3/FLAC decoder later if RAM allows.
+1. **Audio DSP (`dsp=0/-1`, no music audio on HW):** WAV parser/resampler (`48→16 kHz`) and Music Player UI (`/MUSIC` + `/AUDIO` + `/SD`, seek, repeat/shuffle, Now-Playing) are implemented, **but no music plays on hardware yet** (system beeps work). Finish debugging DSP boot (`0x82207400 == 0x5555` / `0x83010800 == 0x44` / `audio_pcm.c`); add MP3/FLAC decoders later if RAM allows.
 2. **FM Radio:** plug in headset antenna, transcribe stock seek/tune/RSSI helpers (`0x103CAE32`, `0x103CAF66`, `0x103CAEE2`, `0x103CAF4C`), verify audio routing through `audio_afe_enable()` + headset.
-3. **Bluetooth:** crack BT core power/reset/TOPSM sequence so `btpatch` receives ACKs (CTRL=1 and GDMA ch15/16 rings both gave `acks=0`); relocate 29 KB patch out of stock XIP `0x1007C9E6`; then HCI → L2CAP/RFCOMM/HFP/A2DP + pairing.
+3. **Bluetooth:** `bt_patch_blob.h` is bundled in firmware and `firmware/bt/` holds `btstack_config.h` + `hci_transport_btif.c`. Remaining blocker: crack why BT core returns `acks=0 rxtot=0 sta=0060` even with stock `ALICE_2` power-cycle + `0xA01C0108` EFUSE trim (`reset`, `nozero`, `rxie`, `dma` all tested); then vendor Classic-only `refs/btstack/` and wire HCI → L2CAP/RFCOMM/HFP/A2DP + pairing + `@BT` persistence.
 4. **Camera (`cam10`):** determine why `ID_A`/`ID_B` return `00` and why `I2C_STA0C` ignores ACK (`scanhw` 112/112 even with `CTRL08` bit 5); verify `MCLK`, `CMPDN`/`CMRST`, pinmux; then `hal/camera.c` + viewfinder.
 5. **SD write smoke:** verify Delete / Rename / Save Log / `/ALARMS.TXT` / `/AUTH.TXT` / `Format SD` on a **spare** SD card.
 

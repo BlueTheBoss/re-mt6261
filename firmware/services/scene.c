@@ -6,12 +6,16 @@
 #include <stddef.h>
 
 #ifndef SCENE_MAX
-#define SCENE_MAX 8u
+#define SCENE_MAX SCENE_COUNT
 #endif
 
-/* SRAM: 8 pointers (32 B). The SVC stack budget is tight (flash.ld
- * assert), and registration is one-shot at boot. */
+/* Placed in .psram_bss under FLASH_BUILD so all scenes fit with 0 SRAM array cost;
+ * scene_init() zeroes the table before apps_register_all() runs. */
+#ifdef FLASH_BUILD
+static const scene_ops_t *scenes[SCENE_MAX] __attribute__((section(".psram_bss"), aligned(4)));
+#else
 static const scene_ops_t *scenes[SCENE_MAX];
+#endif
 static uint8_t scene_n;
 
 void scene_init(void)

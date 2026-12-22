@@ -61,17 +61,44 @@ int btif_try_read(uint8_t *out) {
     return 0;
 }
 
+static void btif_delay_us(uint32_t us) {
+    uint32_t t0 = GPT4_DAT;
+    uint32_t ticks = us * 26u;
+    while ((uint32_t)(GPT4_DAT - t0) < ticks) { }
+}
+
 void btif_init(void) {
-    /* BT clock gates first (stock clock-on Fn 0x1032B3B4 +
-     * prim 0x1002394C): without these the core is unclocked and
-     * every poll below burns its full timeout. */
+    /* Power-cycle BT core first (stock off 0x1024F5D2 -> on 0x102BE54C /
+     * 0x102EE21C / 0x1032B3B4 + prim 0x1002394C) so the on-die ARM7
+     * gets a clean reset pulse even if left ungated from boot. */
+    REG32(0xA0010310u) = 0x8000u;   /* CTL0_SET: gate BT ARM7 */
+    btif_delay_us(5u);
+    REG32(0xA0010310u) = 0x2200u;   /* CTL0_SET: gate BT 26M | BUS */
+    REG32(0xA0180804u) &= ~0x44u;   /* clear TOPSM BT clock enables */
+    btif_delay_us(150u);
+
+    /* Apply stock EFUSE trim (alice 0x1024F640) to 0xA0010214. */
+    uint32_t efuse = REG32(0xA01C0108u);
+    uint32_t clk214 = REG32(0xA0010214u);
+    if ((efuse & (1u << 26)) != 0u) {
+        clk214 |= ((efuse >> 22) & 0xFu) << 4;
+    } else {
+        clk214 |= 0x80u;
+    }
+    clk214 &= ~0x10Cu;
+    clk214 |= (((efuse >> 27) & 1u) << 8) | (((efuse >> 28) & 3u) << 2);
+    REG32(0xA0010214u) = clk214;
+
     REG32(0xA0010320u) = 0xA200u;   /* CTL0_CLR: assign, never RMW; BT 26M|BUS|ARM7 PD bits */
-    REG32(0xA0180804u) |= 0x44u;      /* TOPSM BT clock enables */
-    REG32(0xA0010328u) = 2u;          /* CTL2_CLR bit1: BTIF clock on */
-    BTIF_CTRL = 0u;          /* all IRQ off (stock init step 3) */
+    REG32(0xA0180804u) |= 0x44u;    /* TOPSM BT clock enables */
+    btif_delay_us(30u);
+    delay_ms(1u);
+    REG32(0xA0010328u) = 2u;        /* CTL2_CLR bit1: BTIF clock on */
+    BTIF_CTRL = 0u;                 /* all IRQ off (stock init step 3) */
     BTIF_R48 = 1u;
     BTIF_R4C = 1u;
     BTIF_R4C = 3u;
+    delay_ms(1u);
     /* Drain stale POR/BROM FIFO garbage so the first "event" is real
      * (audit round 3: hdr!=0x04 bail otherwise desyncs permanently). */
     btif_rx_drained_cnt = btif_rx_pump(NULL, 0u);
@@ -167,7 +194,7 @@ int bt_hci_script_run(const uint8_t *params47) {
 #define BT_PATCH_LEN    ((uint32_t)sizeof(bt_patch_blob))
 #define BT_PATCH_CHUNK  240u
 
-int bt_patch_download(void) {
+static int bt_patch_download_impl(int zero_first4) {
     static uint8_t chunk_buf[BT_PATCH_CHUNK + 16u] __attribute__((section(".psram_bss")));   /* hdr(9)+240 data */
     const uint8_t *src = bt_patch_blob;
     bt_patch_chunks_done = 0u;
@@ -191,7 +218,7 @@ int bt_patch_download(void) {
         for (uint32_t i = 0; i < n; i++) {
             chunk_buf[9u + i] = src[offset + i];
         }
-        if (type == 0u) {
+        if (zero_first4 && type == 0u) {
             chunk_buf[9] = 0u;
             chunk_buf[10] = 0u;
             chunk_buf[11] = 0u;
@@ -213,6 +240,14 @@ int bt_patch_download(void) {
         type = 1u;
     }
     return 0;
+}
+
+int bt_patch_download(void) {
+    return bt_patch_download_impl(1);
+}
+
+int bt_patch_download_raw(void) {
+    return bt_patch_download_impl(0);
 }
 
 uint32_t bt_patch_last_chunks(void) { return bt_patch_chunks_done; }

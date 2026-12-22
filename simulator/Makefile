@@ -15,9 +15,16 @@ SRCS    := main.c stubs.c \
            ../firmware/services/ui_input.c \
            ../firmware/services/ui_power.c \
            ../firmware/services/ui_shell.c \
+           ../firmware/services/widgets.c \
+           ../firmware/services/popup.c \
            ../firmware/services/bus.c \
            ../firmware/services/scene.c \
            ../firmware/apps/apps.c ../firmware/apps/app_calc.c \
+           ../firmware/apps/app_clock.c ../firmware/apps/app_calendar.c \
+           ../firmware/apps/app_games.c ../firmware/apps/app_auth.c \
+           ../firmware/apps/app_sysmon.c ../firmware/apps/app_files.c \
+           ../firmware/apps/app_reader.c ../firmware/apps/app_photos.c \
+           ../firmware/apps/app_music.c \
            ../firmware/services/sha1.c ../firmware/services/auth2fa.c \
            ../firmware/services/alarm.c ../firmware/services/pomodoro.c
 

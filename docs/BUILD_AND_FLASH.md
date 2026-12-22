@@ -30,7 +30,8 @@ This produces `mediatek_flash/mtk_dump` and `mediatek_flash/payload/payload.bin`
 ## 3. Build Custom Firmware
 
 ```bash
-make -C firmware clean && make -C firmware
+make -C firmware check && make -C firmware all
+make -C simulator clean run
 ```
 
 Outputs in `firmware/build/`:
@@ -76,9 +77,20 @@ This now verifies that `fw_ram.bin` was linked below the `0x7000B000` SYSRAM cei
 
 While a task is running, `x` cancels it (SIGTERM, then SIGKILL, of the whole `start_new_session` child group). Pressing `q` during a flash also cancels and joins the worker before exiting, so `mtk_dump` cannot keep erasing or writing in the background.
 
-## 6. USB Debug Console (`serial_mon.py`)
+## 6. USB Debug Consoles (`lava_dbg.py` & `serial_mon.py`)
 
-Because `mtk_dump` detaches the kernel serial driver when connecting to `0e8d:0003`, [serial_mon.py](../serial_mon.py) waits for `mtk_dump` to hand off and then attaches directly via `libusb-1.0` (`EP IN 0x81`, `EP OUT 0x01`):
+For normal `fw_flash_gfh.bin` work over `/dev/ttyACM0`, use [lava_dbg.py](../lava_dbg.py) (v2 protocol):
+
+```bash
+python3 lava_dbg.py ver
+python3 lava_dbg.py diag
+python3 lava_dbg.py timesync                 # sync date, time, and UTC offset
+python3 lava_dbg.py sync-watch               # auto-sync whenever USB connects
+python3 lava_dbg.py sd put file.json FILE.JS # upload a file to /SD
+python3 lava_dbg.py raw "btpatch reset"      # send any raw v2 console command
+```
+
+For SRAM bring-up (`fw_ram.bin`), because `mtk_dump` detaches the kernel serial driver when connecting to `0e8d:0003`, [serial_mon.py](../serial_mon.py) waits for `mtk_dump` to hand off and then attaches directly via `libusb-1.0` (`EP IN 0x81`, `EP OUT 0x01`):
 
 Terminal 1:
 ```bash

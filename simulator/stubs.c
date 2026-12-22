@@ -22,6 +22,10 @@
 uint32_t g_vbat_mv = 0;
 uint8_t g_charger = 0;
 uint8_t g_chg_hw_done = 0;
+uint8_t _bss_end[1];
+uint8_t _psram_start[1];
+uint8_t _psram_end[1];
+uint8_t _noinit_end[1];
 void pmu_charger_stop(void) { }
 extern uint32_t sim_now_ms;
 
@@ -458,6 +462,24 @@ int sd_find_entry(uint32_t dir_clus, const char *name_83, sd_file_t *out)
         out->is_dir = 0u;
         return 0;
     }
+    if (dir_clus == 0u || dir_clus == g_sd.root_clus) {
+        for (uint8_t i = 0u; i < g_sd.file_cnt; i++) {
+            if (strcmp(g_sd.files[i].name, name_83) == 0) {
+                *out = g_sd.files[i];
+                return 0;
+            }
+        }
+        for (uint32_t i = 0u; i < SIM_STORE_N; i++) {
+            if (sim_store[i].used && strcmp(sim_store[i].name, name_83) == 0) {
+                memset(out, 0, sizeof(*out));
+                strncpy(out->name, sim_store[i].name, sizeof(out->name) - 1);
+                out->size = sim_store[i].size;
+                out->first_clus = 100u + i;
+                out->is_dir = 0u;
+                return 0;
+            }
+        }
+    }
     return -3;
 }
 
@@ -592,6 +614,40 @@ const char *os_log_line(uint16_t idx_from_oldest)
 void os_log_dump_usb(void) { }
 int os_log_flush_sd(uint32_t dir_clus, const char *name, const char *reason, const char *task)
 {
-    (void)dir_clus; (void)name; (void)reason; (void)task;
-    return -1;
+    char buf[128];
+    int n = snprintf(buf, sizeof(buf), "LOG reason=%s task=%s\n",
+                     reason ? reason : "-", task ? task : "-");
+    if (n < 0) n = 0;
+    if ((size_t)n > sizeof(buf)) n = (int)sizeof(buf);
+    return sd_create_file(dir_clus, name, (const uint8_t *)buf, (uint32_t)n, NULL);
 }
+
+/* ---------------- SysMon stubs ---------------- */
+int nor_read_sr(uint8_t cmd, uint8_t *out)
+{
+    if (out == NULL) return -1;
+    *out = (cmd == 0x35u) ? 0x03u : (cmd == 0x15u ? 0x60u : 0x94u);
+    return 0;
+}
+void pmu_get_info(pmu_chg_info_t *out)
+{
+    if (out == NULL) return;
+    memset(out, 0, sizeof(*out));
+    out->vbat_mv = (uint16_t)g_vbat_mv;
+    out->vbus_present = g_charger;
+    out->charging = g_charger;
+    out->state = g_charger ? PMU_CHG_CC : PMU_CHG_OFF;
+}
+const char *pmu_state_name(pmu_chg_state_t st)
+{
+    switch (st) {
+    case PMU_CHG_CC:    return "CC";
+    case PMU_CHG_CV:    return "CV";
+    case PMU_CHG_DONE:  return "DONE";
+    case PMU_CHG_FAULT: return "FAULT";
+    default:            return "OFF";
+    }
+}
+int btif_tx_ready(void) { return 1; }
+int btif_rx_avail(void) { return 0; }
+uint32_t btif_rx_total_count(void) { return 0u; }

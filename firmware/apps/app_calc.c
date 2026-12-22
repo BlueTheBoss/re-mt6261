@@ -164,17 +164,16 @@ static void draw_calc(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     const char *disp;
     uint8_t errdiv = (g_calc.flags & CALC_F_ERRDIV) ? 1u : 0u;
     uint8_t errovf = (g_calc.flags & CALC_F_ERROVF) ? 1u : 0u;
-    uint8_t armed, i;
-    int16_t hero_y = 33;
+    uint8_t armed;
+    int16_t hero_y = 35;
 
     (void)cfg;
     if (g_calc_magic_sram != 0x43414C43u || g_calc.entry[0] == '\0') calc_reset();
 
-    ui_draw_card_elev(4, 18, 120, 58, th->surface);
+    /* 1. Elevated Display Card */
+    ui_draw_card_elev(4, 17, 120, 47, th->surface);
+    ui_fill_rect(4, 17, 2, 47, (errdiv || errovf) ? th->err : th->accent);
 
-    /* expression line (MICRO, muted, right-aligned to x=116 inside
-     * the card; max_w 108 = content box 8..116, still 18 MICRO
-     * glyphs as before) */
     expr[0] = '\0';
     if (errdiv) {
         ui_scopy(expr, (uint8_t)sizeof(expr), "DIV BY ZERO");
@@ -207,27 +206,21 @@ static void draw_calc(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
             ui_scat(expr, (uint8_t)sizeof(expr), " =");
         }
         if (g_calc.flags & CALC_F_PCT) {
-            if (expr[0] != '\0') ui_scat(expr, (uint8_t)sizeof(expr), " PCT");
+            if (expr[0] != '\0') ui_scat(expr, (uint8_t)sizeof(expr), " %");
             else ui_scopy(expr, (uint8_t)sizeof(expr), "PCT");
         }
     }
-    ui_txt_right(116, 24, FONT_MICRO, expr,
-              (errdiv || errovf) ? th->err : th->muted, 108);
+    ui_txt_right(118, 21, FONT_MICRO, expr,
+                 (errdiv || errovf) ? th->err : th->muted, 108);
+    ui_fill_rect(10, 31, 108, 1, th->border);
 
-    /* result (HERO, right-aligned to x=116; values are clamped to
-     * 7 glyphs = 112px at 16px advance, so max_w 112 is the exact
-     * fit check, with a defensive last-7 scroll-left beyond that) */
     if (errdiv || errovf) {
-        /* FONT_HERO has no E/R/O glyphs and ignores its colour arg,
-         * so ERROR is drawn in FONT_BODY (bold by 1px overdraw) in
-         * the error colour for the first 600 ms, then in fg; the
-         * error stays latched until a digit (or LSK) clears it. */
         uint32_t el = (uint32_t)(now - g_calc.change_ms);
         uint16_t ecol = (el < 600u) ? th->err : th->fg;
-        if (el < 600u) ui_request_redraw(); /* repaint once at flash end */
-        ui_txt_right(116, 40, FONT_BODY, "ERROR", ecol, 60);
-        ui_txt_right(115, 40, FONT_BODY, "ERROR", ecol, 60);
-        ui_fill_rect(76, 52, 40, 2, ecol);
+        if (el < 600u) ui_request_redraw();
+        ui_txt_right(118, 41, FONT_BODY, "ERROR", ecol, 60);
+        ui_txt_right(117, 41, FONT_BODY, "ERROR", ecol, 60);
+        ui_fill_rect(78, 53, 40, 2, ecol);
     } else {
         uint16_t dur = ui_anim_ms(120u);
         uint8_t len;
@@ -238,49 +231,60 @@ static void draw_calc(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
         }
         disp = res;
         len = ui_slen(res);
-        if (len > 7u) disp = res + (len - 7u); /* scroll-left */
+        if (len > 7u) disp = res + (len - 7u);
         if (dur > 0u) {
             uint32_t el = (uint32_t)(now - g_calc.change_ms);
             if (el < (uint32_t)dur) {
-                /* +2px pop decaying to 0 over the anim duration */
-                hero_y = (int16_t)(33 +
+                hero_y = (int16_t)(35 +
                     (int16_t)(((dur - el) * 2u + dur / 2u) / dur));
-                ui_request_redraw(); /* repaint until settled (idle rule) */
+                ui_request_redraw();
             }
         }
-        ui_txt_right(116, hero_y, FONT_HERO, disp, th->fg, 112);
+        ui_txt_right(118, hero_y, FONT_HERO, disp, th->fg, 110);
     }
 
-    /* operator chips inside the card bottom (5 chips of 20x12,
-     * 3px gaps, spanning the 8..120 content box, clear below the
-     * hero result); active operator = accent fill, '=' = accent2
-     * fill while an equals would act */
+    /* 2. D-Pad Operator Cross (left) + Quick Reference/ANS cards (right) */
+    armed = (!(errdiv || errovf) &&
+             (g_calc.op != 0u ||
+              ((g_calc.flags & CALC_F_JUSTEQ) && g_calc.last_op != 0u)))
+                ? 1u : 0u;
     {
-        static const char *const lbl[5] = { "+", "-", "X", "/", "=" };
-        static const uint8_t opof[5] = { '+', '-', '*', '/', 0 };
-        armed = (!(errdiv || errovf) &&
-                 (g_calc.op != 0u ||
-                  ((g_calc.flags & CALC_F_JUSTEQ) && g_calc.last_op != 0u)))
-                    ? 1u : 0u;
+        static const struct {
+            int16_t x, y, w, h;
+            const char *lbl;
+            uint8_t op;
+        } pads[5] = {
+            { 25,  68, 22, 16, "+", '+' },
+            {  4,  86, 20, 16, "X", '*' },
+            { 26,  86, 20, 16, "=",  0  },
+            { 48,  86, 20, 16, "/", '/' },
+            { 25, 104, 22, 16, "-", '-' }
+        };
+        uint8_t i;
         for (i = 0u; i < 5u; i++) {
-            int16_t cx = (int16_t)(8 + (int16_t)i * 23);
-            uint16_t fill = th->surface;
-            uint16_t tcol = th->fg;
-            if (i < 4u && g_calc.op == opof[i] && !(errdiv || errovf)) {
-                fill = th->accent;
-                tcol = th->accent_fg;
-            } else if (i == 4u && armed) {
-                fill = th->accent2;
-                tcol = th->accent_fg;
-            }
-            ui_draw_card_nb(cx, 62, 20, 12, fill, false);
-            ui_txt_cx((int16_t)(cx + 10), 63, FONT_BODY, lbl[i], tcol, 18);
+            bool active = (i != 2u && g_calc.op == pads[i].op && !(errdiv || errovf));
+            bool eq_hot = (i == 2u && armed);
+            uint16_t fill = active ? th->accent : (eq_hot ? th->accent2 : th->surface);
+            uint16_t tcol = (active || eq_hot) ? th->accent_fg : th->fg;
+            ui_draw_card_nb(pads[i].x, pads[i].y, pads[i].w, pads[i].h,
+                            fill, !(active || eq_hot));
+            ui_txt_cx((int16_t)(pads[i].x + pads[i].w / 2),
+                      (int16_t)(pads[i].y + 3), FONT_BODY, pads[i].lbl, tcol, 16);
         }
     }
 
-    /* hint line; the spec text with separators is 27 MICRO chars
-     * (162px) and cannot fit 128px, so separators are dropped */
-    ui_txt_cx(64, 86, FONT_MICRO, "ARROW OPS *SIGN #PCT", th->muted, 120);
+    /* Right column: ANS card + key hints */
+    ui_draw_card_nb(72, 68, 52, 26, th->surface, true);
+    ui_txt(76, 71, FONT_MICRO, "ACC", th->muted, 24);
+    calc_fmt_i32(num, (uint8_t)sizeof(num), g_calc.acc);
+    ui_txt_right(120, 82, FONT_MICRO, num, th->accent2, 44);
+
+    ui_draw_card_nb(72, 97, 52, 36, th->surface, true);
+    ui_txt(76, 100, FONT_MICRO, "*  +/-", th->fg, 44);
+    ui_txt(76, 111, FONT_MICRO, "#  PCT", th->fg, 44);
+    ui_txt(76, 122, FONT_MICRO, "AC:HLD", th->muted, 44);
+
+    ui_txt(4, 124, FONT_MICRO, "0-9", th->muted, 22);
 }
 
 static void key_calc(ui_key_t key, ui_key_ev_t ev, uint32_t now)
