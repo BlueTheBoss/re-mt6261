@@ -132,6 +132,13 @@ Live findings on `fw_flash_gfh.bin` (hash 41f5586):
   the BTIF init in `btif.c` already matches the stock sequence in
   `docs/reports/re2-artifacts/btaudio/REPORT.md` §A2.
 
+- **MT6261 SDK reference found** (2026-12-23, Wiz-IO framework): its
+  working BT driver (`hal_bt.c`) clears TOPSM RM_PWR_CON1 bits
+  `PWR_RESET|PWR_REQ_EN|PWR_ON` (0x2000|0x40|0x04) before enabling clocks;
+  our boot had `0xA0180804=0x2244` (reset asserted). `btif_init` now
+  matches (`0x244` after init). BT core still silent (`sta=0060`,
+  `rxtot=0`, `BTEV rc=-1`). The same SDK ships `dsp_data.c`,
+  `inc_dpram.h` and `hal_afe.c` - useful references for the DSP item.
 - **Stock power-on path fully traced** (2026-12-23): ALICE_2
   `0x102BE54C` waits, calls `0x1032B3A0(0, 0xCA)` -> stores the BT module
   id at `0xF0057972` and calls the BTIF init `0x10028700`; the clock

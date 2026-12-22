@@ -184,6 +184,13 @@ noted during the hunt, still worth knowing:
   it, and the WDT state survives the warm reset - recovery on this
   phone is removing the battery (holding power does not reset it).
   The HW WDT is therefore not used for the auto-reboot above.
+- **WDT register semantics** (DZ09/MT6261 SDK `hal_rgu.h`, 2026-12-23):
+  `MODE` bits: 0 ENABLE, 1 EXTPOL, 2 EXTEN, 3 WDIRQ, 4 **WDAUTOR**
+  (auto-reset; without it an expiry raises an IRQ instead of resetting -
+  the likely cause of the `wdt arm` freezes), key `0x2200` in [15:8].
+  `LENGTH` = `((sec*32768/512)&0x7FF)<<5 | 0x0008`. `RESTART` key
+  `0x1971`, `SWRST` key `0x1209`. `STA` (+0x0C): bit15 HW reset cause,
+  bit14 SW reset cause.
 - **Task-return stub**: `vTaskExitStub` now delays 5 s per pass
   instead of bare-spinning (a bare spin starves a cooperative
   scheduler).
