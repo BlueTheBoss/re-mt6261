@@ -249,6 +249,13 @@ images; needs BT-core-level documentation or a stock bus capture.
   only changes are mirrored random blocks and single-bit drifts in
   `0x82207Fxx`, i.e. unstable/aliased memory, not firmware init. The
   loaded firmware does not initialize anything visible in DPRAM.
+- **SDK DSP data verified against ours** (2026-12-23, `dsp_data.c`):
+  its `HDR_Audio[5073]` and `HDR_Kernel[207]` are byte-identical to our
+  always-loaded `0x18`/`0xFF` segments, and all 110 `DSP_INIT_DATA`
+  address/value entries (incl. mailbox-area `0x7C6A/0x7C78/0x7C7A`)
+  are already covered by `dsp_cold_init_tbl` + the explicit cold-boot
+  writes. No DSP init step is missing - the firmware still never polls
+  the PCM control word.
 - **Selector ids are DDID firmware-module ids** (MT6261 SDK
   `inc_dsp_ram.h`, 2026-12-23): `DDID_PCM=31`, `DDID_AAC=5`,
   `DDID_WAVETABLE=3`, `DDID_EES/AEC/NR=7`, `DDID_I2S=25 (0x19)`,
