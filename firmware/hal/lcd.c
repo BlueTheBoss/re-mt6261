@@ -2,7 +2,7 @@
 #include "hal/lcd.h"
 #include "hal/mt6261.h"
 
-static uint16_t dma_buf[36] __attribute__((aligned(4)));
+static uint16_t dma_buf[1024] __attribute__((section(".psram_bss"), aligned(4)));
 static uint32_t dma_timeout_cnt = 0u;
 static uint8_t dma_dead = 1u;
 static lcd_panel_t active_panel = LCD_PANEL_ST7735S;
@@ -411,9 +411,44 @@ void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1) {
     lcd_cmd(0x2C);
 }
 
+/* Probe-only register variants (lcd_probe_dma <mode>): one flash tests
+ * all of them. 0xFF = real render path (stock values). */
+typedef struct {
+    uint32_t roi_ctrl;
+    uint32_t l0_ctrl;
+    uint32_t ofs;
+    uint32_t raw_size;   /* 0 = derive from w/h */
+    uint8_t  pitch_px;   /* 1 = pitch field in pixels, not bytes */
+    uint8_t  swap_data;  /* 1 = source pixels byte-swapped */
+} lcd_probe_cfg_t;
+
+/* Values marked STOCK were transcribed from the stock LCD driver in
+ * ALICE_2 decomp (0x102A9342-0x102A93C4): it programs
+ * ROI_CTRL->0x80000050, LAYER0/ROI_OFFSET=0x02000200,
+ * LAYER0/ROI_SIZE=0x014000F0 and LAYER0_CTRL bit20. */
+static const lcd_probe_cfg_t PROBE_MODES[12] = {
+    { 0x80000050u, 0x00100000u, 0x02000200u, 0u,          0u, 0u }, /* 0 STOCK cfg */
+    { 0x80000050u, 0x00100000u, 0x02000200u, 0u,          0u, 1u }, /* 1 STOCK, swapped src */
+    { 0x80000050u, 0x00100000u, 0x02000200u, 0x014000F0u, 0u, 0u }, /* 2 STOCK + STOCK size */
+    { 0x80000050u, 0x00100000u, 0x02000200u, 0x014000F0u, 0u, 1u }, /* 3 = 2 swapped src */
+    { 0x80000050u, 0x00100000u, 0x00000000u, 0u,          0u, 0u }, /* 4 STOCK roi, ofs 0 */
+    { 0x80000050u, 0x00100000u, 0x02000200u, 0u,          1u, 0u }, /* 5 pitch in px */
+    { 0x80000050u, 0x00000000u, 0x02000200u, 0u,          0u, 0u }, /* 6 L0 ctrl 0 */
+    { 0x80000010u, 0x00100000u, 0x02000200u, 0u,          0u, 0u }, /* 7 roi bit4 off */
+    { 0x80000051u, 0x00100000u, 0x02000200u, 0u,          0u, 0u }, /* 8 roi EN0+4+0 */
+    { 0x80000050u, 0x00100000u, 0x02000000u, 0u,          0u, 0u }, /* 9 ofs x only */
+    { 0x80000050u, 0x00100000u, 0x00000200u, 0u,          0u, 0u }, /* 10 ofs y only */
+    { 0x80000011u, 0x00100000u, 0x04000400u, 0u,          0u, 0u }, /* 11 old stock-guess */
+};
+static uint32_t roi_probe_mode = 0xFFu;
+
 static int lcd_dma_blit_stride(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h,
                                uint32_t src_addr, uint16_t stride_px) {
     /* Stock LCD_START ROI DMA sequence (verified against dump.bin @ 0x1001ca60). */
+    const lcd_probe_cfg_t *pc = (roi_probe_mode < 12u) ? &PROBE_MODES[roi_probe_mode] : NULL;
+    uint32_t ofs  = pc ? pc->ofs : 0x04000400u;
+    uint32_t roic = pc ? pc->roi_ctrl : 0x80000011u;
+    uint32_t l0c  = pc ? pc->l0_ctrl : 0x00100000u;
     CLKGATE_CTL1_CLR = CLKGATE_CTL1_DMA;
     LCD_START = 1u;
     LCD_START = 0u;
@@ -429,17 +464,20 @@ static int lcd_dma_blit_stride(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h,
 
     LCD_START = 1u;
     LCD_START = 0u;
-    LCD_ROI_CTRL = (LCD_ROI_CTRL & 0xFDFFFF00u) | 0x80000011u; /* EN0 | RGB565 | BGR */
+    LCD_ROI_CTRL = (LCD_ROI_CTRL & 0xFDFFFF00u) | roic; /* EN0 | RGB565 [| BGR] */
     LCD_ROI_CMD_ADDR = LCD_BASE + 0x0F80u;
     LCD_ROI_DATA_ADDR = LCD_BASE + 0x0F90u;
-    LCD_ROI_OFFSET = 0x04000400u;
-    LCD_ROI_SIZE = ((uint32_t)h << 16) | w;
+    LCD_ROI_OFFSET = ofs;
+    LCD_ROI_SIZE = (pc && pc->raw_size) ? pc->raw_size
+                                        : (((uint32_t)h << 16) | w);
 
-    LCD_LAYER0_CTRL = (1u << 20); /* CLRDPT_RGB565 */
-    LCD_LAYER0_OFFSET = 0x04000400u;
+    LCD_LAYER0_CTRL = l0c; /* CLRDPT_RGB565 in the stock path */
+    LCD_LAYER0_OFFSET = ofs;
     LCD_LAYER0_SRC = src_addr;
-    LCD_LAYER0_SIZE = ((uint32_t)h << 16) | w;
-    LCD_LAYER0_PITCH = (uint16_t)(stride_px * 2u);
+    LCD_LAYER0_SIZE = (pc && pc->raw_size) ? pc->raw_size
+                                           : (((uint32_t)h << 16) | w);
+    LCD_LAYER0_PITCH = (uint16_t)((pc && pc->pitch_px) ? stride_px
+                                                       : stride_px * 2u);
 
     LCD_INTEN |= 1u;
     (void)LCD_INTSTAT;
@@ -492,12 +530,69 @@ int lcd_blit_rgb565(uint16_t x0, uint16_t y0, uint16_t w, uint16_t h,
 }
 
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
-int lcd_probe_dma(uint32_t src_addr) {
-    dma_dead = 0u;
-    for (uint16_t i = 0; i < 16u; i++) {
-        dma_buf[i] = 0x07E0u;
+/* 32x32 four-quadrant pattern, big enough to judge by eye:
+ *   top-left RED 0xF800   top-right GREEN 0x07E0
+ *   bot-left BLUE 0x001F  bot-right WHITE 0xFFFF
+ * Expected when correct: red | green / blue | white.
+ * Byte-swap (memory order pushed as-is) turns RED into BLUE and
+ * GREEN into MAGENTA (0xE007); channel swap (RGB<->BGR) turns RED
+ * into BLUE and BLUE into RED but leaves GREEN green. So the green
+ * quadrant alone tells which failure it is. */
+static void lcd_probe_pattern(uint8_t swap)
+{
+    for (uint16_t y = 0u; y < 32u; y++) {
+        for (uint16_t x = 0u; x < 32u; x++) {
+            uint16_t c;
+            if (y < 16u) c = (x < 16u) ? 0xF800u : 0x07E0u;
+            else         c = (x < 16u) ? 0x001Fu : 0xFFFFu;
+            if (swap) c = (uint16_t)((c >> 8) | (c << 8));
+            dma_buf[y * 32u + x] = c;
+        }
     }
-    return lcd_dma_blit(0u, 0u, 4u, 4u, src_addr ? src_addr : (uint32_t)dma_buf);
+}
+
+int lcd_probe_dma(uint32_t mode) {
+    int rc = 0;
+    dma_dead = 0u;
+    if (mode == 8u) {
+        /* Matrix: draw all 8 variants at once, 4x2 grid of 32x32
+         * squares (top row modes 0-3, bottom row 4-7). One command,
+         * one look: which grid cells show clean red/green/blue/white? */
+        for (uint32_t m = 0u; m < 12u; m++) {
+            int r;
+            roi_probe_mode = m;
+            lcd_probe_pattern(PROBE_MODES[m].swap_data);
+            r = lcd_dma_blit((uint16_t)((m % 4u) * 32u),
+                             (uint16_t)((m / 4u) * 32u),
+                             32u, 32u, (uint32_t)dma_buf);
+            if (r != 0) rc = r;
+        }
+        goto restore;
+    }
+    roi_probe_mode = mode;
+    /* 32x32 four-quadrant pattern, big enough to judge by eye:
+     *   top-left RED 0xF800   top-right GREEN 0x07E0
+     *   bot-left BLUE 0x001F  bot-right WHITE 0xFFFF
+     * Expected when correct: red | green / blue | white.
+     * Byte-swap (memory order pushed as-is) turns RED into BLUE and
+     * GREEN into MAGENTA (0xE007); channel swap (RGB<->BGR) turns RED
+     * into BLUE and BLUE into RED but leaves GREEN green. So the green
+     * quadrant alone tells which failure it is. */
+    lcd_probe_pattern((roi_probe_mode < 12u) ? PROBE_MODES[roi_probe_mode].swap_data : 0u);
+    rc = lcd_dma_blit(0u, 0u, 32u, 32u, (uint32_t)dma_buf);
+restore:
+    /* Restore: stop the ROI engine and re-init the SIF/interface so the
+     * PIO render path is untouched after the probe (the old probe left
+     * ROI/LCD_START state active and broke subsequent rendering). */
+    LCD_START = 1u;
+    LCD_START = 0u;
+    LCD_ROI_CTRL = 0u;
+    LCD_INTEN = 0u;
+    (void)LCD_INTSTAT;
+    lcd_init_interface(active_panel);
+    dma_dead = 1u;
+    roi_probe_mode = 0xFFu;
+    return rc;
 }
 #endif /* FLASH_BUILD && !RAM_SCHED_TEST */
 

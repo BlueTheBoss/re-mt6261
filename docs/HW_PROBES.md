@@ -130,6 +130,61 @@ Live findings on `fw_flash_gfh.bin` (hash 41f5586):
 **Next step:** find what starts the BT CPU (reset release / power domain /
 ROM boot handshake) before HCI work can continue.
 
+## P13 — LCD DMA bring-up (session 2026-12-22) — PARKED
+
+- Probe `lcddma [0..7|8]` (`hal/lcd.c lcd_probe_dma`): 32x32 red/green/
+  blue/white quadrant square from a known buffer; mode 8 draws a 4x3
+  matrix of 12 register/source variants in one shot. Probe restores the
+  ROI engine + SIF state afterwards, so PIO keeps working.
+- **Engine runs:** every mode returns rc=0, no timeouts, `LCD_STA`
+  BUSY asserts and clears. But **all 12 variants render garbled**
+  (single-colour blocks + noise; EN0-off variant black). Byte-swapped
+  source twins also fail, so neither register bits nor the obvious
+  byte-order hypothesis explain it.
+- **Exact stock config recovered** from the stock LCD driver in the
+  ALICE_2 decomp (`0x102A9342-0x102A93C4`, base `0xA0450080`):
+  `ROI_CTRL` ends `0x80000050`, `ROI_OFFSET`/`LAYER0_OFFSET`
+  `0x02000200`, `ROI_SIZE`/`LAYER0_SIZE` `0x014000F0`, `LAYER0_CTRL`
+  bit20 set (masks: clear low byte/0x100/0x4000/0x8000/0x3800/0x10000/
+  0xF<<20). `LAYER0_SRC`/`PITCH`/`START` writes dispatch through a
+  runtime vtable (`[0xF01099F4]`), so they are not statically
+  recoverable; the LCD driver proper lives in the primary image, which
+  is ALICE-compressed with a preset-dict scheme not yet decoded here.
+- **Next step:** decompile the primary image's LCD driver (or capture
+  the vtable targets from a live stock boot) and transcribe the exact
+  SRC/PITCH/start sequence.
+
+## P14 — Audio DSP bring-up (session 2026-12-22)
+
+- **The DSP handshake now PASSES on device** (`auddsp b` → `rc=0 boot=1
+  d74=5555/6666`): the DSP ROM acks `0x5555`, receives the island
+  C02/C03 PM24 segments and completes both `0x8888` handshake acks. The
+  old "phase-1 timeout" status in the README no longer reproduces on
+  the current build.
+- **Still no sound:** `audsine 440 2000` streams 32,000 samples
+  (`dsp=1/0`) but is inaudible and the DSP cursor (`0x82207E10`) stays
+  `0000`; mailbox geometry (`off/len/bank`) is never written by the DSP
+  (`geom=0` → default window used). So the DSP boots but does not run
+  the PCM-processing firmware / never publishes its sink geometry.
+- DSP program memory is not host-inspectable: reads at `0x82000000+`
+  (PM) return 0 even where the patch was written; `0x82100000` (DM)
+  returns content.
+- **Boot-mode sweep (1..15) identical:** every `auddsp <mode>` returns
+  `rc=0 boot=1` with the same zero mailbox (`off/len/bnk/cur` all 0), so
+  the mode does not select a PCM-capable firmware variant.
+- **DPRAM bank-0 scan (64 KB via md batch):** ~26k non-zero words,
+  contents mirrored every `0x8000`, concentrated in
+  `0x82200800-0x82207FBE` (DSP firmware data structures). Values are
+  STATIC over an 8 s re-read (`0x82200800=153F`,
+  `0x82207B14=8000`, `0x82207C50=2E80` unchanged) -- a loaded image,
+  not a live ring; the PCM mailbox at `0x82207E6C..` stays zero.
+- DSP liveness itself is real: the `0x8888` boot-flag ack is written
+  fresh on every handshake (we clear it first).
+- **Next step:** replicate stock's PcmSink start-up (secmain
+  `0xF0302EBC` context) -- which mailbox/ring fields the DSP firmware
+  polls to enter PCM mode -- by transcribing the secmain audio driver
+  with its runtime ctx, then drive the sink with a sine and listen.
+
 ## What needs the physical device (status)
 
 - **Next HW session:** SD CMD17 retest (`sd` console command with

@@ -1231,9 +1231,12 @@ static int usb_handle_line_v2(char *line) {
     }
     if (V2_IS("lcddma")) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
-        int rc = lcd_probe_dma(0u);
-        usb_printf("LCDDMA rc=%d timeouts=%u sta=%08X te=%08X\n",
-                   rc, (unsigned)lcd_dma_timeouts(),
+        uint32_t mode = 0u;
+        if (ntok >= 2 && !v2_parse_dec(tok[1], tlen[1], &mode)) { v2_err(cmd, "BADARG"); return 1; }
+        if (mode > 8u) { v2_err(cmd, "BADARG"); return 1; }
+        int rc = lcd_probe_dma(mode);
+        usb_printf("LCDDMA mode=%u rc=%d timeouts=%u sta=%08X te=%08X\n",
+                   (unsigned)mode, rc, (unsigned)lcd_dma_timeouts(),
                    (unsigned)LCD_STA, (unsigned)LCD_TEARING);
         v2_end(cmd, 0);
         return 1;
