@@ -224,6 +224,20 @@ ROM boot handshake) before HCI work can continue.
   (`0x82207DF4/F8=0x5F`, `0x82207CAA=0x0E`, `0x82207AEC=0x8000`,
   `0x82207B14=0x8000`, `0x82CA000C |= 0x70`); replaying the remaining
   ones by hand did not wake the mailbox either.
+- **Selector 7 also tried** (2026-12-23): the loader path for selector 7
+  (bank 4 @ `0x460` main firmware, bank 3 @ `0x400` table) was decoded and
+  loaded the same way. The mailbox still stays zero and `audsine` stays
+  silent, so loading a different caller selector is not sufficient
+  either. The remaining gap is the start/geometry protocol between the
+  AP driver (`PcmSink`) and the DSP firmware - the DSP never publishes
+  `0x82207E6C..` geometry, and the AP-side mailbox poke
+  (`0xF02CD60C`) is only flow-control nibbles on `0x82207C58/5A`,
+  not a start command.
+- **Phase 3 sibling items (2026-12-23 HW state):** FM chip answers
+  (`r62=0x6261` healthy, `FMFINALS pass=11/19`); `fmstat` wedges only
+  after `fm_init` in the same boot, and RF verification needs the
+  headset antenna plugged. BT still `sta=0060` with no ACKs. Camera
+  `ID_A/ID_B` still `00` (no I2C ACK).
 - **Next step:** reverse the AP-side `PcmSink` start sequence in
   secmain (ring geometry in ctx `0xF00AC94C` +0/+0xA/+0xC, command
   bits at `0x82207C58/5A`, status nibbles read back) and port it,

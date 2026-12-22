@@ -698,6 +698,11 @@ int audio_pcm_dsp_boot_handshake(uint16_t mode) {
                                          (uint32_t)sizeof(dsp_sel5_b6));
                 audio_pcm_dsp_write_dm16_at(0x82130400u, dsp_sel5_b3,
                                             (uint32_t)sizeof(dsp_sel5_b3));
+            } else if ((mode & 0x0Fu) == 7u) {
+                audio_pcm_dsp_write_pm24(4u, 0x460u, dsp_sel7_b4,
+                                         (uint32_t)sizeof(dsp_sel7_b4));
+                audio_pcm_dsp_write_dm16_at(0x82130800u, dsp_sel7_b3,
+                                            (uint32_t)sizeof(dsp_sel7_b3));
             }
             pcm_write16(DSP_MBOX_BOOT_CTRL, 0u);
             pcm_write16(DSP_TDMA_CTRL_H, 1u);
