@@ -263,7 +263,10 @@ images; needs BT-core-level documentation or a stock bus capture.
   prologue with immediate operands. Mid-segment data-like words
   (`8A9CB0`, `C138B4`, `D0E735`, ...) suggest mixed code/data. Full
   ISA decode (opcode fields, operand encoding) needs a dedicated
-  session; no public MT6261 DSP ISA documentation exists.
+  session; no public MT6261 DSP ISA documentation exists. The nine
+  varying immediates (group start word index): 0:70EF11, 5:71EF19,
+  18:71EF19, 23:70EF11, 28:70EF19, 33:71EF11, 54:70EE19, 59:71EE19,
+  64:70EF10 - candidate opcode/operand fields are bits 20 and 3:0.
 - **No DDID_PCM(=31) load path exists** (2026-12-23, full sweep of the
   plaintext primary + pointer scans): dispatch A handles 0xFF/5/7/0x18/0x19
   and 0x1771-0x1773, dispatch B handles 5/7/30/0x1771-0x1773; the five
