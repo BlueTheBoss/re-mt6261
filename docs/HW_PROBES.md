@@ -256,6 +256,14 @@ images; needs BT-core-level documentation or a stock bus capture.
   only changes are mirrored random blocks and single-bit drifts in
   `0x82207Fxx`, i.e. unstable/aliased memory, not firmware init. The
   loaded firmware does not initialize anything visible in DPRAM.
+- **No DDID_PCM(=31) load path exists** (2026-12-23, full sweep of the
+  plaintext primary + pointer scans): dispatch A handles 0xFF/5/7/0x18/0x19
+  and 0x1771-0x1773, dispatch B handles 5/7/30/0x1771-0x1773; the five
+  stock island-loader callers pass 0, 5, 25 and 6001 (alice2 5/0,
+  secmain 25/6001). Selector 31 has no handler and would NULL-deref in
+  0x100465CC. The DDID id mapping is an SDK-header claim with no
+  implementation in this build. Untested real selector left: 25 (0x19,
+  438 B @ 0xC00 bank 4).
 - **SDK DSP data verified against ours** (2026-12-23, `dsp_data.c`):
   its `HDR_Audio[5073]` and `HDR_Kernel[207]` are byte-identical to our
   always-loaded `0x18`/`0xFF` segments, and all 110 `DSP_INIT_DATA`
