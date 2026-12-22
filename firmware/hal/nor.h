@@ -12,7 +12,9 @@
  * default to NOR_WRITE=1 in firmware/Makefile (override with make
  * NOR_WRITE=0); RAM images pin NOR_WRITE_ENABLE=0 and return -1.
  * Protected regions 0x000000-0x00A000 and 0x200000+ are never written
- * by any code path here. See docs/reports/RE2_CONSOLIDATION.md. */
+ * by any code path here. The primary MAUI slot 0x00A000..0x00C33DC is
+ * written only by the self-update path (nor_fw_*), which runs from PSRAM
+ * with interrupts off. See docs/reports/RE2_CONSOLIDATION.md. */
 
 #define NOR_POOL_OFF   0x1FC000u
 #define NOR_POOL_SIZE  0x4000u
@@ -32,6 +34,17 @@ int nor_sr_volatile_unlock(uint8_t *sr1_before, uint8_t *sr1_after,
  * still HW-pending (see `sfiprobe`/`nortest` probes in main.c). */
 int nor_sector_erase(uint32_t off);
 int nor_program(uint32_t off, const void *buf, uint32_t len);
+/* Firmware-slot (0x00A000..0x00C33DC) variants used by the self-update
+ * path (fwapply). Callers must run from PSRAM while the NOR is busy. */
+int nor_fw_sector_erase(uint32_t off);
+int nor_fw_program(uint32_t off, const void *buf, uint32_t len);
+/* Invalidate cached XIP lines (PSRAM-resident; no-op when writes are
+ * disabled). Call before and after reading the flash window from PSRAM
+ * code once the NOR contents changed. */
+void nor_xip_inval(void);
+/* 1 = caller owns IRQ/FIQ masking (self-update); the SFI driver then
+ * skips its own irq save/restore, whose code may be erased. */
+void nor_irq_external(int on);
 
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
 /* Read-only FTL + FAT12 lookup across 0x2B5000..0x2FE000 (73 x 4 KiB FTL

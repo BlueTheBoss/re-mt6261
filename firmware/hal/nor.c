@@ -33,6 +33,16 @@ static inline int nor_in_pool(uint32_t off, uint32_t len) {
            off - NOR_POOL_OFF <= NOR_POOL_SIZE - len;
 }
 
+/* Primary MAUI firmware slot (our XIP image lives at 0xA000). Written
+ * only by the self-update path. */
+#define NOR_FW_SLOT_OFF 0x00A000u
+#define NOR_FW_SLOT_END 0x1FC000u
+
+static inline int nor_in_fw_slot(uint32_t off, uint32_t len) {
+    return off >= NOR_FW_SLOT_OFF && len <= NOR_FW_SLOT_END - NOR_FW_SLOT_OFF &&
+           off - NOR_FW_SLOT_OFF <= (NOR_FW_SLOT_END - NOR_FW_SLOT_OFF) - len;
+}
+
 /* ================== SFI NOR write driver ==================
  * Register sequence follows the proven DA path (mediatek_flash/payload/sfi.h)
  * without rewriting the bootloader's EF7016 COMBO_MEM_SFI table.
@@ -70,6 +80,16 @@ static inline int nor_in_pool(uint32_t off, uint32_t len) {
 
 /* Runs from PSRAM, not XIP flash: the NOR is busy during these ops. */
 #define SFI_CODE __attribute__((section(".psram_text")))
+
+/* Set by the self-update (fw_run) while it rewrites the slot holding
+ * this code: the irq save/restore helpers themselves live in that slot,
+ * so the driver must not call them. The caller has already masked
+ * IRQ+FIQ for the whole update. Lives in PSRAM: XIP data is gone too. */
+static uint32_t sfi_irq_external __attribute__((section(".psram_bss")));
+
+SFI_CODE void nor_irq_external(int on) {
+    sfi_irq_external = (on != 0) ? 1u : 0u;
+}
 
 /* Flash contents changed underneath any cached XIP lines (the AHB cache
  * in main() covers 0x10000000-0x10200000): invalidate before reading the
@@ -315,26 +335,24 @@ int nor_sr_volatile_unlock(uint8_t *sr1_before, uint8_t *sr1_after,
 #endif
 
 #if NOR_WRITE_ENABLE
-SFI_CODE int nor_sector_erase(uint32_t off) {
-    /* Range-check + 4 KB sector alignment check. */
-    if ((off & 0xFFFu) != 0u || !nor_in_pool(off, 0x1000u)) return -2;
+SFI_CODE static int sfi_erase4k(uint32_t off) {
     nor_cache_inval();
-    uint32_t cpsr = hal_irq_save();
+    int manage = (sfi_irq_external == 0u);
+    uint32_t cpsr = manage ? hal_irq_save() : 0u;
     int rc = -1;
     if (sfi_wren() == 0 && sfi_cmd_addr(SFI_OP_ERASE4K, off) == 0) {
         rc = sfi_wait_ready();
     }
-    hal_irq_restore(cpsr);
+    if (manage) hal_irq_restore(cpsr);
     nor_cache_inval();
     return rc;
 }
 
-SFI_CODE int nor_program(uint32_t off, const void *buf, uint32_t len) {
-    if (buf == NULL || len == 0u || !nor_in_pool(off, len)) return -2;
+SFI_CODE static int sfi_program_range(uint32_t off, const uint8_t *p, uint32_t len) {
     nor_cache_inval();
-    const uint8_t *p = (const uint8_t *)buf;
     uint32_t done = 0u;
-    uint32_t cpsr = hal_irq_save();
+    int manage = (sfi_irq_external == 0u);
+    uint32_t cpsr = manage ? hal_irq_save() : 0u;
     int rc = -1;
     while (done < len) {
         uint32_t a = off + done;
@@ -350,9 +368,39 @@ SFI_CODE int nor_program(uint32_t off, const void *buf, uint32_t len) {
     }
     rc = 0;
 out:
-    hal_irq_restore(cpsr);
+    if (manage) hal_irq_restore(cpsr);
     nor_cache_inval();
     return rc;
+}
+
+SFI_CODE int nor_sector_erase(uint32_t off) {
+    /* Range-check + 4 KB sector alignment check. */
+    if ((off & 0xFFFu) != 0u || !nor_in_pool(off, 0x1000u)) return -2;
+    return sfi_erase4k(off);
+}
+
+SFI_CODE int nor_program(uint32_t off, const void *buf, uint32_t len) {
+    if (buf == NULL || len == 0u || !nor_in_pool(off, len)) return -2;
+    return sfi_program_range(off, (const uint8_t *)buf, len);
+}
+
+/* Firmware-slot writes: only the self-update path (fwapply) uses these,
+ * and it runs entirely from PSRAM, so no XIP fetch can hit the busy NOR.
+ * Same driver as the pool path, wider range check. */
+SFI_CODE int nor_fw_sector_erase(uint32_t off) {
+    if ((off & 0xFFFu) != 0u || !nor_in_fw_slot(off, 0x1000u)) return -2;
+    return sfi_erase4k(off);
+}
+
+SFI_CODE int nor_fw_program(uint32_t off, const void *buf, uint32_t len) {
+    if (buf == NULL || len == 0u || !nor_in_fw_slot(off, len)) return -2;
+    return sfi_program_range(off, (const uint8_t *)buf, len);
+}
+
+/* Invalidate cached XIP lines: callers that run from PSRAM and read the
+ * flash window after a write must do this first (and again after). */
+SFI_CODE void nor_xip_inval(void) {
+    nor_cache_inval();
 }
 #else
 int nor_sector_erase(uint32_t off) {
@@ -363,6 +411,19 @@ int nor_sector_erase(uint32_t off) {
 int nor_program(uint32_t off, const void *buf, uint32_t len) {
     if (buf == NULL || len == 0u || !nor_in_pool(off, len)) return -2;
     return -1;   /* disabled: see NOR_WRITE_ENABLE above */
+}
+
+int nor_fw_sector_erase(uint32_t off) {
+    if ((off & 0xFFFu) != 0u || !nor_in_fw_slot(off, 0x1000u)) return -2;
+    return -1;   /* disabled: see NOR_WRITE_ENABLE above */
+}
+
+int nor_fw_program(uint32_t off, const void *buf, uint32_t len) {
+    if (buf == NULL || len == 0u || !nor_in_fw_slot(off, len)) return -2;
+    return -1;   /* disabled: see NOR_WRITE_ENABLE above */
+}
+
+void nor_xip_inval(void) {
 }
 #endif
 

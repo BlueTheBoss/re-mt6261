@@ -1033,6 +1033,160 @@ static uint32_t v2_fnv_buf(const uint8_t *p, uint32_t len) {
 }
 #endif
 
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+/* Self-update staging (fwraw/fwapply): the new firmware image is
+ * uploaded here over USB, verified, then programmed into the NOR slot. */
+static uint8_t fw_stage[0x80000] __attribute__((section(".psram_bss"), aligned(4)));
+static uint8_t fw_bak[0x80000] __attribute__((section(".psram_bss"), aligned(4)));
+
+#define FW_SLOT_OFF 0x00A000u
+/* Survives the warm reset (SRAM keeps its contents): post-boot
+ * diagnosis of the last update attempt, read with `peek 0x82207FF0`. */
+#define FW_MARK_ADDR 0x82207FF0u
+
+static void __attribute__((section(".psram_text"), noinline, used))
+fw_mark(uint32_t status, uint32_t a, uint32_t b) {
+    /* Called only while NOR is idle (before the first erase or after the
+     * last operation), so plain register stores are safe. */
+    REG32(FW_MARK_ADDR)      = 0x46575331u; /* "FWS1" */
+    REG32(FW_MARK_ADDR + 4u) = status;
+    REG32(FW_MARK_ADDR + 8u) = a;
+    REG32(FW_MARK_ADDR + 12u) = b;
+}
+
+/* Runs entirely from PSRAM with interrupts off: during NOR erase/program
+ * the chip is busy and NO XIP fetch (code, vector, literal pool) may
+ * happen until the last operation completes. nor_fw_* are .psram_text.
+ * The previous image is backed up first and restored if programming or
+ * verification fails, so a failed update still boots. */
+static uint32_t __attribute__((section(".psram_text"), noinline, used))
+fw_run(uint32_t slot, const uint8_t *img, uint32_t len, int do_reset) {
+    uint32_t cpsr = hal_irq_save();     /* IRQ off; NOR idle, so flash code is safe here */
+    uint32_t fcsr = hal_irq_fiq_save(); /* FIQ too: its targets may live in the rewritten slot */
+    uint32_t st = 0u;
+    uint32_t bak_len = 0u;
+    uint32_t end = slot + len;
+    uint32_t off;
+    int ok = 1;
+
+    if (slot == FW_SLOT_OFF) {
+        const uint8_t *old = (const uint8_t *)(0x10000000u + FW_SLOT_OFF);
+        nor_xip_inval();
+        if (old[0] == 'M' && old[1] == 'M' && old[2] == 'M' && old[3] == 0x01u) {
+            uint32_t fl = *(const uint32_t *)(const void *)(old + 0x20);
+            if (fl >= 0x5B4u && fl <= (uint32_t)sizeof(fw_bak) && fl <= 0x1F2000u - FW_SLOT_OFF) {
+                for (uint32_t i = 0u; i < fl; i++) fw_bak[i] = old[i];
+                bak_len = fl;
+                st |= 0x10u;
+            }
+        }
+        fw_mark(0x10u, len, bak_len); /* starting erase */
+    }
+    /* From the first erase on, no flash-resident code may run: the SFI
+     * driver must not call its irq save/restore helpers (they live in
+     * the slot being rewritten). IRQ+FIQ are masked above. */
+    nor_irq_external(1);
+
+    for (off = slot; off < end; off += 0x1000u) {
+        WDT_RESTART = 0x1971u;
+        if (nor_fw_sector_erase(off) != 0) { ok = 0; break; }
+    }
+    if (ok) st |= 0x01u;
+    if (slot == FW_SLOT_OFF) fw_mark(ok ? 0x11u : 0xE1u, off, 0u); /* erase done/failed at off */
+    if (ok) {
+        for (off = 0u; off < len; off += 0x400u) {
+            uint32_t n = len - off;
+            if (n > 0x400u) n = 0x400u;
+            WDT_RESTART = 0x1971u;
+            if (nor_fw_program(slot + off, img + off, n) != 0) { ok = 0; break; }
+        }
+    }
+    if (ok) st |= 0x02u;
+    if (slot == FW_SLOT_OFF) fw_mark(ok ? 0x12u : 0xE2u, off, 0u); /* program done/failed at off */
+    if (ok) {
+        /* Readback verify by reading the XIP window directly (no
+         * flash-resident function may be called once the slot changed):
+         * invalidate cached lines, compare inline from PSRAM, invalidate. */
+        nor_xip_inval();
+        for (off = 0u; off < len; off += 0x100u) {
+            uint32_t n = len - off;
+            if (n > 0x100u) n = 0x100u;
+            const volatile uint8_t *src =
+                (const volatile uint8_t *)(0x10000000u + slot + off);
+            for (uint32_t i = 0u; i < n; i++) {
+                if (src[i] != img[off + i]) { ok = 0; break; }
+            }
+            if (!ok) break;
+        }
+        nor_xip_inval();
+    }
+    if (ok) st |= 0x04u;
+    if (slot == FW_SLOT_OFF) fw_mark(ok ? 0x13u : 0xE3u, off, 0u); /* verify done/failed at off */
+    if (!ok && slot == FW_SLOT_OFF && bak_len != 0u) {
+        /* Restore the previous image so the device still boots. */
+        fw_mark(0x20u, bak_len, 0u);
+        for (off = FW_SLOT_OFF; off < FW_SLOT_OFF + bak_len; off += 0x1000u) {
+            WDT_RESTART = 0x1971u;
+            (void)nor_fw_sector_erase(off);
+        }
+        for (off = 0u; off < bak_len; off += 0x400u) {
+            uint32_t n = bak_len - off;
+            if (n > 0x400u) n = 0x400u;
+            WDT_RESTART = 0x1971u;
+            (void)nor_fw_program(FW_SLOT_OFF + off, fw_bak + off, n);
+        }
+        st |= 0x08u;
+        fw_mark(0x21u, bak_len, 0u);
+    }
+    if (do_reset) {
+        WDT_SWRST = 0x1209u;          /* software reset */
+        WDT_LENGTH = (1u << 5) | 8u;  /* fallback: shortest HW watchdog period */
+        WDT_MODE |= 0x2201u;
+        for (;;) { }
+    }
+    if (slot != FW_SLOT_OFF) {
+        /* Spare-region test: the live image (and the irq helpers) are
+         * intact, so normal execution can resume. */
+        nor_irq_external(0);
+        hal_fiq_restore(fcsr);
+        hal_irq_restore(cpsr);
+        return st;
+    }
+    for (;;) { } /* live slot: never return into a possibly-rewritten image */
+}
+
+/* Safe write-path test on one 4 KB sector: read, erase, program a
+ * pattern, verify, restore. Never touches the live image. Returns a
+ * bitmask: 01 read-fail, 02 erase-fail, 04 erased, 08 prog-fail,
+ * 10 programmed, 20 verify-fail, 40 verified, 80 restored, 100
+ * restore mismatch. */
+static uint32_t __attribute__((section(".psram_text"), noinline, used))
+fw_test_sector(uint32_t sec) {
+    static uint8_t bak[0x1000] __attribute__((section(".psram_bss"), aligned(4)));
+    static uint8_t pat[0x1000] __attribute__((section(".psram_bss"), aligned(4)));
+    static uint8_t rdb[0x1000] __attribute__((section(".psram_bss"), aligned(4)));
+    uint32_t rc = 0u;
+    if (nor_read(sec, bak, 0x1000u) != 0) return 0x01u;
+    for (uint32_t i = 0u; i < 0x1000u; i++) pat[i] = (uint8_t)(i * 37u + 11u);
+    if (nor_fw_sector_erase(sec) != 0) return 0x02u;
+    rc |= 0x04u;
+    if (nor_fw_program(sec, pat, 0x1000u) != 0) return rc | 0x08u;
+    rc |= 0x10u;
+    if (nor_read(sec, rdb, 0x1000u) == 0) {
+        for (uint32_t i = 0u; i < 0x1000u; i++) if (rdb[i] != pat[i]) return rc | 0x20u;
+        rc |= 0x40u;
+    }
+    (void)nor_fw_sector_erase(sec);
+    (void)nor_fw_program(sec, bak, 0x1000u);
+    if (nor_read(sec, rdb, 0x1000u) == 0) {
+        uint32_t diff = 0u;
+        for (uint32_t i = 0u; i < 0x1000u; i++) if (rdb[i] != bak[i]) diff++;
+        rc |= (diff == 0u) ? 0x80u : 0x100u;
+    }
+    return rc;
+}
+#endif
+
 #ifndef RAM_SCHED_TEST
 /* Write denylist (mirror of lava_dbg.py DENY_WRITE + critical RAM/IRQ/MMU). NULL = allowed. */
 static const char *dbg_deny_write(uint32_t addr, uint32_t sz) {
@@ -2678,6 +2832,174 @@ static int usb_handle_line_v2(char *line) {
                    (unsigned)p[4], (unsigned)p[5], (unsigned)p[6], (unsigned)p[7],
                    (unsigned)p[8], (unsigned)p[9]);
         v2_end(cmd, rc == 0 ? 0 : -1);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("dspprobe")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        /* Reset the DSP, hash-scan DSP DPRAM bank 0 (0x82200000, 64 KB),
+         * boot the given selector (default 5) and report every 4 KB block
+         * the boot path changed, plus an exact before/after dump of the
+         * mailbox window 0x82206000..0x82208000. Isolates what the DSP
+         * firmware itself initializes. */
+        uint32_t mode = 5u;
+        if (ntok >= 2 && (!v2_parse_dec(tok[1], tlen[1], &mode) || mode > 30u)) { v2_err(cmd, "BADARG"); return 1; }
+        static uint16_t before[0x1000] __attribute__((section(".psram_bss"), aligned(4)));
+        static uint32_t h_before[16] __attribute__((section(".psram_bss"), aligned(4)));
+        int rc = audio_pcm_dsp_cold_boot(); /* ends with a selector-0 boot */
+        for (uint32_t b = 0u; b < 16u; b++) {
+            uint32_t h = 2166136261u;
+            for (uint32_t i = 0u; i < 0x800u; i++) {
+                h ^= REG16(0x82200000u + b * 0x1000u + i * 2u);
+                h *= 16777619u;
+            }
+            h_before[b] = h;
+        }
+        for (uint32_t i = 0u; i < 0x1000u; i++) {
+            before[i] = REG16(0x82206000u + i * 2u);
+        }
+        int rc2 = audio_pcm_dsp_boot_handshake((uint16_t)mode);
+        usb_printf("DSPPROBE mode=%u cold=%d boot=%d\n", (unsigned)mode, rc, rc2);
+        for (uint32_t b = 0u; b < 16u; b++) {
+            uint32_t h = 2166136261u;
+            for (uint32_t i = 0u; i < 0x800u; i++) {
+                h ^= REG16(0x82200000u + b * 0x1000u + i * 2u);
+                h *= 16777619u;
+            }
+            if (h != h_before[b]) {
+                uint32_t shown = 0u;
+                usb_printf("  block %04X changed:", (unsigned)(b * 0x1000u));
+                for (uint32_t i = 0u; i < 0x800u && shown < 8u; i++) {
+                    uint16_t now = REG16(0x82200000u + b * 0x1000u + i * 2u);
+                    if (now != 0u) {
+                        usb_printf(" %04X=%04X", (unsigned)(b * 0x1000u + i * 2u), (unsigned)now);
+                        shown++;
+                    }
+                }
+                usb_printf("\n");
+            }
+        }
+        for (uint32_t i = 0u; i < 0x1000u; i++) {
+            uint16_t now = REG16(0x82206000u + i * 2u);
+            if (now != before[i]) {
+                usb_printf("  MB %04X: %04X -> %04X\n",
+                           (unsigned)(0x6000u + i * 2u), (unsigned)before[i], (unsigned)now);
+            }
+        }
+        usb_printf("DSPPROBE done\n");
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("fwraw")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        /* Self-update upload: capture exactly len raw CDC bytes at the
+         * given staging offset (no line-ring limit), verify FNV, ack.
+         * Stateless so the host can retry any chunk. */
+        V2_NEED(4);
+        uint32_t off = 0u, len = 0u, want = 0u;
+        if (!v2_parse_hex(tok[1], tlen[1], &off) || !v2_parse_hex(tok[2], tlen[2], &len) ||
+            !v2_parse_hex(tok[3], tlen[3], &want) ||
+            len == 0u || len > 0x10000u || off > sizeof(fw_stage) - len) {
+            v2_err(cmd, "BADARG"); return 1;
+        }
+        usb_rx_capture_begin(&fw_stage[off], len);
+        usb_printf("FWRRAW ready %08X %u\n", (unsigned)off, (unsigned)len);
+        uint32_t t0 = gpt4_now();
+        while (usb_rx_capture_left() != 0u &&
+               (uint32_t)(gpt4_now() - t0) < 5000u * GPT4_TICKS_MS) {
+            usb_service(); /* same task drives the endpoint; ISR-free path */
+        }
+        if (usb_rx_capture_left() != 0u) {
+            usb_rx_capture_abort();
+            v2_err(cmd, "TIMEOUT"); return 1;
+        }
+        uint32_t fnv = v2_fnv_mem((uint32_t)(uintptr_t)&fw_stage[off], len);
+        if (fnv != want) { v2_err(cmd, "FNV"); return 1; }
+        usb_printf("FWRRAW ok %08X %08X\n", (unsigned)(off + len), (unsigned)fnv);
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("fwapply")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        /* Verify the staged GFH image, then erase/program the NOR slot
+         * from PSRAM (interrupts off) and reset. The device disappears;
+         * a failed write is recovered with lava_flasher.py.
+         * Validation mirrors firmware/boot/mk_gfh.py. */
+        V2_NEED(3);
+        uint32_t len = 0u, want = 0u;
+        if (!v2_parse_hex(tok[1], tlen[1], &len) || !v2_parse_hex(tok[2], tlen[2], &want)) {
+            v2_err(cmd, "BADARG"); return 1;
+        }
+        if (len < 0x5B0u + 4u || len > sizeof(fw_stage)) { v2_err(cmd, "BADARG"); return 1; }
+        if (v2_fnv_mem((uint32_t)(uintptr_t)fw_stage, len) != want) { v2_err(cmd, "FNV"); return 1; }
+        const uint8_t *h = fw_stage;
+        if (h[0] != 'M' || h[1] != 'M' || h[2] != 'M' || h[3] != 0x01u ||
+            h[8] != 'F' || h[9] != 'I' || h[10] != 'L' || h[11] != 'E' ||
+            h[0x1B] != 0x00u ||
+            *(const uint32_t *)(const void *)&h[0x1C] != 0x1000A000u ||
+            *(const uint32_t *)(const void *)&h[0x20] != len ||
+            *(const uint32_t *)(const void *)&h[0x28] != 0x5B0u ||
+            *(const uint32_t *)(const void *)&h[0x30] != 0x5B0u) {
+            v2_err(cmd, "GFH"); return 1;
+        }
+        usb_printf("FWAPPLY go len=%u fnv=%08X (takes minutes, DO NOT power off; device resets when done)\n",
+                   (unsigned)len, (unsigned)want);
+        v2_end(cmd, 0);
+        usb_flush();
+        for (volatile uint32_t i = 0u; i < 2000000u; i++) { } /* TX drain */
+        (void)fw_run(FW_SLOT_OFF, fw_stage, len, 1);
+        v2_err(cmd, "NOR"); /* only reached if the reset failed */
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("fwtest")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        /* Exercise the exact self-update NOR write path on one spare
+         * sector (default 0x7C000, past the running image): erase,
+         * program a pattern, verify, restore. Bitmask in the reply. */
+        uint32_t sec = 0x7C000u;
+        if (ntok >= 2 && !v2_parse_hex(tok[1], tlen[1], &sec)) { v2_err(cmd, "BADARG"); return 1; }
+        uint32_t live = *(const uint32_t *)(const void *)(0x1000A020u);
+        if ((sec & 0xFFFu) != 0u || sec < 0x00A000u || sec >= 0x1FC000u ||
+            live < 0x5B4u || sec < 0x00A000u + ((live + 0xFFFu) & ~0xFFFu)) {
+            v2_err(cmd, "BADARG"); return 1;
+        }
+        uint32_t rc = fw_test_sector(sec);
+        usb_printf("FWTEST sec=%06X rc=%03X (b0 read, b1 erase, b2 erased, b3 prog, b4 programmed, b5 verify, b6 verified, b7 restored, b8 mismatch)\n",
+                   (unsigned)sec, (unsigned)rc);
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("fwsafe")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        /* Same apply routine, same IRQ-off context, same length, but
+         * targeting a spare region inside the slot: a hang cannot brick
+         * the device and the NOR content records how far it got.
+         * The console is silent for the whole run. */
+        uint32_t base = 0x080000u;
+        if (ntok >= 2 && !v2_parse_hex(tok[1], tlen[1], &base)) { v2_err(cmd, "BADARG"); return 1; }
+        uint32_t len = *(const uint32_t *)(const void *)(0x1000A020u);
+        if ((base & 0xFFFu) != 0u || base < 0x00A000u || len < 0x5B4u ||
+            base > 0x1FC000u - len) { v2_err(cmd, "BADARG"); return 1; }
+        uint32_t live_end = 0x00A000u + ((len + 0xFFFu) & ~0xFFFu);
+        if (base < live_end && base + len > 0x00A000u) { v2_err(cmd, "OVERLAP"); return 1; }
+        uint32_t st = fw_run(base, fw_stage, len, 0);
+        usb_printf("FWSAFE base=%06X len=%u st=%03X (b0 erase, b1 prog, b2 verify, b3 restored, b4 backup)\n",
+                   (unsigned)base, (unsigned)len, (unsigned)st);
+        v2_end(cmd, 0);
 #else
         v2_err(cmd, "UNAVAIL");
 #endif

@@ -239,3 +239,24 @@ hal_irq_restore:
     orr     r1, r1, r0
     msr     cpsr_c, r1
     bx      lr
+
+/* Mask IRQ and FIQ together; used by the self-update path, which may
+ * rewrite the sectors holding FIQ vector targets. */
+    .global hal_irq_fiq_save
+    .type   hal_irq_fiq_save, %function
+hal_irq_fiq_save:
+    mrs     r0, cpsr
+    orr     r1, r0, #0xC0
+    msr     cpsr_c, r1
+    bx      lr
+
+/* Restore only bit6 (F) from the value hal_irq_fiq_save returned. */
+    .global hal_fiq_restore
+    .type   hal_fiq_restore, %function
+hal_fiq_restore:
+    mrs     r1, cpsr
+    bic     r1, r1, #0x40
+    and     r0, r0, #0x40
+    orr     r1, r1, r0
+    msr     cpsr_c, r1
+    bx      lr

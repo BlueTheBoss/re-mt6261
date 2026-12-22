@@ -435,6 +435,9 @@ static inline uint32_t gpt4_now(void) {
 uint32_t gpt4_now_ms(void);
 uint32_t hal_irq_save(void);
 void hal_irq_restore(uint32_t cpsr);
+/* Mask/restore IRQ+FIQ (FIQ may vector into sectors the self-update rewrites). */
+uint32_t hal_irq_fiq_save(void);
+void hal_fiq_restore(uint32_t cpsr);
 
 void delay_ms(uint32_t ms);
 

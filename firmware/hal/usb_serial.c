@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <stdarg.h>
 #include "hal/mt6261.h"
 #include "hal/usb_serial.h"
@@ -29,6 +30,26 @@ static uint16_t rx_count = 0u;
 static uint8_t  rx_skip_until_nl = 0u;
 static uint8_t  rx_reset_pending = 0u;
 static uint8_t  tx_online = 0u;
+/* Raw RX capture state (self-update). dst/left are written by the task
+ * before active is raised, then only by the endpoint handler. */
+static uint8_t *rx_cap_dst = NULL;
+static volatile uint32_t rx_cap_left = 0u;
+static volatile uint32_t rx_cap_active = 0u;
+
+void usb_rx_capture_begin(uint8_t *dst, uint32_t len) {
+    rx_cap_dst = dst;
+    rx_cap_left = len;
+    rx_cap_active = (len != 0u) ? 1u : 0u;
+}
+
+uint32_t usb_rx_capture_left(void) {
+    return rx_cap_left;
+}
+
+void usb_rx_capture_abort(void) {
+    rx_cap_active = 0u;
+    rx_cap_left = 0u;
+}
 #if USB_ASYNC_TX
 static uint8_t  tx_stalled = 0u;
 #else
@@ -468,6 +489,32 @@ static void usb_receive_packet_locked(void) {
     }
 
     uint16_t cnt = (uint16_t)(USB_CTRL_EP_COUNT1 | ((uint16_t)(USB_CTRL_EP_COUNT2 & 0x03u) << 8));
+
+    if (rx_cap_active) {
+        /* Raw capture: consume the packet straight into the staging
+         * buffer; extra bytes beyond the requested length are dropped. */
+        uint32_t left = rx_cap_left;
+        uint8_t *dstp = rx_cap_dst;
+        for (uint16_t i = 0u; i < cnt; i++) {
+            uint8_t b = REG8(USB_CTRL_EP1_FIFO_DB0);
+            if ((uint32_t)i < left) {
+                dstp[i] = b;
+            }
+        }
+        uint32_t used = ((uint32_t)cnt < left) ? (uint32_t)cnt : left;
+        rx_cap_dst = dstp + used;
+        rx_cap_left = left - used;
+        if (rx_cap_left == 0u) {
+            rx_cap_active = 0u;
+        }
+        tx_online = 1u;
+#if USB_ASYNC_TX
+        tx_stalled = 0u;
+#endif
+        USB_CTRL_EP_OUTCSR1 = 0u;
+        return;
+    }
+
     uint16_t free_space = (uint16_t)(USB_RX_RING_CAP - rx_count);
     int can_store = (cnt <= 64u && cnt <= free_space) ? 1 : 0;
 

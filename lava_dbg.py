@@ -251,6 +251,42 @@ class Link:
         time.sleep(0.03)
         return data
 
+    def fw_chunk(self, off, data, timeout=30.0):
+        """fwraw: hand one chunk of raw image bytes to the staging buffer."""
+        fnv = fnv1a32(data)
+        self._write((f"fwraw {off:X} {len(data):X} {fnv:08X}").encode() + b"\r\n")
+        end = time.time() + timeout
+        while time.time() < end:
+            self._fill(min(0.2, max(0.0, end - time.time())))
+            ln = self._pop_line()
+            if ln is None:
+                continue
+            if ASYNC_RE.match(ln):
+                continue
+            if ln.startswith("FWRRAW ready"):
+                break
+            if ln.startswith("ERR"):
+                raise DbgError(f"fwraw refused: {ln}", code=2)
+        else:
+            raise DbgError("timeout waiting for FWRRAW ready", code=3)
+        view = memoryview(data)
+        while view:
+            n = os.write(self.fd, view)
+            view = view[n:]
+        end = time.time() + timeout
+        while time.time() < end:
+            self._fill(min(0.2, max(0.0, end - time.time())))
+            ln = self._pop_line()
+            if ln is None:
+                continue
+            if ASYNC_RE.match(ln):
+                continue
+            if ln.startswith("FWRRAW ok"):
+                return int(ln.split()[2], 16)
+            if ln.startswith("ERR"):
+                raise DbgError(f"fwraw failed: {ln}", code=3)
+        raise DbgError("timeout waiting for FWRRAW ok", code=3)
+
     def cmd(self, line, timeout=2.0, write=False):
         """Send one command, wait for its full response. Returns (lines, rc)."""
         if self.fd is None:
@@ -785,6 +821,58 @@ def cmd_smoke(ctx):
     return 0
 
 
+def cmd_fwup(ctx):
+    """Upload a GFH image to the device staging buffer and apply it."""
+    data = open(ctx.args.image, "rb").read()
+    if len(data) < 0x5B4 or data[:4] != b"MMM\x01":
+        raise DbgError("not a GFH image (need MMM\\x01 magic)", code=2)
+    hdr_len = int.from_bytes(data[0x20:0x24], "little")
+    if hdr_len != len(data):
+        raise DbgError(f"GFH file_len=0x{hdr_len:x} != file size 0x{len(data):x}",
+                       code=2)
+    if len(data) > 0x80000:
+        raise DbgError("image larger than the 0x80000 staging buffer", code=2)
+    if not ctx.args.yes:
+        raise DbgError("fwup writes NOR flash; pass --yes", code=2)
+    link = ctx.link
+    chunk = ctx.args.chunk
+    for off in range(0, len(data), chunk):
+        part = data[off:off + chunk]
+        for attempt in range(3):
+            try:
+                new_off = link.fw_chunk(off, part)
+                break
+            except DbgError as e:
+                if attempt == 2:
+                    raise
+                print(f"chunk {off:06X} attempt {attempt + 1} failed: {e}",
+                      file=sys.stderr)
+                time.sleep(0.2)
+        if new_off != off + len(part):
+            raise DbgError(f"chunk ack offset mismatch: {new_off:X}", code=3)
+        print(f"uploaded {new_off:06X}/{len(data):06X}", file=sys.stderr)
+    fnv = fnv1a32(data)
+    if ctx.args.no_apply:
+        print(f"staged 0x{len(data):x} bytes (fnv {fnv:08X}); --no-apply, not applying",
+              file=sys.stderr)
+        return 0
+    print(f"applying 0x{len(data):x} bytes (fnv {fnv:08X}); device resets when done",
+          file=sys.stderr)
+    link._write((f"fwapply {len(data):X} {fnv:08X}").encode() + b"\r\n")
+    end = time.time() + 10.0
+    while time.time() < end:
+        link._fill(min(0.2, max(0.0, end - time.time())))
+        ln = link._pop_line()
+        if ln is None:
+            continue
+        print(ln)
+        if ln.startswith("FWAPPLY go"):
+            return 0
+        if ln.startswith("ERR"):
+            raise DbgError(f"fwapply refused: {ln}", code=3)
+    raise DbgError("timeout waiting for FWAPPLY go", code=3)
+
+
 def cmd_raw(ctx):
     line = " ".join(ctx.args.line)
     lines = ctx.run(line, timeout=ctx.args.timeout,
@@ -932,6 +1020,10 @@ def build_parser():
     sm = sub.add_parser("smoke"); sm.add_argument("--out", default=".")
     bat = sub.add_parser("batch"); bat.add_argument("file")
     raw = sub.add_parser("raw"); raw.add_argument("line", nargs="+")
+    fu = sub.add_parser("fwup"); fu.add_argument("image")
+    fu.add_argument("--chunk", type=lambda v: int(v, 0), default=0x4000)
+    fu.add_argument("--no-apply", action="store_true")
+
     raw.add_argument("--timeout", type=float, default=5.0)
     sub.add_parser("repl")
     return p
@@ -962,7 +1054,7 @@ def dispatch(ctx, argv, in_batch=False):
         "gpio": cmd_gpio, "sd": cmd_sd, "i2c": cmd_i2c, "fm": cmd_fm,
         "bt": cmd_bt, "tone": cmd_tone, "torch": cmd_torch,
         "backlight": cmd_backlight, "keypad": cmd_keypad,
-        "smoke": cmd_smoke, "raw": cmd_raw,
+        "smoke": cmd_smoke, "raw": cmd_raw, "fwup": cmd_fwup,
     }.get(cmd)
     if cmd == "repl":
         return cmd_repl(ctx)
