@@ -127,6 +127,13 @@ Live findings on `fw_flash_gfh.bin` (hash 41f5586):
 - Console note: `rd <addr> 4` takes the legacy 32-bit path and can wedge the
   USB console after heavy SD/BT traffic; use 16-bit reads (`rd <addr> 2`).
 
+- **BT subsystem block `0xA3300000` responds** (read-only probe,
+  2026-12-23, 16-bit reads): `0xA3300000=8B00`, `0xA3300004=8A00`,
+  `0xA3300008=6261` (platform id - matches stock's hardcoded 0x6261),
+  `0xA330000C=C003`, `0xA3310000=0102`, `0xA3330000=0000`,
+  `0xA3360000..4=07B0` (RF config), `0xA33A0000=0000`. No documented
+  semantics found yet; no writes attempted (a wrong write could hang the
+  AP bus, which needs a battery pull).
 - **GDMA ring pair already tried:** ids `0x55CB/0x55CC` (cap 132, DMA ch
   15/16) were configured in earlier bring-up and did not wake the core;
   the BTIF init in `btif.c` already matches the stock sequence in
