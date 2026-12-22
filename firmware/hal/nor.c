@@ -84,11 +84,16 @@ static inline int nor_in_fw_slot(uint32_t off, uint32_t len) {
 /* Set by the self-update (fw_run) while it rewrites the slot holding
  * this code: the irq save/restore helpers themselves live in that slot,
  * so the driver must not call them. The caller has already masked
- * IRQ+FIQ for the whole update. Lives in PSRAM: XIP data is gone too. */
-static uint32_t sfi_irq_external __attribute__((section(".psram_bss")));
+ * IRQ+FIQ for the whole update. Lives in PSRAM: XIP data is gone too,
+ * and .psram_bss is NOLOAD - hence the magic gate: uninitialized
+ * garbage must never look like "update owns IRQs". */
+#define SFI_IRQ_EXT_MAGIC 0x53494558u /* "SIEX" */
+static uint32_t sfi_irq_ext __attribute__((section(".psram_bss")));
+static uint32_t sfi_irq_ext_magic __attribute__((section(".psram_bss")));
 
 SFI_CODE void nor_irq_external(int on) {
-    sfi_irq_external = (on != 0) ? 1u : 0u;
+    sfi_irq_ext = (on != 0) ? 1u : 0u;
+    sfi_irq_ext_magic = (on != 0) ? SFI_IRQ_EXT_MAGIC : 0u;
 }
 
 /* Flash contents changed underneath any cached XIP lines (the AHB cache
@@ -337,7 +342,7 @@ int nor_sr_volatile_unlock(uint8_t *sr1_before, uint8_t *sr1_after,
 #if NOR_WRITE_ENABLE
 SFI_CODE static int sfi_erase4k(uint32_t off) {
     nor_cache_inval();
-    int manage = (sfi_irq_external == 0u);
+    int manage = (sfi_irq_ext_magic != SFI_IRQ_EXT_MAGIC);
     uint32_t cpsr = manage ? hal_irq_save() : 0u;
     int rc = -1;
     if (sfi_wren() == 0 && sfi_cmd_addr(SFI_OP_ERASE4K, off) == 0) {
@@ -351,7 +356,7 @@ SFI_CODE static int sfi_erase4k(uint32_t off) {
 SFI_CODE static int sfi_program_range(uint32_t off, const uint8_t *p, uint32_t len) {
     nor_cache_inval();
     uint32_t done = 0u;
-    int manage = (sfi_irq_external == 0u);
+    int manage = (sfi_irq_ext_magic != SFI_IRQ_EXT_MAGIC);
     uint32_t cpsr = manage ? hal_irq_save() : 0u;
     int rc = -1;
     while (done < len) {

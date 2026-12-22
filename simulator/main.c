@@ -258,7 +258,14 @@ int main(void)
     sim_shot("11_settings");
     sim_tap(KPD_KEY_OK); /* enter DISPLAY category */
     sim_advance(100);
-    for (int i = 0; i < 5; i++) sim_tap(KPD_KEY_DOWN); /* Bright -> Theme row */
+    sim_tap(KPD_KEY_RIGHT); /* brightness +1 (crash repro) */
+    sim_advance(300);
+    sim_shot("11a_bright");
+    sim_tap(KPD_KEY_DOWN);
+    sim_tap(KPD_KEY_RIGHT); /* timeout cycle (crash repro) */
+    sim_advance(300);
+    sim_shot("11a2_timeout");
+    for (int i = 0; i < 4; i++) sim_tap(KPD_KEY_DOWN); /* Bright -> Theme row */
     sim_tap(KPD_KEY_OK); /* open switcher */
     sim_advance(300);
     sim_tap(KPD_KEY_DOWN); /* live-preview next theme (Obsidian) */
