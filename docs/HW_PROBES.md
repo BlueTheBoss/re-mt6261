@@ -205,14 +205,61 @@ ROM boot handshake) before HCI work can continue.
   from per-selector tables (`0x1006ADEC` 0xFF, `0x1006AB74` 0x18,
   `0x10069794` 5, `0x1006E620` 7, `0x10077184` 0x19, `0x10072AE8`
   general) with a flash read via `0x10045428`.
-- In-tree `audio_pcm_dsp_boot_handshake(mode)` replicates only the
-  control handshake plus two small PM24 segments (C02/C03) -- it never
-  expands the resource tables, which is the likely reason the DSP
-  never enters PCM mode.
-- **Next step:** map the selector tables (which selector carries the
-  PCM firmware segments) and port the descriptor expansion
-  (`0x100465CC` + `0x10045428` flash read) into `audio_pcm`, then drive
-  the sink with a sine and listen.
+- **Resource tables decoded** (offline emulation of the stock
+  descriptor reader + decompressor under Unicorn: `0x100465CC` →
+  `0x10045428` → `0x10047720`, with the runtime vtable thunks at
+  `0x1003A104`/`0x1003A110` stubbed): every indirect selector decodes
+  to exactly its declared length with the decoder's own success
+  status - selector 5 → 15855 B, 7 → 20364 B, `0x19` → 438 B, general
+  → 24990 B. The blobs are not zlib/deflate/bz2/LZMA: MTK's own codec.
+- **Selector-5 firmware set now loaded** by the in-tree handshake
+  (`hal/dsp_island_data.h`): bank 4 @ `0xC00` words, bank 6 @
+  `0x82262800` (1028 B Island-A chunk), bank 3 @ `0x82130400`
+  (5862 B) - the three loads the stock loader performs for selector
+  5. The DSP acks the boot, but the **PCM mailbox still stays zero**
+  (`auddsp 5` → `off/len/bnk/cur` all 0) and `audsine` stays silent,
+  so the firmware segments alone are not the missing piece.
+- **Stock DSP interface init transcribed** (`0xF026B8DA`): caches the
+  mailbox pointer `0x82207CEC` in a RAM struct and writes DPRAM config
+  (`0x82207DF4/F8=0x5F`, `0x82207CAA=0x0E`, `0x82207AEC=0x8000`,
+  `0x82207B14=0x8000`, `0x82CA000C |= 0x70`); replaying the remaining
+  ones by hand did not wake the mailbox either.
+- **Next step:** reverse the AP-side `PcmSink` start sequence in
+  secmain (ring geometry in ctx `0xF00AC94C` +0/+0xA/+0xC, command
+  bits at `0x82207C58/5A`, status nibbles read back) and port it,
+  then drive the sink with a sine and listen.
+
+## P15 — Firmware self-update over USB (session 2026-12-22) — WORKING
+
+- The phone now rewrites its own NOR slot (`0x00A000..0x1FC000`) from an
+  image uploaded over the USB console: `fwraw <off> <len> <fnv> <total>`
+  captures raw CDC payload into a PSRAM staging buffer (endpoint handler
+  copies directly - the 128-byte line ring is bypassed), FNV-checks each
+  chunk and acks; `fwapply <len> <fnv>` validates the staged GFH image
+  (magic, sig type, load address, jump offset, file_len), backs up the
+  running image to PSRAM, erases/programs/verifies the slot from PSRAM
+  with IRQ+FIQ masked and resets (`WDT_SWRST`, armed-WDT fallback).
+  Host side: `python3 lava_dbg.py --yes fwup firmware/build/fw_flash_gfh.bin`.
+- **Root cause of the live-slot hang** (two bricks before it was found):
+  the SFI driver's own irq helpers live in the sector being erased -
+  `hal_irq_save` ARM body at `0x1000A7A4`, `hal_irq_restore` at
+  `0x1000A7B4`, both inside sector `0xA000`, and the exception vectors
+  are at the image entry `0xA5B0`. After the first sector erase, the
+  post-erase `hal_irq_restore` fetched erased code → undefined
+  instruction → vector fetch from erased flash → lockup. Spare-region
+  runs (`fwsafe`) never hit it, which is why they always passed.
+- Fix: `nor_irq_external(1)` - while the self-update owns interrupt
+  state, the SFI driver skips its own save/restore. FIQ is masked too
+  (`hal_irq_fiq_save`, start.S) since FIQ targets may live in the slot.
+- Verified on device: full apply of a 463 KB image, automatic reset,
+  reboot into the new build, NOR readback byte-identical to the
+  uploaded file; every later build in this session deployed through
+  the same path in seconds.
+- Related observation: the AP's DPRAM window aliases every 32 KB
+  (`0x8220X000` ≡ `0x8228X000`), which is why a full-bank hash scan
+  shows mirrored blocks.
+- Recovery if an update ever fails: `lava_flasher.py` `[5]` (flash
+  `fw_flash_gfh.bin`) or `[7]` (full stock restore) over BROM.
 
 ## What needs the physical device (status)
 

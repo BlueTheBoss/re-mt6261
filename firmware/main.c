@@ -2901,10 +2901,11 @@ static int usb_handle_line_v2(char *line) {
          * given staging offset (no line-ring limit), verify FNV, ack.
          * Stateless so the host can retry any chunk. */
         V2_NEED(4);
-        uint32_t off = 0u, len = 0u, want = 0u;
+        uint32_t off = 0u, len = 0u, want = 0u, total = 0x80000u;
         if (!v2_parse_hex(tok[1], tlen[1], &off) || !v2_parse_hex(tok[2], tlen[2], &len) ||
             !v2_parse_hex(tok[3], tlen[3], &want) ||
-            len == 0u || len > 0x10000u || off > sizeof(fw_stage) - len) {
+            len == 0u || len > 0x10000u || off > sizeof(fw_stage) - len ||
+            (ntok >= 5 && (!v2_parse_hex(tok[4], tlen[4], &total) || total == 0u))) {
             v2_err(cmd, "BADARG"); return 1;
         }
         usb_rx_capture_begin(&fw_stage[off], len);
@@ -2920,6 +2921,12 @@ static int usb_handle_line_v2(char *line) {
         }
         uint32_t fnv = v2_fnv_mem((uint32_t)(uintptr_t)&fw_stage[off], len);
         if (fnv != want) { v2_err(cmd, "FNV"); return 1; }
+        {
+            /* Progress overlay (UI task paints it between chunks). */
+            uint32_t done = off + len;
+            uint32_t pct = (done * 100u) / total;
+            ui_update_status(1u, (uint8_t)((pct > 100u) ? 100u : pct));
+        }
         usb_printf("FWRRAW ok %08X %08X\n", (unsigned)(off + len), (unsigned)fnv);
         v2_end(cmd, 0);
 #else
@@ -2953,8 +2960,11 @@ static int usb_handle_line_v2(char *line) {
         usb_printf("FWAPPLY go len=%u fnv=%08X (takes minutes, DO NOT power off; device resets when done)\n",
                    (unsigned)len, (unsigned)want);
         v2_end(cmd, 0);
+        ui_update_status(2u, 100u);
         usb_flush();
-        for (volatile uint32_t i = 0u; i < 2000000u; i++) { } /* TX drain */
+        /* Let the UI task paint the warning before IRQs are masked; the
+         * panel then keeps that frame for the whole silent update. */
+        for (volatile uint32_t i = 0u; i < 4000000u; i++) { }
         (void)fw_run(FW_SLOT_OFF, fw_stage, len, 1);
         v2_err(cmd, "NOR"); /* only reached if the reset failed */
 #else

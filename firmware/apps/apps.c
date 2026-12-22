@@ -24,6 +24,7 @@ void apps_register_all(void)
     (void)scene_register(app_clock_stopwatch_scene());
     (void)scene_register(app_clock_countdown_scene());
     (void)scene_register(app_clock_pomodoro_scene());
+    app_clock_register_home_timer();
     (void)scene_register(app_calendar_scene());
     (void)scene_register(app_games_snake_scene());
     (void)scene_register(app_games_simon_scene());

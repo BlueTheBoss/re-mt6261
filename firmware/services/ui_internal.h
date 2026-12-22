@@ -32,4 +32,12 @@ void ui_scene_push(uint8_t id, uint32_t arg, uint32_t now);
 void ui_scene_pop(uint32_t now);
 void ui_toast(const char *msg, uint16_t dur_ms);
 
+
+/* Home TIMER row provider: the Clock Hub owns the stopwatch /
+ * countdown / pomodoro state, so it registers a formatter here that
+ * the shell calls on every Home frame (layering: services must not
+ * include apps/). Returns 1 when a timer runs, with dst = "MM:SS". */
+typedef uint8_t (*ui_home_timer_fn_t)(char *dst, uint8_t cap, uint32_t now);
+void ui_home_timer_provider_set(ui_home_timer_fn_t fn);
+
 #endif /* UI_INTERNAL_H */

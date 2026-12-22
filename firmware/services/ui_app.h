@@ -24,4 +24,9 @@ const char *ui_app_debug_dump(void);
 void ui_panic_show(const char *type, uint32_t pc, uint32_t lr,
                    uint32_t sp, uint32_t cpsr);
 
+/* Firmware self-update status overlay: 0 = idle, 1 = receiving
+ * (pct 0..100), 2 = applying, 3 = done. Safe to call from the USB
+ * task; the UI task renders it on its next frame. */
+void ui_update_status(uint8_t state, uint8_t pct);
+
 #endif /* UI_APP_H */

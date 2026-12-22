@@ -468,6 +468,17 @@ static uint32_t sw_elapsed(uint32_t now)
     return e;
 }
 
+/* Clock Hub home-timer provider (see ui_internal.h). .psram_bss is
+ * NOLOAD, so the pointer is only valid when the magic matches. */
+#define HOME_TIMER_MAGIC 0x48544D52u /* "HTMR" */
+static ui_home_timer_fn_t g_home_timer_fn __attribute__((section(".psram_bss")));
+static uint32_t g_home_timer_magic __attribute__((section(".psram_bss")));
+
+void ui_home_timer_provider_set(ui_home_timer_fn_t fn) {
+    g_home_timer_fn = fn;
+    g_home_timer_magic = (fn != NULL) ? HOME_TIMER_MAGIC : 0u;
+}
+
 /* signal (VBAT scope) state; ring contents are gated by the
  * SRAM count below, so uninitialised PSRAM is never read */
 static uint16_t g_sig_ring[60] __attribute__((section(".psram_bss"), aligned(4)));
@@ -1753,7 +1764,7 @@ static void draw_home(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     };
     char buf[24];
     char buf2[16];
-    uint32_t hh, mm, dd, mo, yy, sec, n, tsec;
+    uint32_t hh, mm, dd, mo, yy, sec, n;
     uint8_t valid, is24, segs;
     const audio_wav_info_t *wi = audio_wav_info();
     int32_t wdi;
@@ -1840,29 +1851,9 @@ static void draw_home(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     ui_fill_rect(10, 101, 108, 1, th->border);
 
     txt(10, 105, FONT_MICRO, "TIMER", th->muted, 44);
-    if (g_pomo.phase != POMO_IDLE && g_pomo.running) {
-        tsec = pomodoro_remaining_ms(&g_pomo, now) / 1000u;
-        n = fmt_u32(buf, (uint8_t)sizeof(buf), tsec / 60u);
-        buf[n++] = ':';
-        fmt2(buf, n, tsec % 60u);
-        n = (uint8_t)(n + 2u);
-        buf[n] = '\0';
-        txt_right(118, 105, FONT_MICRO, buf, th->accent2, 66);
-    } else if (cd_is_running()) {
-        tsec = (cd_remaining_ms(now) + 999u) / 1000u;
-        n = fmt_u32(buf, (uint8_t)sizeof(buf), tsec / 60u);
-        buf[n++] = ':';
-        fmt2(buf, n, tsec % 60u);
-        n += 2u;
-        buf[n] = '\0';
-        txt_right(118, 105, FONT_MICRO, buf, th->accent2, 66);
-    } else if (g_sw_running) {
-        tsec = sw_elapsed(now) / 1000u;
-        n = fmt_u32(buf, (uint8_t)sizeof(buf), tsec / 60u);
-        buf[n++] = ':';
-        fmt2(buf, n, tsec % 60u);
-        n += 2u;
-        buf[n] = '\0';
+    if (g_home_timer_magic == HOME_TIMER_MAGIC && g_home_timer_fn != NULL &&
+        g_home_timer_fn(buf, (uint8_t)sizeof(buf), now)) {
+        /* Clock Hub owns the stopwatch/countdown/pomodoro state. */
         txt_right(118, 105, FONT_MICRO, buf, th->accent2, 66);
     } else if (home_next_alarm_str(now, is24, buf, (uint8_t)sizeof(buf))) {
         txt_right(118, 105, FONT_MICRO, buf, th->fg, 66);
@@ -8493,6 +8484,40 @@ static void draw_banner_overlay(uint32_t now, const ui_theme_t *th)
     txt_cx(64, (int16_t)(y + 5), FONT_MICRO, g_banner_buf, th->fg, 112);
 }
 
+/* Firmware self-update overlay state (set from main.c fwraw/fwapply).
+ * .psram_bss: SRAM .bss is at the SVC stack budget limit. */
+static uint8_t g_upd_state __attribute__((section(".psram_bss")));
+static uint8_t g_upd_pct __attribute__((section(".psram_bss")));
+
+void ui_update_status(uint8_t state, uint8_t pct) {
+    g_upd_state = state;
+    g_upd_pct = (pct > 100u) ? 100u : pct;
+    g_redraw = 1u;
+}
+
+static void draw_update_overlay(uint32_t now, const ui_theme_t *th)
+{
+    char buf[8];
+    uint8_t n;
+    (void)now;
+    if (g_upd_state == 0u) return;
+    ui_draw_card_elev(4, 57, 120, 40, th->surface);
+    ui_fill_rect(4, 57, 2, 40, th->accent);
+    txt_cx(64, 62, FONT_MICRO, "FIRMWARE UPDATE", th->accent2, 110);
+    if (g_upd_state == 2u) {
+        txt_cx(64, 74, FONT_BODY, "UPDATING", th->fg, 110);
+        txt_cx(64, 86, FONT_MICRO, "DO NOT POWER OFF", th->warn, 110);
+    } else {
+        ui_draw_seg_bar(10, 74, 108, 5,
+                        (uint8_t)(((uint16_t)g_upd_pct * 36u + 50u) / 100u),
+                        36u, th->accent, th->border);
+        n = fmt_u32(buf, (uint8_t)sizeof(buf), g_upd_pct);
+        buf[n++] = '%';
+        buf[n] = '\0';
+        txt_cx(64, 84, FONT_MICRO, buf, th->fg, 110);
+    }
+}
+
 static void draw_toast_overlay(uint32_t now, const ui_theme_t *th)
 {
     /* Bottom toast (spec 6.3): 120x16 at y124, slides up from
@@ -9504,6 +9529,7 @@ static void draw_frame(uint32_t now)
             draw_critical_strip(th);
         }
         draw_banner_overlay(now, th);
+        draw_update_overlay(now, th);
         draw_osd_overlay(now, th);
         popup_draw(th, now);
         draw_toast_overlay(now, th);
@@ -10835,6 +10861,9 @@ static void tick_periodic(uint32_t now)
     if (phase != g_prev_blink) {
         g_prev_blink = phase;
         if (top_id() == SCENE_MONITOR) g_redraw = 1u; /* 500 ms live-values refresh */
+        /* Home hero card shows live seconds + the 6-seg sweep: repaint
+         * at the 500 ms phase so the indicator actually ticks. */
+        if (top_id() == SCENE_HOME) g_redraw = 1u;
         if (bat_charging() || pct <= 5u ||
             ui_power_state() == PWR_OFF_CHARGING ||
             ui_power_state() == PWR_NO_POWER_TRICKLE) {
@@ -11331,6 +11360,8 @@ void ui_app_init(void)
 {
     uint32_t now;
     ui_core_init();
+    g_upd_state = 0u; /* .psram_bss is NOLOAD: explicit init */
+    g_upd_pct = 0u;
     g_hex_base = 0xFFFFFFFFu; /* .psram_bss is NOLOAD: explicit init */
     g_hex_clus = 0u;
     g_hex_size = 0u;

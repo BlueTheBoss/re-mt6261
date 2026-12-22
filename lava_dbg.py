@@ -251,10 +251,10 @@ class Link:
         time.sleep(0.03)
         return data
 
-    def fw_chunk(self, off, data, timeout=30.0):
+    def fw_chunk(self, off, data, total, timeout=30.0):
         """fwraw: hand one chunk of raw image bytes to the staging buffer."""
         fnv = fnv1a32(data)
-        self._write((f"fwraw {off:X} {len(data):X} {fnv:08X}").encode() + b"\r\n")
+        self._write((f"fwraw {off:X} {len(data):X} {fnv:08X} {total:X}").encode() + b"\r\n")
         end = time.time() + timeout
         while time.time() < end:
             self._fill(min(0.2, max(0.0, end - time.time())))
@@ -840,7 +840,7 @@ def cmd_fwup(ctx):
         part = data[off:off + chunk]
         for attempt in range(3):
             try:
-                new_off = link.fw_chunk(off, part)
+                new_off = link.fw_chunk(off, part, len(data))
                 break
             except DbgError as e:
                 if attempt == 2:

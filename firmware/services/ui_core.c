@@ -1901,14 +1901,16 @@ UIC_CODE static void draw_text_at(int16_t x, int16_t y, uint8_t font_id, const c
     oy = (int32_t)y + (int32_t)view_y;
 
     /* max_w <= 0 means unlimited; otherwise a glyph is drawn only
-     * when its full advance fits, then the string stops. A UTF-8
-     * macron pair (C5 8C / C5 8D) is one glyph of one advance in
-     * MICRO/BODY (macro tables) and one blank advance in HERO;
+     * when its INK fits, then the string stops. Bounding by glyph_w
+     * rather than adv lets the last glyph's trailing padding
+     * overflow (5 hero digits at max_w=78: 80 advance, 78 ink).
+     * A UTF-8 macron pair (C5 8C / C5 8D) is one glyph of one advance
+     * in MICRO/BODY (macro tables) and one blank advance in HERO;
      * every other byte advances exactly as before. */
     for (p = str; *p != '\0' && *p != '\n'; ) {
         int32_t cx;
         int macro = macro_index_at(p);
-        if (max_w > 0 && drawn_w + adv > (int32_t)max_w) {
+        if (max_w > 0 && drawn_w + glyph_w > (int32_t)max_w) {
             break;
         }
         cx = ox + drawn_w;

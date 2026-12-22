@@ -935,6 +935,38 @@ const scene_ops_t *app_clock_stopwatch_scene(void) { return &CLK_STOP_SCENE; }
 const scene_ops_t *app_clock_countdown_scene(void) { return &CLK_TIMER_SCENE; }
 const scene_ops_t *app_clock_pomodoro_scene(void)  { return &CLK_POMO_SCENE; }
 
+/* Home TIMER row: the shell's strip used to read its own stale copies
+ * of this state; the Clock Hub owns it. Priority matches the old row:
+ * pomodoro > countdown > stopwatch (counting up for the stopwatch). */
+static uint8_t clk_home_timer(char *dst, uint8_t cap, uint32_t now)
+{
+    uint32_t sec, mm, ss;
+    uint8_t n;
+    if (dst == NULL || cap < 6u) return 0u;
+    clk_ensure_init();
+    if (g_clk.pomo.phase != POMO_IDLE && g_clk.pomo.running) {
+        sec = pomodoro_remaining_ms(&g_clk.pomo, now) / 1000u;
+    } else if (g_clk.cd_running) {
+        int32_t d = (int32_t)(g_clk.cd_end_ms - now);
+        sec = (d > 0) ? ((uint32_t)d + 999u) / 1000u : 0u;
+    } else if (g_clk.sw_running) {
+        sec = sw_elapsed_ms(now) / 1000u;
+    } else {
+        return 0u;
+    }
+    mm = sec / 60u;
+    ss = sec % 60u;
+    n = ui_fmt_u32(dst, cap, mm);
+    if ((uint32_t)n + 3u > (uint32_t)cap) return 0u;
+    dst[n++] = ':';
+    dst[n++] = (char)('0' + (ss / 10u));
+    dst[n++] = (char)('0' + (ss % 10u));
+    dst[n] = '\0';
+    return 1u;
+}
+
+void app_clock_register_home_timer(void) { ui_home_timer_provider_set(clk_home_timer); }
+
 #ifdef UI_HOST_SIM
 uint16_t ui_sim_alarm_count(void) { return (uint16_t)g_clk.alarm_count; }
 uint8_t ui_sim_alarm_hour0(void)

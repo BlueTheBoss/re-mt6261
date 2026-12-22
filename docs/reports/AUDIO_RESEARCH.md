@@ -296,6 +296,28 @@ to the sink destination (bank/off/count from a fabricated ctx per §5.1), listen
 audible ⇒ DSP + route already alive under our boot (loaded by BL1/EXT scatter or resident);
 silent ⇒ DSP load path (§4 loader + possibly residual blob) must be replicated first.
 
+**Update 2026-12-22 (after running the experiment):**
+
+- The DSP ROM boots and acks our handshake (`0x5555` then two `0x8888`), and the
+  in-tree boot now loads the same always-expanded island segments stock does
+  (selectors `0xFF`/`0x18`, see §4) - the sine is still silent and the PCM
+  mailbox (`0x82207E6C..`) is never written, so the DSP firmware does not
+  reach its PCM service.
+- The indirect selector tables were decoded offline by emulating the stock
+  descriptor reader + codec under Unicorn (`0x100465CC` → `0x10045428` →
+  `0x10047720`, stubbing the runtime vtable thunks `0x1003A104`/`0x1003A110`).
+  Every selector decodes to exactly its declared length with the decoder's own
+  success status: selector 5 → 15855 B, 7 → 20364 B, `0x19` → 438 B, general →
+  24990 B. The codec is MTK-proprietary (not zlib/bz2/LZMA).
+- Selector 5's complete load set (bank 4 main @`0xC00` words, bank 6 Island-A
+  chunk @`0x1400`, bank 3 table @`0x200`) is now written by the firmware
+  handshake - the mailbox still stays zero.
+- Conclusion: the missing piece is the AP-side `PcmSink` start protocol
+  (§5): ring geometry in ctx `0xF00AC94C` (+0 offset, +0xA bank, +0xC count),
+  command bits poked at `0x82207C58/5A`, DSP status nibbles read back from the
+  same words and `0x82207DCA`. Porting that sequence (with its mailbox setup)
+  is the next step, not more firmware-segment loading.
+
 ---
 
 ## 8. Implementation specification — how to completely fix audio

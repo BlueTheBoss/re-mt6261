@@ -10,4 +10,7 @@ const scene_ops_t *app_clock_stopwatch_scene(void);
 const scene_ops_t *app_clock_countdown_scene(void);
 const scene_ops_t *app_clock_pomodoro_scene(void);
 
+/* Register the Home TIMER row provider (services/ui_internal.h). */
+void app_clock_register_home_timer(void);
+
 #endif /* APP_CLOCK_H */

@@ -90,9 +90,32 @@ python3 lava_dbg.py sd put file.json FILE.JS # upload a file to /SD
 python3 lava_dbg.py raw "btpatch reset"      # send any raw v2 console command
 ```
 
-For SRAM bring-up (`fw_ram.bin`), because `mtk_dump` detaches the kernel serial driver when connecting to `0e8d:0003`, [serial_mon.py](../serial_mon.py) waits for `mtk_dump` to hand off and then attaches directly via `libusb-1.0` (`EP IN 0x81`, `EP OUT 0x01`):
+### Self-update over USB (`fwup`)
 
-Terminal 1:
+Once a build with the self-update path is running on the phone, code changes no
+longer need the flasher: the running firmware receives the new image over USB,
+rewrites its own NOR slot and resets.
+
+```bash
+python3 lava_dbg.py --yes fwup firmware/build/fw_flash_gfh.bin
+python3 lava_dbg.py --yes fwup firmware/build/fw_flash_gfh.bin --no-apply  # stage only
+```
+
+`fwup` sends the GFH image in 16 KB chunks (`fwraw <off> <len> <fnv> <total>`:
+raw USB capture straight into a PSRAM staging buffer, FNV-checked per chunk and
+retried on mismatch), then `fwapply <len> <fnv>` validates the staged GFH header,
+backs up the running image, erases/programs/verifies the slot
+(`0x00A000..0x1FC000`) from PSRAM with IRQ+FIQ masked, and resets. The phone
+shows a FIRMWARE UPDATE progress card during the upload and
+UPDATING / DO NOT POWER OFF while writing (USB is dead during the write; the
+phone reboots itself when done, in a few seconds). A failed write restores the
+previous image; if everything fails, `lava_flasher.py` recovers the phone.
+
+Console probes for the write path: `fwtest <sector>` erases, programs, verifies
+and restores one spare 4 KB sector; `fwsafe <base>` runs the same apply routine
+in the same IRQ-off context against a spare region and prints a status bitmask.
+
+For SRAM bring-up (`fw_ram.bin`), because `mtk_dump` detaches the kernel serial driver when connecting to `0e8d:0003`, [serial_mon.py](../serial_mon.py) waits for `mtk_dump` to hand off and then attaches directly via `libusb-1.0` (`EP IN 0x81`, `EP OUT 0x01`):Terminal 1:
 ```bash
 python3 serial_mon.py
 ```

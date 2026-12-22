@@ -147,8 +147,9 @@ static void sim_write_shot(const char *name)
             sim_bl_level, sim_display_on, sim_now_ms,
             g_vbat_mv, g_charger, sim_headset);
     fclose(f);
-    printf("shot %-24s t=%ums bl=%u disp=%d vbat=%u chg=%u\n",
-           name, sim_now_ms, sim_bl_level, sim_display_on, g_vbat_mv, g_charger);
+    printf("shot %-24s t=%ums bl=%u disp=%d vbat=%u chg=%u | %s\n",
+           name, sim_now_ms, sim_bl_level, sim_display_on, g_vbat_mv, g_charger,
+           ui_app_debug_dump());
 }
 
 void sim_shot(const char *name)
