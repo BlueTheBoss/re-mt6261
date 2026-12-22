@@ -727,6 +727,11 @@ static void auth_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
         return;
     }
 
+    if (ev == EV_PRESS && key == KEY_RSK) {
+        ui_scene_pop(now);
+        return;
+    }
+
     if (ev == EV_PRESS && key == KEY_LSK) {
         auth_load_proton_json();
         g_auth.view = AUTH_VIEW_IMPORT;

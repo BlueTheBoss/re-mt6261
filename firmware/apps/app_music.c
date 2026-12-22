@@ -1007,7 +1007,7 @@ static void key_music_now(ui_key_t key, ui_key_ev_t ev, uint32_t now)
             (void)music_play_track(tidx, now);
         }
         ui_feedback(FB_CLICK);
-    } else if (key == KEY_RSK && is_press) {
+    } else if ((key == KEY_RSK || key == KEY_END) && is_press) {
         g_music.tab = MUSIC_TAB_SONGS;
         ui_feedback(FB_BACK);
     } else if (key == KEY_1 && is_press) {
@@ -1134,6 +1134,21 @@ static void key_music(ui_key_t key, ui_key_ev_t ev, uint32_t now)
         } else {
             g_music.tab = MUSIC_TAB_NOW;
             ui_feedback(FB_NAV);
+        }
+    } else if (key == KEY_END && is_press) {
+        if (g_music.tab == MUSIC_TAB_FOLDERS && g_music.folder_open) {
+            g_music.folder_open = 0u;
+            g_music.cursor = 0u;
+            g_music.scroll = 0u;
+            ui_feedback(FB_BACK);
+        } else if (g_music.tab == MUSIC_TAB_PLAYLISTS && g_music.pl_open) {
+            g_music.pl_open = 0u;
+            g_music.cursor = 0u;
+            g_music.scroll = 0u;
+            ui_feedback(FB_BACK);
+        } else {
+            ui_scene_pop(now);
+            return;
         }
     }
     ui_request_redraw();

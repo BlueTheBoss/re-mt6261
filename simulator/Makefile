@@ -26,7 +26,8 @@ SRCS    := main.c stubs.c \
            ../firmware/apps/app_reader.c ../firmware/apps/app_photos.c \
            ../firmware/apps/app_music.c \
            ../firmware/services/sha1.c ../firmware/services/auth2fa.c \
-           ../firmware/services/alarm.c ../firmware/services/pomodoro.c
+           ../firmware/services/alarm.c ../firmware/services/pomodoro.c \
+           ../firmware/services/sci_math.c
 
 all: run_sim
 

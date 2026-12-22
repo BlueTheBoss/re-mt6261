@@ -52,7 +52,7 @@ Unblocks every later phone feature and retires the 11.1k-line `ui_shell.c` maint
    - Reusable C widgets (`services/widgets.h/.c`: `list_view`, `value_row`, `check_row`, `progress_bar`, `text_field`).
 5. **App / scene split & Phase 1 UI/App Overhaul:** → in progress (2026-12-22)
    - Define `scene_t { enter, leave, draw, key }` + app manifest table; split `ui_shell.c` incrementally.
-   - ✅ Contract + registry (`services/scene.h/.c`), shell internals seam (`services/ui_internal.h`), app manifest (`apps/apps.c`), Calculator (`apps/app_calc.c`).
+   - ✅ Contract + registry (`services/scene.h/.c`), shell internals seam (`services/ui_internal.h`), app manifest (`apps/apps.c`), Advanced Scientific Calculator (`apps/app_calc.c` + `services/sci_math.c`, host-tested via `test-sci-math`: trig/hyperbolic/log/roots/factorial/constants/history/base converter), and unified `KEY_RSK`/`KEY_END` modular softkey/back navigation.
    - 🔄 **Expanded Phase 1 App & UX Overhaul (2026-12-22):**
      - **New Homescreen:** cleaner layout, quick stats/next-alarm/music-pill, quick-launch shortcuts.
      - **Categorized Settings:** group Settings into clean categories (`DISPLAY`, `SOUND`, `SYSTEM`, `STORAGE`, `DEVICE`).

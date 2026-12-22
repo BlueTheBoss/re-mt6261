@@ -10380,7 +10380,7 @@ static void handle_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
             return;
         }
         if (top == SCENE_FILES || top == SCENE_READER ||
-            top == SCENE_IMAGE || top == SCENE_MUSIC) {
+            top == SCENE_IMAGE || top == SCENE_AUTH) {
             const scene_ops_t *app = scene_find(top);
             if (app != NULL && app->key != NULL) {
                 app->key(KEY_RSK, ev, now);
@@ -10388,7 +10388,8 @@ static void handle_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
             }
         }
         if ((top >= SCENE_ALARM && top <= SCENE_POMODORO) ||
-            top == SCENE_SNAKE || top == SCENE_SIMON) {
+            top == SCENE_SNAKE || top == SCENE_SIMON ||
+            top == SCENE_MUSIC || top == SCENE_CALC) {
             const scene_ops_t *app = scene_find(top);
             if (app != NULL && app->key != NULL) {
                 app->key(KEY_END, ev, now);
@@ -10399,15 +10400,12 @@ static void handle_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
         return;
     }
 
-    if (key == KEY_RSK && ev == EV_PRESS && top == SCENE_CALC) {
-        const scene_ops_t *app = scene_find(SCENE_CALC);
-        if (app != NULL && app->key != NULL) app->key(key, ev, now); /* backspace */
-        return;
-    }
-    if (key == KEY_RSK && ev == EV_PRESS && top == SCENE_READER &&
-        g_read_load_state == RD_TEXT) {
-        key_reader(key, ev, now); /* back to filtered list, not pop */
-        return;
+    if (key == KEY_RSK && (ev == EV_PRESS || ev == EV_LONG)) {
+        const scene_ops_t *app = scene_find(top);
+        if (app != NULL && app->key != NULL) {
+            app->key(key, ev, now);
+            return;
+        }
     }
     if (key == KEY_RSK && ev == EV_PRESS && top == SCENE_THEME) {
         theme_cancel(now);
@@ -10430,11 +10428,6 @@ static void handle_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
         } else {
             scene_pop(now);
         }
-        return;
-    }
-    if (key == KEY_RSK && ev == EV_LONG && top == SCENE_CALC) {
-        const scene_ops_t *app = scene_find(SCENE_CALC);
-        if (app != NULL && app->key != NULL) app->key(key, ev, now); /* clear-all */
         return;
     }
     if (key == KEY_RSK && ev == EV_LONG) {

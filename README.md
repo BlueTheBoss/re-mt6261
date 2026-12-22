@@ -129,8 +129,8 @@ Verified live via `python3 lava_dbg.py`:
 │   ├── boot/                     # start.S, flash.ld, ram.ld, mk_gfh.py
 │   ├── hal/                      # mt6261.h, usb_serial, lcd, sd, i2c, fm, btif, audio, audio_pcm, nor, keypad, headset, torch, irq
 │   ├── bt/                       # BTstack Classic config + hci_transport_btif.c + hal_cpu/hal_time_ms
-│   ├── services/                 # bus, settings, scene, ui_core/input/power/shell, audio_wav, img_dec, inflate, alarm, auth2fa, sha1, pomodoro, log, lapdm
-│   ├── apps/                     # apps.c manifest, app_calc.c
+│   ├── services/                 # bus, settings, scene, sci_math, ui_core/input/power/shell, widgets, popup, audio_wav, img_dec, inflate, alarm, auth2fa, sha1, pomodoro, log, lapdm
+│   ├── apps/                     # apps.c manifest, app_calc (scientific), app_clock, app_calendar, app_games, app_auth, app_sysmon, app_files, app_reader, app_photos, app_music
 │   ├── kernel/                   # FreeRTOS ARM7EJ-S port (port.c, port_arm.S, mem.S, tasks.c, queue.c, semaphore.c)
 │   ├── tools/                    # check_layers.py, psram_capture.py, host tests (test_*)
 │   └── main.c                    # Composition root: boot sequence, FreeRTOS tasks / superloop, USB v2 + legacy consoles

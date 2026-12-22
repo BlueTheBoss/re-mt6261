@@ -386,7 +386,19 @@ static void sysmon_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
         return;
     }
 
-    if (ev == EV_PRESS && (key == KEY_OK || key == KEY_LSK)) {
+    if (ev == EV_PRESS && key == KEY_OK) {
+        g_sysmon.tab = (uint8_t)((g_sysmon.tab + 1u) % SYSMON_TAB_COUNT);
+        g_sysmon.scroll = 0u;
+        ui_feedback(FB_NAV);
+        ui_request_redraw();
+        return;
+    }
+    if (ev == EV_PRESS && key == KEY_RSK) {
+        ui_scene_pop(now);
+        return;
+    }
+
+    if (ev == EV_PRESS && key == KEY_LSK) {
         sysmon_probe_hw(now);
         ui_feedback(FB_CLICK);
         ui_request_redraw();

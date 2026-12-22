@@ -475,7 +475,10 @@ static void key_photos(ui_key_t key, ui_key_ev_t ev, uint32_t now)
                 photos_scan_all();
                 ui_feedback(FB_CLICK);
             }
-        } else if ((key == KEY_LSK || key == KEY_RSK || key == KEY_0) && is_press) {
+        } else if (key == KEY_RSK && is_press) {
+            ui_scene_pop(now);
+            return;
+        } else if ((key == KEY_LSK || key == KEY_0) && is_press) {
             photos_scan_all();
             ui_feedback(FB_CLICK);
         }
@@ -542,7 +545,7 @@ static const char *photos_soft(uint8_t which)
     if (g_photos.view_mode == 0u) {
         if (which == 0u) return "SCAN";
         if (which == 1u) return (g_photos.count > 0u) ? "VIEW" : "SCAN";
-        return "SCAN";
+        return "BACK";
     }
     if (which == 0u) return "INFO";
     if (which == 1u) {

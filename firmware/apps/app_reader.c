@@ -72,6 +72,7 @@ typedef struct {
     uint32_t    auto_last_ms;
     char        cur_name[64];
     sd_file_t   files[READ_MAX_FILES];
+    sd_file_t   scan_tmp[16];
     char        file_dir[READ_MAX_FILES][8];
     uint8_t     buf[READ_BUF_SZ];
     reader_bm_t bms[READ_MAX_BM];
@@ -258,15 +259,14 @@ static bool rd_bm_save_cur(uint32_t byte_off)
 
 static void rd_scan_folder(uint32_t dir_clus, const char *tag)
 {
-    sd_file_t tmp[16];
     int n, i;
     if (g_rd.file_cnt >= READ_MAX_FILES) return;
-    n = sd_list_dir(dir_clus, tmp, 16u);
+    n = sd_list_dir(dir_clus, g_rd.scan_tmp, 16u);
     if (n <= 0) return;
     for (i = 0; i < n && g_rd.file_cnt < READ_MAX_FILES; i++) {
-        if (tmp[i].is_dir) continue;
-        if (!rd_is_readable_ext(tmp[i].name)) continue;
-        g_rd.files[g_rd.file_cnt] = tmp[i];
+        if (g_rd.scan_tmp[i].is_dir) continue;
+        if (!rd_is_readable_ext(g_rd.scan_tmp[i].name)) continue;
+        g_rd.files[g_rd.file_cnt] = g_rd.scan_tmp[i];
         ui_scopy(g_rd.file_dir[g_rd.file_cnt], 8u, tag);
         g_rd.file_cnt++;
     }
