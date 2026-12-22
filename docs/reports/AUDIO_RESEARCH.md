@@ -312,6 +312,15 @@ silent ⇒ DSP load path (§4 loader + possibly residual blob) must be replicate
 - Selector 5's complete load set (bank 4 main @`0xC00` words, bank 6 Island-A
   chunk @`0x1400`, bank 3 table @`0x200`) is now written by the firmware
   handshake - the mailbox still stays zero.
+- **Mailbox semantics identified** (MT6261 SDK `inc_dpram.h`, SHERIF
+  shared-memory map, 2026-12-23): the AP-visible words are the PCM ring
+  descriptor - DSP word `0x3F36/37/38` = `PCM_Rount_Data_Address/Length/
+  Pagenum` (= `0x82207E6C/6E/70`), `0x3F06` = `DSP_PCM_CTRL` with states
+  `IDLE/INIT/READY/START(4)/RUNING(8)/STOP(0x10)/ABORT(0x40)`,
+  `0x3F07/08` = `DSP_PCM_W/R` pointers (`0x82207E0E/0x7E10`). Writing
+  every state to `0x82207E0C` leaves it unchanged and the R pointer at
+  0 - the DSP firmware never polls the PCM control word, so the loaded
+  firmware is not running the PCM task.
 - Conclusion: the missing piece is the AP-side `PcmSink` start protocol
   (§5): ring geometry in ctx `0xF00AC94C` (+0 offset, +0xA bank, +0xC count),
   command bits poked at `0x82207C58/5A`, DSP status nibbles read back from the
