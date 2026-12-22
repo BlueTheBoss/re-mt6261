@@ -74,7 +74,10 @@ void btif_init(void) {
     REG32(0xA0010310u) = 0x8000u;   /* CTL0_SET: gate BT ARM7 */
     btif_delay_us(5u);
     REG32(0xA0010310u) = 0x2200u;   /* CTL0_SET: gate BT 26M | BUS */
-    REG32(0xA0180804u) &= ~0x44u;   /* clear TOPSM BT clock enables */
+    /* TOPSM: drop PWR_RESET/PWR_REQ_EN/PWR_ON before clocks (the MT6261
+     * SDK's working BT driver does exactly this; the reset bit was still
+     * asserted on our boot, which kept the BT CPU down). */
+    REG32(0xA0180804u) &= ~(0x00000004u | 0x00000040u | 0x00002000u);
     btif_delay_us(150u);
 
     /* Apply stock EFUSE trim (alice 0x1024F640) to 0xA0010214. */
