@@ -194,10 +194,25 @@ ROM boot handshake) before HCI work can continue.
   not a live ring; the PCM mailbox at `0x82207E6C..` stays zero.
 - DSP liveness itself is real: the `0x8888` boot-flag ack is written
   fresh on every handshake (we clear it first).
-- **Next step:** replicate stock's PcmSink start-up (secmain
-  `0xF0302EBC` context) -- which mailbox/ring fields the DSP firmware
-  polls to enter PCM mode -- by transcribing the secmain audio driver
-  with its runtime ctx, then drive the sink with a sine and listen.
+- **Island loader transcribed** (primary `0x1005B8A0`, plaintext in
+  dump.bin): writes `BOOT_CTRL=(1<<selector)|0x8000`, waits `BOOT_FLAG
+  == 0x8888` then clears it, then expands resource descriptors into DS
+  P RAM banks 4 (`0x82040000`), 3 (`0x82100000`) and 6 (`0x82200000`)
+  for selectors `0xFF`, `0x18` and the caller's selector; completion
+  handshake clears `u16[0x82207E76]`, sets `u16[0x83030008]=1`, polls
+  again and stores the selector to `[0xF009548C]`. Descriptor lookup is
+  `0x10030780(selector) -> {dest, src, len}` filled by `0x100465CC`
+  from per-selector tables (`0x1006ADEC` 0xFF, `0x1006AB74` 0x18,
+  `0x10069794` 5, `0x1006E620` 7, `0x10077184` 0x19, `0x10072AE8`
+  general) with a flash read via `0x10045428`.
+- In-tree `audio_pcm_dsp_boot_handshake(mode)` replicates only the
+  control handshake plus two small PM24 segments (C02/C03) -- it never
+  expands the resource tables, which is the likely reason the DSP
+  never enters PCM mode.
+- **Next step:** map the selector tables (which selector carries the
+  PCM firmware segments) and port the descriptor expansion
+  (`0x100465CC` + `0x10045428` flash read) into `audio_pcm`, then drive
+  the sink with a sine and listen.
 
 ## What needs the physical device (status)
 
