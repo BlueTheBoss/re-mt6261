@@ -127,6 +127,11 @@ Live findings on `fw_flash_gfh.bin` (hash 41f5586):
 - Console note: `rd <addr> 4` takes the legacy 32-bit path and can wedge the
   USB console after heavy SD/BT traffic; use 16-bit reads (`rd <addr> 2`).
 
+- **GDMA ring pair already tried:** ids `0x55CB/0x55CC` (cap 132, DMA ch
+  15/16) were configured in earlier bring-up and did not wake the core;
+  the BTIF init in `btif.c` already matches the stock sequence in
+  `docs/reports/re2-artifacts/btaudio/REPORT.md` §A2.
+
 **Next step:** find what starts the BT CPU (reset release / power domain /
 ROM boot handshake) before HCI work can continue.
 
