@@ -189,7 +189,7 @@ static void rtc_wait_cbusy(void) {
     }
 }
 
-#ifndef RAM_SCHED_TEST
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
 #define FQMTR_CON0   REG16(0xA0700FF0u)
 #define FQMTR_DATA   REG16(0xA0700FF8u)
 #define FQMTR_WINSET REG16(0xA0700FFCu)
@@ -286,7 +286,7 @@ static void rtc_latch_power(void) {
     RTC_WRTGR = 1u;
     rtc_wait_cbusy();
 
-#ifndef RAM_SCHED_TEST
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
     /* Stock 0x24F6C..0x24F8E: only reset OSC32CON on cold RTC POR so warm
      * boots keep BL1 / calibrated oscillator trim intact, then calibrate
      * if 32 kHz RC is >1% off 32.768 kHz. */

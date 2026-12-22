@@ -810,6 +810,17 @@ static void clk_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
 {
     clk_ensure_init();
 
+    if (key == KEY_END && ev == EV_PRESS) {
+        if (g_clk.tab == CLK_TAB_ALARM && g_clk.alarm_editing) {
+            g_clk.alarm_editing = 0u;
+            ui_feedback(FB_BACK);
+            ui_request_redraw();
+        } else {
+            ui_scene_pop(now);
+        }
+        return;
+    }
+
     /* Tab switching via * / # or LEFT/RIGHT (when not editing alarm) */
     if ((ev == EV_PRESS || ev == EV_REPEAT) &&
         !(g_clk.tab == CLK_TAB_ALARM && g_clk.alarm_editing)) {

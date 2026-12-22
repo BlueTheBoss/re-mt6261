@@ -176,15 +176,16 @@ static void sim_go_home(void)
     for (int i = 0; i < 5; i++) sim_tap(KPD_KEY_END);
 }
 
-/* Open app by drawer index (home has no digit launch anymore). */
+/* Open app by 3x5 grid index (home has no digit launch anymore). */
 static void sim_open_app(int idx)
 {
-    int i;
+    int r, row = idx / 3, col = idx % 3;
     sim_go_home(); /* normalize to Home from any stack depth */
     sim_advance(120);
     sim_tap(KPD_KEY_LSK);
     sim_advance(120);
-    for (i = 0; i < idx; i++) sim_tap(KPD_KEY_DOWN);
+    for (r = 0; r < row; r++) sim_tap(KPD_KEY_DOWN);
+    for (r = 0; r < col; r++) sim_tap(KPD_KEY_RIGHT);
     sim_tap(KPD_KEY_OK);
     sim_advance(300);
 }
@@ -252,7 +253,7 @@ int main(void)
     sim_tap(KPD_KEY_RSK); /* -> Home */
     sim_advance(300);
 
-    sim_open_app(2);
+    sim_open_app(9);          /* Settings */
     sim_shot("11_settings");
     sim_tap(KPD_KEY_OK); /* enter DISPLAY category */
     sim_advance(100);
@@ -281,13 +282,13 @@ int main(void)
     sim_tap(KPD_KEY_END); /* -> Home */
     sim_advance(300);
 
-    sim_open_app(1);
+    sim_open_app(10);         /* SysMon */
     sim_advance(3200);
     sim_shot("12_signal_scope");
     sim_tap(KPD_KEY_RSK); /* -> Home */
     sim_advance(300);
 
-    sim_open_app(3);
+    sim_open_app(2);          /* Clock */
     sim_tap(KPD_KEY_OK); /* start */
     sim_advance(1600);
     sim_shot("13_stopwatch");
@@ -296,7 +297,7 @@ int main(void)
     sim_advance(300);
     sim_shot("14_home_svc_strip");
 
-    sim_open_app(4);
+    sim_open_app(14);         /* About */
     sim_shot("15_about");
     sim_tap(KPD_KEY_RSK); /* -> Home */
     sim_advance(300);
@@ -388,7 +389,11 @@ int main(void)
     sim_shot_seq("29_drawer_in", 5, 40);
     sim_advance(300); /* settle in the drawer */
 
-    /* Scene transition (140 ms): OK launches Settings from the drawer. */
+    /* Scene transition (140 ms): OK launches Settings (idx 9 = 3x DOWN) from the drawer. */
+    sim_key_down(KPD_KEY_DOWN);
+    sim_advance(10);
+    sim_key_up(KPD_KEY_DOWN);
+    sim_advance(200);
     sim_key_down(KPD_KEY_DOWN);
     sim_advance(10);
     sim_key_up(KPD_KEY_DOWN);
@@ -434,27 +439,27 @@ int main(void)
     ui_theme_set(0); sim_advance(600);
 
     /* Settings deep scroll + Bat Rdout ICON+% */
-    sim_open_app(2);
+    sim_open_app(9);
     for (int i = 0; i < 10; i++) sim_tap(KPD_KEY_DOWN);
     sim_shot("36_settings_deep");
     for (int i = 0; i < 10; i++) sim_tap(KPD_KEY_UP);
     sim_tap(KPD_KEY_END);
 
     /* Text scene (Set Time): caret + pending state */
-    sim_open_app(2);
+    sim_open_app(9);
     for (int i = 0; i < 5; i++) sim_tap(KPD_KEY_UP);
     for (int i = 0; i < 17; i++) sim_tap(KPD_KEY_DOWN); /* to Set Time row area */
     sim_shot("37_settings_time_row");
     sim_tap(KPD_KEY_END);
 
     /* Confirm modal (Format SD): navigate near bottom then ACT */
-    sim_open_app(2);
+    sim_open_app(9);
     for (int i = 0; i < 12; i++) sim_tap(KPD_KEY_DOWN);
     sim_shot("38_settings_mid");
     sim_tap(KPD_KEY_END);
 
     /* Info modal via SD Info row search: page down with HASH */
-    sim_open_app(2);
+    sim_open_app(9);
     sim_tap(KPD_KEY_HASH);
     sim_tap(KPD_KEY_HASH);
     sim_shot("39_settings_paged");
@@ -508,11 +513,8 @@ int main(void)
     sim_advance(1500);
     /* helper sequence is inlined per app: LSK, DOWN xN, OK */
 
-    /* Calculator (drawer idx 5): 12 + 34 = */
-    sim_tap(KPD_KEY_LSK);
-    for (int i = 0; i < 5; i++) sim_tap(KPD_KEY_DOWN);
-    sim_tap(KPD_KEY_OK);
-    sim_advance(300);
+    /* Calculator (drawer idx 7): 12 + 34 = */
+    sim_open_app(7);
     sim_tap(KPD_KEY_1);
     sim_tap(KPD_KEY_2);
     sim_tap(KPD_KEY_UP); /* + */
@@ -524,22 +526,16 @@ int main(void)
     sim_shot("46_calc_result");
     sim_go_home();
 
-    /* Calendar (idx 6) */
-    sim_tap(KPD_KEY_LSK);
-    for (int i = 0; i < 6; i++) sim_tap(KPD_KEY_DOWN);
-    sim_tap(KPD_KEY_OK);
-    sim_advance(300);
+    /* Calendar (idx 3) */
+    sim_open_app(3);
     sim_shot("47_calendar");
     sim_tap(KPD_KEY_HASH); /* next month */
     sim_advance(300);
     sim_shot("48_calendar_next");
     sim_go_home();
 
-    /* Countdown via Clock (idx 3 -> RIGHT x3 to TMR): start, run, home strip */
-    sim_tap(KPD_KEY_LSK);
-    for (int i = 0; i < 3; i++) sim_tap(KPD_KEY_DOWN);
-    sim_tap(KPD_KEY_OK);
-    sim_advance(300);
+    /* Countdown via Clock (idx 2 -> RIGHT x3 to TMR): start, run, home strip */
+    sim_open_app(2);
     sim_tap(KPD_KEY_RIGHT);
     sim_tap(KPD_KEY_RIGHT);
     sim_tap(KPD_KEY_RIGHT);
@@ -551,9 +547,7 @@ int main(void)
     sim_advance(600);
     sim_shot("51_home_countdown_strip");
     /* pause it: re-enter via Clock -> TMR, OK toggles */
-    sim_tap(KPD_KEY_LSK);
-    for (int i = 0; i < 3; i++) sim_tap(KPD_KEY_DOWN);
-    sim_tap(KPD_KEY_OK);
+    sim_open_app(2);
     sim_tap(KPD_KEY_RIGHT);
     sim_tap(KPD_KEY_RIGHT);
     sim_tap(KPD_KEY_RIGHT);
@@ -561,31 +555,24 @@ int main(void)
     sim_advance(300);
     sim_go_home();
 
-    /* Monitor (idx 8) */
-    sim_tap(KPD_KEY_LSK);
-    for (int i = 0; i < 8; i++) sim_tap(KPD_KEY_DOWN);
-    sim_tap(KPD_KEY_OK);
-    sim_advance(800);
+    /* Monitor (idx 12) */
+    sim_open_app(12);
+    sim_advance(500);
     sim_shot("52_monitor");
     sim_go_home();
 
-    /* Input Lab (idx 9): a few real events first */
+    /* Input Lab (idx 13): a few real events first */
     sim_tap(KPD_KEY_UP);
     sim_tap(KPD_KEY_RIGHT);
     sim_tap(KPD_KEY_LSK); /* opens launcher (recorded) */
     sim_go_home();
-    sim_tap(KPD_KEY_LSK);
-    for (int i = 0; i < 9; i++) sim_tap(KPD_KEY_DOWN);
-    sim_tap(KPD_KEY_OK);
-    sim_advance(400);
+    sim_open_app(13);
+    sim_advance(100);
     sim_shot("53_input_lab");
     sim_go_home();
 
-    /* Torch Tools (idx 10): SOS run */
-    sim_tap(KPD_KEY_LSK);
-    for (int i = 0; i < 10; i++) sim_tap(KPD_KEY_DOWN);
-    sim_tap(KPD_KEY_OK);
-    sim_advance(300);
+    /* Torch Tools (idx 11): SOS run */
+    sim_open_app(11);
     sim_shot("54_torch_tools");
     sim_tap(KPD_KEY_DOWN);
     sim_tap(KPD_KEY_DOWN);
@@ -595,11 +582,9 @@ int main(void)
     sim_go_home();
     sim_advance(400);
 
-    /* Reader (idx 7): list -> text -> back to list */
-    sim_tap(KPD_KEY_LSK);
-    for (int i = 0; i < 7; i++) sim_tap(KPD_KEY_DOWN);
-    sim_tap(KPD_KEY_OK);
-    sim_advance(400);
+    /* Reader (idx 5): list -> text -> back to list */
+    sim_open_app(5);
+    sim_advance(100);
     sim_shot("56_reader_list");
     sim_tap(KPD_KEY_OK);
     sim_advance(400);
@@ -608,11 +593,8 @@ int main(void)
     sim_advance(300);
     sim_go_home();
 
-    /* Snake via Games Hub (idx 11 -> OK) */
-    sim_tap(KPD_KEY_LSK);
-    for (int i = 0; i < 11; i++) sim_tap(KPD_KEY_DOWN);
-    sim_tap(KPD_KEY_OK);
-    sim_advance(300);
+    /* Snake via Games Hub (idx 8 -> OK) */
+    sim_open_app(8);
     sim_tap(KPD_KEY_OK); /* select Snake */
     sim_advance(200);
     sim_shot("58_snake_ready");
@@ -626,11 +608,8 @@ int main(void)
     sim_go_home();
     sim_advance(300);
 
-    /* Simon via Games Hub (idx 11 -> DOWN + OK) */
-    sim_tap(KPD_KEY_LSK);
-    for (int i = 0; i < 11; i++) sim_tap(KPD_KEY_DOWN);
-    sim_tap(KPD_KEY_OK);
-    sim_advance(300);
+    /* Simon via Games Hub (idx 8 -> DOWN + OK) */
+    sim_open_app(8);
     sim_tap(KPD_KEY_DOWN); /* select Simon */
     sim_tap(KPD_KEY_OK);
     sim_advance(200);
@@ -664,11 +643,8 @@ int main(void)
     sim_set_battery(3940u, 0u);
     sim_advance(2000);
 
-    /* Music (idx 12): browse \Audio\ WAVs, play SONG.WAV, verify DPRAM sink writes */
-    sim_tap(KPD_KEY_LSK);
-    for (int i = 0; i < 12; i++) sim_tap(KPD_KEY_DOWN);
-    sim_tap(KPD_KEY_OK);
-    sim_advance(300);
+    /* Music (idx 1): browse \Audio\ WAVs, play SONG.WAV, verify DPRAM sink writes */
+    sim_open_app(1);
     sim_shot("67_music_list");
     sim_tap(KPD_KEY_OK); /* play SONG.WAV */
     sim_advance(350);
@@ -720,10 +696,7 @@ int main(void)
 
     /* --- Reader sliding 4 KiB windows: DEMO.TXT is 20 KB, so paging
      * down must move the window base past 0. --- */
-    sim_tap(KPD_KEY_LSK);    /* drawer */
-    for (int i = 0; i < 7; i++) sim_tap(KPD_KEY_DOWN); /* Reader */
-    sim_tap(KPD_KEY_OK);
-    sim_advance(300);
+    sim_open_app(5); /* Reader */
     sim_tap(KPD_KEY_OK);     /* open first .TXT = DEMO.TXT */
     sim_advance(300);
     sim_tap(KPD_KEY_6);      /* +10% jump */
@@ -800,7 +773,7 @@ int main(void)
     sim_shot("75_renamed");
 
     /* --- Format SD via Settings (confirmed) --- */
-    sim_open_app(2);          /* Settings */
+    sim_open_app(9);          /* Settings */
     sim_advance(200);
     for (int i = 0; i < 5; i++) sim_tap(KPD_KEY_DOWN); /* -> STORAGE category */
     sim_tap(KPD_KEY_OK);
@@ -834,7 +807,7 @@ int main(void)
             return 1;
         }
     }
-    sim_open_app(3); /* Clock (Alarm) */
+    sim_open_app(2); /* Clock (Alarm) */
     sim_shot("78_alarm_list");
     if (ui_sim_alarm_count() != 2u) {
         printf("FAIL: alarm count %u != 2\n", ui_sim_alarm_count());
@@ -847,7 +820,7 @@ int main(void)
     sim_tap(KPD_KEY_DOWN); /* field: time -> label */
     sim_advance(300);
     sim_shot("78c_alarm_edit"); /* re-shot: frame now shows 8:00, label field */
-    sim_tap(KPD_KEY_END); /* discard edit, go home */
+    sim_tap(KPD_KEY_END); /* discard edit */
     sim_advance(200);
     sim_open_app(3); /* reopen list: discard must not change the count */
     if (ui_sim_alarm_count() != 2u) {
@@ -858,7 +831,7 @@ int main(void)
     sim_advance(300);
     sim_shot("78b_alarm_toggled");
     sim_tap(KPD_KEY_END);
-    sim_open_app(14); /* Authenticator */
+    sim_open_app(6); /* Authenticator */
     sim_shot("79_auth_list");
     if (ui_sim_auth_count() != 2u) {
         printf("FAIL: auth count %u != 2\n", ui_sim_auth_count());
@@ -888,7 +861,7 @@ int main(void)
         return 1;
     }
     sim_tap(KPD_KEY_END); /* -> home */
-    sim_open_app(3); /* Clock (Pomodoro tab via RSK/LEFT) */
+    sim_open_app(2); /* Clock (Pomodoro tab via RSK/LEFT) */
     sim_tap(KPD_KEY_LEFT); /* ALRM -> POMO */
     sim_tap(KPD_KEY_OK); /* start focus */
     for (int i = 0; i < 12; i++) { sim_advance(5000); sim_tap(KPD_KEY_DOWN); } /* stay awake */
@@ -905,7 +878,7 @@ int main(void)
             return 1;
         }
     }
-    sim_open_app(3); /* Clock/Alarm (reloads the rewritten fixture on enter) */
+    sim_open_app(2); /* Clock/Alarm (reloads the rewritten fixture on enter) */
     sim_advance(500);
     sim_shot("82_alarm_ring");
     if (ui_sim_alarm_ringing() != 1u) {
@@ -922,13 +895,13 @@ int main(void)
     sim_shot("82b_alarm_after_ring");
 
     /* --- Settings restructure: Diagnostics subscene + Controls --- */
-    sim_open_app(2); /* Settings */
+    sim_open_app(9); /* Settings */
     for (int i = 0; i < 10; i++) sim_tap(KPD_KEY_DOWN); /* -> Diagnostics row */
     sim_tap(KPD_KEY_OK);
     sim_advance(300);
     sim_shot("83_diag");
     sim_tap(KPD_KEY_END); /* -> home */
-    sim_open_app(4); /* About */
+    sim_open_app(14); /* About */
     sim_tap(KPD_KEY_OK); /* -> Controls */
     sim_advance(300);
     sim_shot("84_controls");

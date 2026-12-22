@@ -872,21 +872,21 @@ static const uint8_t ICON_ALARM[32] = { 0x00, 0x00, 0x30, 0x0C, 0x78, 0x1E, 0x20
 static const uint8_t ICON_AUTH[32] = { 0x1F, 0xF8, 0x20, 0x04, 0x27, 0xE4, 0x2C, 0xD4, 0x2C, 0xD4, 0x2F, 0xD4, 0x20, 0x04, 0x10, 0x08, 0x08, 0x10, 0x04, 0x20, 0x03, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
 #define APP_COUNT 15u
 static const app_def_t APPS[APP_COUNT] = {
-    { "Files",     "FILES",   SCENE_FILES,     ICON_FILES },
-    { "SysMon",    "SYSM",    SCENE_SIGNAL,    ICON_SIGNAL }, /* <=5 chars: old deck label box is 32px */
-    { "Settings",  "SETUP",   SCENE_SETTINGS,  ICON_SETTINGS },
-    { "Clock",     "CLOCK",   SCENE_ALARM,     ICON_ALARM },
-    { "About",     "ABOUT",   SCENE_ABOUT,     ICON_ABOUT },
-    { "Calculator", "CALC",   SCENE_CALC,      ICON_CALC },
-    { "Calendar",  "CAL",     SCENE_CALENDAR,  ICON_CALENDAR },
-    { "Reader",    "READ",    SCENE_READER,    ICON_READER },
-    { "Monitor",   "MON",     SCENE_MONITOR,   ICON_MONITOR },
-    { "Input Lab", "LAB",     SCENE_LAB,       ICON_LAB },
-    { "Torch Tools", "TORCH", SCENE_TORCHTOOLS, ICON_TORCHTOOLS },
-    { "Games",     "GAMES",   SCENE_SNAKE,     ICON_SNAKE },
-    { "Music",     "MUSIC",   SCENE_MUSIC,     ICON_MUSIC },
-    { "Photos",    "PHOTO",   SCENE_IMAGE,     ICON_READER },
-    { "Authenticator", "AUTH", SCENE_AUTH,     ICON_AUTH },
+    { "Files",         "FILES", SCENE_FILES,      ICON_FILES },
+    { "Music",         "MUSIC", SCENE_MUSIC,      ICON_MUSIC },
+    { "Clock",         "CLOCK", SCENE_ALARM,      ICON_ALARM },
+    { "Calendar",      "CAL",   SCENE_CALENDAR,   ICON_CALENDAR },
+    { "Photos",        "PHOTO", SCENE_IMAGE,      ICON_READER },
+    { "Reader",        "READ",  SCENE_READER,     ICON_READER },
+    { "Authenticator", "AUTH",  SCENE_AUTH,       ICON_AUTH },
+    { "Calculator",    "CALC",  SCENE_CALC,       ICON_CALC },
+    { "Games",         "GAMES", SCENE_SNAKE,      ICON_SNAKE },
+    { "Settings",      "SETUP", SCENE_SETTINGS,   ICON_SETTINGS },
+    { "SysMon",        "SYSM",  SCENE_SIGNAL,     ICON_SIGNAL },
+    { "Torch Tools",   "TORCH", SCENE_TORCHTOOLS, ICON_TORCHTOOLS },
+    { "Monitor",       "MON",   SCENE_MONITOR,    ICON_MONITOR },
+    { "Input Lab",     "LAB",   SCENE_LAB,        ICON_LAB },
+    { "About",         "ABOUT", SCENE_ABOUT,      ICON_ABOUT },
 };
 
 static uint8_t g_app_order[APP_COUNT] __attribute__((section(".psram_bss"), aligned(4)));
@@ -1835,7 +1835,7 @@ static int16_t launcher_row_y(uint8_t cursor, uint16_t scroll)
     return (int16_t)(40 + ((int16_t)cursor - (int16_t)scroll) * 18);
 }
 
-static void launcher_move_to(uint8_t nc, uint32_t now)
+__attribute__((unused)) static void launcher_move_to(uint8_t nc, uint32_t now)
 {
     stack_slot_t *s = top_slot();
     int16_t from_y, to_y;
@@ -1867,54 +1867,52 @@ static void launcher_move_to(uint8_t nc, uint32_t now)
 static void draw_launcher(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
 {
     stack_slot_t *s = top_slot();
-    uint8_t i;
-    int16_t pill_y;
+    uint8_t i, cur_row, top_row, vis_rows = 3u, total_rows = (APP_COUNT + 2u) / 3u;
+    const app_def_t *cur_ap;
+    (void)now;
     (void)cfg;
+
     if (s->cursor >= APP_COUNT) s->cursor = 0u;
-    if ((uint16_t)s->cursor < s->scroll) s->scroll = s->cursor;
-    if ((uint16_t)s->cursor >= (uint16_t)(s->scroll + 5u)) {
-        s->scroll = (uint16_t)(s->cursor - 4u);
-    }
-    pill_y = launcher_row_y(s->cursor, s->scroll);
-    if (g_list_glide.active) {
-        if (g_list_glide.to_y != pill_y ||
-            ui_glide_done(&g_list_glide, now)) {
-            /* stale glide (re-entered with a preset cursor): snap */
-            if (g_list_glide.to_y != pill_y) g_list_glide.active = 0u;
-        } else {
-            pill_y = ui_glide_y(&g_list_glide, now);
-        }
-    }
-    /* Drawer header: clean accent APPS card + item counter */
-    ui_draw_card_nb(4, 18, 120, 18, g_launcher_reorder ? th->accent2 : th->accent, true);
-    ui_fill_string_box(8, 21, 78, 11, g_launcher_reorder ? "MOVE: ^/v" : "APPS",
-                       FONT_BODY, g_launcher_reorder ? th->ink : th->accent_fg,
-                       g_launcher_reorder ? th->accent2 : th->accent, UI_JUST_LEFT, true);
+    cur_row = (uint8_t)(s->cursor / 3u);
+    top_row = (uint8_t)(s->scroll / 3u);
+    if (cur_row < top_row) top_row = cur_row;
+    if (cur_row >= (uint8_t)(top_row + vis_rows)) top_row = (uint8_t)(cur_row - vis_rows + 1u);
+    s->scroll = (uint16_t)(top_row * 3u);
+
+    cur_ap = app_at(s->cursor);
+    /* Header: focused app full name + 1/15 counter */
+    ui_draw_card_nb(4, 17, 120, 18, g_launcher_reorder ? th->accent2 : th->accent, true);
+    txt(9, 22, FONT_MICRO, g_launcher_reorder ? "MOVE: ^/v/</>" : cur_ap->name,
+        g_launcher_reorder ? th->ink : th->accent_fg, 80);
     {
         char cbuf[10];
         uint8_t cn = fmt_u32(cbuf, (uint8_t)sizeof(cbuf), (uint32_t)s->cursor + 1u);
         cbuf[cn++] = '/';
         fmt_u32(cbuf + cn, (uint8_t)(sizeof(cbuf) - cn), APP_COUNT);
-        txt_right(118, 23, FONT_MICRO, cbuf,
-                  g_launcher_reorder ? th->ink : th->accent_fg, 36);
+        txt_right(119, 22, FONT_MICRO, cbuf,
+                  g_launcher_reorder ? th->ink : th->accent_fg, 34);
     }
-    ui_draw_card_nb(4, pill_y, 120, 18, g_launcher_reorder ? th->accent2 : th->accent, false);
-    for (i = 0u; i < APP_COUNT; i++) {
-        int16_t ry;
-        uint16_t tcol, icol;
-        const app_def_t *ap = app_at(i);
-        if (i < s->scroll || i >= (uint8_t)(s->scroll + 5u)) continue;
-        ry = launcher_row_y(i, s->scroll);
-        tcol = (i == s->cursor) ? (g_launcher_reorder ? th->ink : th->accent_fg) : th->fg;
-        icol = (i == s->cursor) ? (g_launcher_reorder ? th->ink : th->accent_fg) : th->accent;
-        ui_blit_1bit(8, (int16_t)(ry + 1), 16, 16, ap->icon, icol);
-        txt(30, (int16_t)(ry + 5), FONT_BODY, ap->name, tcol, 84);
-        if (i == s->cursor) {
-            txt_right(120, (int16_t)(ry + 5), FONT_BODY,
-                      g_launcher_reorder ? "^" : ">", tcol, 10);
-        }
+
+    /* 3x3 icon grid (37x30 tiles, 2px gaps) */
+    for (i = 0u; i < 9u; i++) {
+        uint8_t idx = (uint8_t)(s->scroll + i);
+        uint8_t r = (uint8_t)(i / 3u);
+        uint8_t c = (uint8_t)(i % 3u);
+        int16_t tx = (int16_t)(4 + (int16_t)c * 39);
+        int16_t ty = (int16_t)(38 + (int16_t)r * 32);
+        bool sel = (idx == s->cursor);
+        const app_def_t *ap;
+        uint16_t fill, fg, icol;
+        if (idx >= APP_COUNT) break;
+        ap = app_at(idx);
+        fill = sel ? (g_launcher_reorder ? th->accent2 : th->accent) : th->surface;
+        fg   = sel ? (g_launcher_reorder ? th->ink : th->accent_fg) : th->fg;
+        icol = sel ? (g_launcher_reorder ? th->ink : th->accent_fg) : th->accent;
+        ui_draw_card_nb(tx, ty, 37, 30, fill, !sel);
+        ui_blit_1bit((int16_t)(tx + 10), (int16_t)(ty + 3), 16, 16, ap->icon, icol);
+        txt_cx((int16_t)(tx + 18), (int16_t)(ty + 21), FONT_MICRO, ap->short_name, fg, 35);
     }
-    draw_scrollbar_range(38, 100, (uint16_t)s->scroll, (uint16_t)APP_COUNT, 5u);
+    draw_scrollbar_range(38, 94, (uint16_t)top_row, (uint16_t)total_rows, (uint16_t)vis_rows);
 }
 /* ------------------------------------------------------------------ */
 /* SETTINGS                                                           */
@@ -9615,6 +9613,7 @@ static void key_launcher(ui_key_t key, ui_key_ev_t ev, uint32_t now)
         return;
     }
     if (g_launcher_reorder) {
+        int32_t dst = -1;
         if (ev == EV_PRESS && (key == KEY_OK || key == KEY_CALL)) {
             uint8_t ok = app_order_save();
             g_launcher_reorder = 0u;
@@ -9623,43 +9622,51 @@ static void key_launcher(ui_key_t key, ui_key_ev_t ev, uint32_t now)
             g_redraw = 1u;
             return;
         }
-        if (key == KEY_UP && s->cursor > 0u) {
+        if (key == KEY_LEFT && s->cursor > 0u) dst = (int32_t)s->cursor - 1;
+        else if (key == KEY_RIGHT && (uint32_t)s->cursor + 1u < APP_COUNT) dst = (int32_t)s->cursor + 1;
+        else if (key == KEY_UP && s->cursor >= 3u) dst = (int32_t)s->cursor - 3;
+        else if (key == KEY_DOWN && (uint32_t)s->cursor + 3u < APP_COUNT) dst = (int32_t)s->cursor + 3;
+        if (dst >= 0) {
             uint8_t t = g_app_order[s->cursor];
-            g_app_order[s->cursor] = g_app_order[s->cursor - 1u];
-            g_app_order[s->cursor - 1u] = t;
-            launcher_move_to((uint8_t)(s->cursor - 1u), now);
-        } else if (key == KEY_DOWN && (uint32_t)s->cursor + 1u < APP_COUNT) {
-            uint8_t t = g_app_order[s->cursor];
-            g_app_order[s->cursor] = g_app_order[s->cursor + 1u];
-            g_app_order[s->cursor + 1u] = t;
-            launcher_move_to((uint8_t)(s->cursor + 1u), now);
-        } else if (ev == EV_PRESS && (key == KEY_UP || key == KEY_DOWN)) {
+            g_app_order[s->cursor] = g_app_order[dst];
+            g_app_order[dst] = t;
+            s->cursor = (uint16_t)dst;
+            ui_feedback(FB_NAV);
+            g_redraw = 1u;
+        } else if (ev == EV_PRESS && (key == KEY_UP || key == KEY_DOWN || key == KEY_LEFT || key == KEY_RIGHT)) {
             ui_feedback(FB_BUMP);
         }
         return;
     }
-    if (ev == EV_PRESS && key >= KEY_1 && key <= KEY_5) {
-        uint8_t idx = (uint8_t)(key - KEY_1);
-        uint8_t target = g_numql[idx];
-        if (target == 0xFFu || target >= APP_COUNT) target = idx;
-        launcher_move_to(target, now);
+    if (ev == EV_PRESS && key >= KEY_1 && key <= KEY_9) {
+        uint8_t idx = (uint8_t)(s->scroll + (uint16_t)(key - KEY_1));
+        if (idx < APP_COUNT) {
+            s->cursor = idx;
+            push_app(app_id_at(idx), 0u, now);
+        } else {
+            ui_feedback(FB_BUMP);
+        }
         return;
     }
-    if (key == KEY_OK && ev == EV_PRESS) {
+    if ((key == KEY_OK || key == KEY_CALL) && ev == EV_PRESS) {
         push_app(app_id_at(s->cursor), 0u, now);
         return;
     }
     nc = (int32_t)s->cursor;
-    if (key == KEY_UP) nc -= 1;
-    else if (key == KEY_DOWN) nc += 1;
-    else if (key == KEY_LEFT) nc -= 5;
-    else if (key == KEY_RIGHT) nc += 5;
-    else if (key == KEY_STAR && ev == EV_PRESS) nc -= 5;
-    else if (key == KEY_HASH && ev == EV_PRESS) nc += 5;
+    if (key == KEY_LEFT) nc -= 1;
+    else if (key == KEY_RIGHT) nc += 1;
+    else if (key == KEY_UP) nc -= 3;
+    else if (key == KEY_DOWN) nc += 3;
+    else if (key == KEY_STAR && ev == EV_PRESS) nc -= 9;
+    else if (key == KEY_HASH && ev == EV_PRESS) nc += 9;
     else return;
     if (nc < 0) { nc = 0; if ((int32_t)s->cursor == 0 && ev == EV_PRESS) ui_feedback(FB_BUMP); }
     if (nc >= (int32_t)APP_COUNT) nc = (int32_t)APP_COUNT - 1;
-    launcher_move_to((uint8_t)nc, now);
+    if (nc != (int32_t)s->cursor) {
+        s->cursor = (uint16_t)nc;
+        ui_feedback(FB_NAV);
+        g_redraw = 1u;
+    }
 }
 static void key_settings(ui_key_t key, ui_key_ev_t ev, uint32_t now)
 {
@@ -10377,6 +10384,14 @@ static void handle_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
             const scene_ops_t *app = scene_find(top);
             if (app != NULL && app->key != NULL) {
                 app->key(KEY_RSK, ev, now);
+                return;
+            }
+        }
+        if ((top >= SCENE_ALARM && top <= SCENE_POMODORO) ||
+            top == SCENE_SNAKE || top == SCENE_SIMON) {
+            const scene_ops_t *app = scene_find(top);
+            if (app != NULL && app->key != NULL) {
+                app->key(KEY_END, ev, now);
                 return;
             }
         }

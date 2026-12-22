@@ -1137,6 +1137,18 @@ static void games_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
 {
     games_init_if_needed(now);
 
+    if (key == KEY_END && ev == EV_PRESS) {
+        games_flush_save();
+        if (g_games.mode != GMODE_MENU) {
+            g_games.mode = GMODE_MENU;
+            ui_feedback(FB_BACK);
+            ui_request_redraw();
+        } else {
+            ui_scene_pop(now);
+        }
+        return;
+    }
+
     if (g_games.mode == GMODE_SNAKE) snake_key(key, ev, now);
     else if (g_games.mode == GMODE_SIMON) simon_key(key, ev, now);
     else if (g_games.mode == GMODE_2048) g2048_key(key, ev, now);
