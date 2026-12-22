@@ -804,18 +804,25 @@ static const char *auth_import_soft(uint8_t which)
     return "";
 }
 
+/* The 30 s TOTP countdown bar/digits repaint once per second. */
+static uint8_t auth_animating(uint32_t now)
+{
+    return scene_anim_second(now);
+}
+
 static const scene_ops_t AUTH_SCENE = {
-    SCENE_AUTH, "Authenticator", auth_enter, NULL, auth_draw, auth_key, auth_soft
+    SCENE_AUTH, "Authenticator", auth_enter, NULL, auth_draw, auth_key, auth_soft,
+    auth_animating
 };
 
 static const scene_ops_t AUTH_DETAIL_SCENE = {
     SCENE_AUTH_DETAIL, "Auth Detail", auth_detail_enter, NULL, auth_detail_draw,
-    auth_key, auth_detail_soft
+    auth_key, auth_detail_soft, NULL
 };
 
 static const scene_ops_t AUTH_IMPORT_SCENE = {
     SCENE_AUTH_IMPORT, "Auth Import", auth_import_enter, NULL, auth_import_draw,
-    auth_key, auth_import_soft
+    auth_key, auth_import_soft, NULL
 };
 
 const scene_ops_t *app_auth_scene(void)

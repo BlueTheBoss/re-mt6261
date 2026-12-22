@@ -11,6 +11,30 @@ History before this file started is recorded in `git log` and `docs/reports/`.
 
 ### Added
 
+- **Performance pass** (2026-12-22, HW-confirmed "feels faster"): AHB
+  cache re-enabled for the XIP flash window (background stays
+  uncached for DMA coherence; SFI writes invalidate), framebuffer
+  block cached via a dedicated `.psram_fb` MPU region, JPEG decoder
+  moved off uncached `.psram_text` (~12x photo decode), 9-bit huffman
+  fast path + IDCT skip for unsampled blocks + restart-marker-safe bit
+  reader, inflate moved to cached XIP, word-wise frame diff scan,
+  mirror only the pushed span, PNG scaler without per-row/per-pixel
+  divides, glyph clip hoisting, and time-driven scenes (clocks,
+  countdown, pomodoro, stopwatch, TOTP, music) repaint without a
+  keypress. Simulator renders stay byte-identical (pure optimizations).
+- **Phase 1 completion & Phase 2 record store/apps/security** (2026-12-22,
+  code-complete; HW verification deferred): versioned record store
+  (`services/store.h/.c`, `/STORE.DAT` SD backend, `test-store` in
+  `make check`); Phonebook, Notes, Meditation and Calendar-events apps
+  on the store; popup queue wired into the shell (charger/low-battery/
+  alarm pushes, lock/charging/DND state flags); Home music pill from
+  `audio_wav_info()`; `sys_cfg` v2 (phone modes NORMAL/OFFLINE/DND with
+  status-bar indicator, DMY/MDY date format on Home, first-run
+  onboarding gate, lock PIN with hashed storage + lock-screen entry,
+  v1→v2 NOR migration) and factory reset wiping user records.
+  Pre-existing: `fw_ram_sched.bin` does not link at HEAD (SVC stack
+  budget assert, outside `all`/CI).
+
 - **Proton Authenticator JSON import & TOTP upgrades** (`auth2fa.h/.c`,
   `ui_shell.c`, `test_totp.c`): streaming parser for Proton Authenticator
   `entries[].content.uri` (`otpauth://totp/...` with JSON escapes, URL

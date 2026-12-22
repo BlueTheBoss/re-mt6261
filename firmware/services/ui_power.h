@@ -50,7 +50,16 @@
  */
 
 #define SYS_CFG_MAGIC   0x4C415641u /* "LAVA" */
-#define SYS_CFG_VERSION 1u
+#define SYS_CFG_VERSION 2u
+
+/* sys_cfg_t.phone_mode values */
+#define PHONE_MODE_NORMAL  0u
+#define PHONE_MODE_OFFLINE 1u
+#define PHONE_MODE_DND     2u
+
+/* sys_cfg_t.date_fmt values */
+#define DATE_FMT_DMY 0u
+#define DATE_FMT_MDY 1u
 
 /* sys_cfg_t.flags bits (spec section 8) */
 #define SYS_CFG_FLAG_DIM      (1u << 0)
@@ -61,15 +70,28 @@
 #define SYS_CFG_FLAG_VIBE     (1u << 5)
 #define SYS_CFG_FLAG_24H      (1u << 6)
 
-/* EXACT layout per spec section 8. CRC covers bytes
- * [0, offsetof(sys_cfg_t, crc32)); slots live at the start of
- * successive 4 KB sectors inside the NOR settings pool. */
+/* EXACT layout per spec section 8, format v2. CRC covers bytes
+ * [0, offsetof(sys_cfg_t, crc32)) = 36 bytes; slots live at the
+ * start of successive 4 KB sectors inside the NOR settings pool.
+ * Offsets (sizeof(sys_cfg_t) == 40, no padding): 0 magic,
+ * 4 version, 8 seq_num, 12..23 settings bytes (brightness..
+ * flags), 24..27 dpad_shortcut, 28 phone_mode, 29 date_fmt,
+ * 30 onboarded, 31 pin_enabled, 32 pin_hash (uint16_t),
+ * 34 reserved[2], 36 crc32. Format v1 was 32 bytes with crc32
+ * at offset 28; sys_cfg_load() migrates v1 slots (see
+ * cfg_slot.h). */
 typedef struct {
     uint32_t magic, version, seq_num;
     uint8_t  brightness, timeout_idx, theme_idx, anim_mode, launcher_mode, home_deck;
     uint8_t  auto_lock_mode, bat_readout, usb_mode, volume, key_repeat_speed;
     uint8_t  flags; /* bit0:dim, bit1:kpd_led, bit2:pwr_save, bit3:silent, bit4:clicks, bit5:vibe, bit6:24h */
     uint8_t  dpad_shortcut[4];
+    uint8_t  phone_mode;   /* PHONE_MODE_NORMAL=0, PHONE_MODE_OFFLINE=1, PHONE_MODE_DND=2 */
+    uint8_t  date_fmt;     /* 0 = DMY, 1 = MDY */
+    uint8_t  onboarded;    /* 0 = first-run setup pending */
+    uint8_t  pin_enabled;  /* 0 = no lock PIN */
+    uint16_t pin_hash;     /* 0 when unset */
+    uint8_t  reserved[2];
     uint32_t crc32;
 } sys_cfg_t;
 
@@ -81,10 +103,14 @@ void ui_cfg_defaults(sys_cfg_t *out);
 sys_cfg_t *ui_cfg(void);
 
 /* A/B load from NOR pool slots NOR_POOL_OFF+0x0000/+0x1000.
- * Valid iff magic, version and CRC32 all match; the valid slot
- * with the higher seq_num wins and is copied to *out and to the
- * internal config. With no valid slot, defaults go to both.
- * Returns true iff a valid slot was found. */
+ * A v2 slot is valid iff magic, version and CRC32 all match.
+ * A v1 slot (32-byte image, CRC over its first 28 bytes) is
+ * migrated to v2 in RAM -- new fields get defaults with
+ * onboarded=1, so existing devices skip first-run setup --
+ * and then competes by seq_num like a v2 slot. The valid slot
+ * with the higher seq_num wins (tie -> slot 0) and is copied
+ * to *out and to the internal config. With no valid slot,
+ * defaults go to both. Returns true iff a valid slot was found. */
 bool sys_cfg_load(sys_cfg_t *out);
 
 /* Persist *cfg to the inactive slot with seq_num+1 and a fresh
@@ -93,6 +119,12 @@ bool sys_cfg_load(sys_cfg_t *out);
  * ui_cfg_save_failed() then reads true and RAM stays in charge. */
 bool sys_cfg_save(const sys_cfg_t *cfg);
 bool ui_cfg_save_failed(void);
+
+/* Reset the live config to factory defaults (fresh device:
+ * onboarded=0, so first-run setup runs again) and persist it.
+ * A save failure is tracked via ui_cfg_save_failed(), as with
+ * sys_cfg_save(); RAM stays authoritative either way. */
+void sys_cfg_factory_reset(void);
 
 /* CRC32 (IEEE, reflected poly 0xEDB88320), bitwise. Exposed
  * for the shell and tests. NULL data yields 0. */

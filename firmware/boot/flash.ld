@@ -62,6 +62,18 @@ SECTIONS
         _psram_end = .;
     } > PSRAM
 
+    /* CPU-only framebuffer set (never a DMA target): kept in one
+     * 4 KB-aligned block so the AHB cache can cover exactly these
+     * arrays via an MPU region (main.c ahb cache setup) without
+     * caching any neighbouring DMA buffer. */
+    .psram_fb (NOLOAD) : {
+        . = ALIGN(4096);
+        _psram_fb_start = .;
+        *(.psram_fb .psram_fb.*)
+        . = ALIGN(4096);
+        _psram_fb_end = .;
+    } > PSRAM
+
     /* Retained across warm resets: crash record + stack watermark live here.
      * Not cleared by start.S (only cold POR clears it), so a post-reset boot
      * can report what crashed. */
@@ -87,3 +99,4 @@ SECTIONS
 ASSERT(_stack_svc_top >= _noinit_end && (_stack_svc_top - _noinit_end) >= 1024, "Insufficient SVC stack budget (disjoint mode carves)");
 ASSERT(_start == 0x1000A5B0, ".text start drifted from GFH entry (alignment bug class)");
 ASSERT(_psram_end <= 0x003FB000, "PSRAM buffers overrun into modem staging area (top 20 KB)");
+ASSERT(_psram_fb_end <= 0x003FB000, "PSRAM framebuffer block overruns modem staging area");

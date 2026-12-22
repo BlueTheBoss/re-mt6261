@@ -66,10 +66,13 @@ static void msdc_set_clock(uint8_t sclkf) {
 
 /* resp_type: 0=none, 1=R1/R6/R7 (48-bit), 2=R2 (136-bit), 3=R3 (48-bit no CRC), 7=R1b */
 static int sdc_cmd(uint8_t cmd, uint32_t arg, uint8_t resp_type, uint16_t blk_len, uint8_t is_read) {
-    /* GPT4-timeboxed waits (10 ms): iteration-count timeouts vary ~10x
-     * with CPU clock (audit round 3). */
+    /* GPT4-timeboxed waits: iteration-count timeouts vary ~10x with
+     * CPU clock (audit round 3). Entry busy-wait is 250 ms (not 10 ms):
+     * after a CMD24 the card programs for up to ~200 ms with SDCBUSY
+     * set, and a 10 ms budget made the next CMD17/CMD24 time out
+     * (observed live post-write: SDDMA c17 fail -> abort -> PIO retry). */
     uint32_t t0 = GPT4_DAT;
-    while ((SDC_STA & 0x01u) && (uint32_t)(GPT4_DAT - t0) < 10u * GPT4_TICKS_MS) {
+    while ((SDC_STA & 0x01u) && (uint32_t)(GPT4_DAT - t0) < 250u * GPT4_TICKS_MS) {
     }
     if (SDC_STA & 0x01u) return -1;   /* SDCBUSY */
 
@@ -94,7 +97,12 @@ static int sdc_cmd(uint8_t cmd, uint32_t arg, uint8_t resp_type, uint16_t blk_le
 
     uint32_t sta = 0u;
     t0 = GPT4_DAT;
-    while ((uint32_t)(GPT4_DAT - t0) < 10u * GPT4_TICKS_MS) {
+    /* 100 ms response budget: after a CMD24 the card can stay
+     * internally busy programming past SDCBUSY clear and answer the
+     * next command late (live: CMD24 CMDRDY timeout at 10 ms on
+     * back-to-back writes). Ready cards respond in well under 1 ms,
+     * so the longer budget only ever fires on a genuinely busy card. */
+    while ((uint32_t)(GPT4_DAT - t0) < 100u * GPT4_TICKS_MS) {
         sta = SDC_CMDSTA;
         if (sta & 0x07u) break; /* CMDRDY | CMDTO | RSPCRCERR */
     }
@@ -819,17 +827,23 @@ static void msdc_fifo_clear(void) {
 /* CMD24 single-block write. Pushes 128 words into the TX FIFO (waiting
  * while MSDC_STA.BF says full), then waits for DATSTA.BLKDONE and the
  * card's programming busy on DAT0. */
-int sd_write_sector(uint32_t lba, const uint8_t *buf512) {
+static int sd_write_sector_once(uint32_t lba, const uint8_t *buf512) {
     uint32_t addr;
     uint32_t t0;
     uint32_t dsta;
 
     if (g_sd.present != 1u || buf512 == NULL) return -1;
+    /* Busy = SDCBUSY bit0 only. Bit15 is NOT busy: it reads 1 at idle
+     * with a healthy mounted card (live-verified SDC_STA=0x00008000),
+     * and masking it here made every write time out pre-CMD24. */
     t0 = GPT4_DAT;
-    while ((SDC_STA & 0x8001u) != 0u &&
+    while ((SDC_STA & 0x0001u) != 0u &&
            (uint32_t)(GPT4_DAT - t0) < 250u * GPT4_TICKS_MS) {
     }
-    if ((SDC_STA & 0x8001u) != 0u) return -1;
+    if ((SDC_STA & 0x0001u) != 0u) {
+        os_log("SDW", "pre-wait busy TO sta=%08X", (unsigned)SDC_STA);
+        return -1;
+    }
     (void)SDC_CMDSTA;
     (void)SDC_DATSTA;
 
@@ -875,12 +889,30 @@ int sd_write_sector(uint32_t lba, const uint8_t *buf512) {
         os_log("SDW", "dsta=%04X", dsta & 0xFFFFu);
         return -4;
     }
-    /* Wait for the card's programming busy on DAT0 to clear. */
+    /* Wait for the card's programming busy (SDCBUSY bit0) to clear. */
     t0 = GPT4_DAT;
-    while ((SDC_STA & 0x8001u) != 0u &&
+    while ((SDC_STA & 0x0001u) != 0u &&
            (uint32_t)(GPT4_DAT - t0) < 500u * GPT4_TICKS_MS) {
     }
     return 0;
+}
+
+/* Sector write with retries: a CMD24 issued while the card is still
+ * programming the previous block can time out (no CMDRDY) even though
+ * SDCBUSY reads clear -- observed live on back-to-back writes. The
+ * retry waits out the programming window; the FIFO is re-cleared by
+ * the once-path on every attempt. */
+int sd_write_sector(uint32_t lba, const uint8_t *buf512)
+{
+    int rc = sd_write_sector_once(lba, buf512);
+    int attempt;
+    for (attempt = 0; rc != 0 && attempt < 2; attempt++) {
+        uint32_t t0 = GPT4_DAT;
+        while ((uint32_t)(GPT4_DAT - t0) < 30u * GPT4_TICKS_MS) {
+        }
+        rc = sd_write_sector_once(lba, buf512);
+    }
+    return rc;
 }
 
 /* ---- FAT allocation (kept coherent with the read cache) ---- */
@@ -899,11 +931,15 @@ static int sd_fat_ensure(uint32_t fat_sec) {
 
 static int sd_fat_write_cur(uint32_t fs) {
     if (sd_write_sector(sd_fat_cache_lba, (uint8_t *)sd_fat_cache32) != 0) {
+        os_log("SDW", "fat1 w fail fs=%u lba=%08X", (unsigned)fs,
+               (unsigned)sd_fat_cache_lba);
         return -1;
     }
     if (sd_nfats > 1u && g_sd.fat_secs != 0u) {
-        (void)sd_write_sector(g_sd.fat_lba + g_sd.fat_secs + fs,
-                              (uint8_t *)sd_fat_cache32);
+        if (sd_write_sector(g_sd.fat_lba + g_sd.fat_secs + fs,
+                            (uint8_t *)sd_fat_cache32) != 0) {
+            os_log("SDW", "fat2 w fail fs=%u", (unsigned)fs);
+        }
     }
     return 0;
 }
@@ -1088,7 +1124,9 @@ typedef struct {
 static int sd_dir_locate(uint32_t dir_clus, const char *name, sd_slot_t *slot) {
     uint32_t clus = dir_clus ? dir_clus : g_sd.root_clus;
     uint8_t *sec = (uint8_t *)sd_scratch32;
-    fat_lfn_t lfn;
+    /* Static .psram_bss, not stack (USB-task callers): see the
+     * sd_create_file note. SRAM .bss has no room (SVC ASSERT). */
+    static fat_lfn_t lfn __attribute__((section(".psram_bss"), aligned(4)));
     uint32_t free_lba = 0u, prev_clus = 0u;
     uint16_t free_off = 0u;
     int have_free = 0;
@@ -1231,7 +1269,12 @@ static int sd_dirent_new(const sd_slot_t *slot, const char *name,
 
 int sd_create_file(uint32_t dir_clus, const char *name, const uint8_t *data,
                    uint32_t len, sd_file_t *out) {
-    sd_slot_t slot;
+    /* Static .psram_bss, not stack: sdput/sdwtest call this from the
+     * 1 KB USB task stack (the deep create chain overflowed it and
+     * faulted the device). Safe under the cooperative scheduler --
+     * this chain busy-waits (GPT4 polls) with no yields, so no other
+     * task can interleave and clobber the slot mid-operation. */
+    static sd_slot_t slot __attribute__((section(".psram_bss"), aligned(4)));
     uint32_t nclus, first = 0u;
     uint32_t csize;
     int found, rc;
@@ -1245,17 +1288,32 @@ int sd_create_file(uint32_t dir_clus, const char *name, const uint8_t *data,
     found = sd_dir_locate(dir_clus, name, &slot);
     if (found == 1) {
         if (slot.ent.is_dir) return -3;
-        if (sd_chain_ensure(slot.ent.first_clus, nclus, &first) != 0) return -4;
+        if (sd_chain_ensure(slot.ent.first_clus, nclus, &first) != 0) {
+            os_log("SDW", "create ensure fail len=%u", (unsigned)len);
+            return -4;
+        }
     } else if (found == 0) {
         first = sd_alloc_chain(nclus);
-        if (first == 0u) return -4;
+        if (first == 0u) {
+            os_log("SDW", "create alloc fail len=%u nclus=%u", (unsigned)len,
+                   (unsigned)nclus);
+            return -4;
+        }
     } else {
+        os_log("SDW", "create noslot len=%u", (unsigned)len);
         return -5;
     }
-    if (sd_write_chain(first, data, len) != 0) return -6;
+    if (sd_write_chain(first, data, len) != 0) {
+        os_log("SDW", "create chain-w fail len=%u first=%u", (unsigned)len,
+               (unsigned)first);
+        return -6;
+    }
     rc = (found == 1) ? sd_dirent_update(&slot, first, len)
                       : sd_dirent_new(&slot, name, first, len);
-    if (rc != 0) return -7;
+    if (rc != 0) {
+        os_log("SDW", "create dirent fail rc=%d len=%u", rc, (unsigned)len);
+        return -7;
+    }
     if (out != NULL) {
         uint8_t k = 0u;
         while (k < (uint8_t)sizeof(out->name) - 1u && name[k] != '\0') {

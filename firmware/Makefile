@@ -53,13 +53,14 @@ RAM_SRCS := boot/start.S hal/usb_serial.c hal/lcd.c hal/torch.c hal/nor.c main.c
 FLASH_SRCS := $(RAM_SRCS) \
               hal/pmu.c hal/headset.c \
               hal/keypad.c hal/i2c.c hal/btif.c hal/fm.c \
-              hal/sd.c hal/audio.c hal/audio_pcm.c hal/irq.c services/log.c services/bus.c services/settings.c services/scene.c services/lapdm.c \
+              hal/sd.c hal/audio.c hal/audio_pcm.c hal/irq.c services/log.c services/bus.c services/settings.c services/scene.c services/lapdm.c services/store.c \
               services/audio_wav.c services/inflate.c services/img_dec.c \
               services/ui_core.c services/ui_input.c services/ui_power.c services/ui_shell.c \
               services/widgets.c services/popup.c \
               services/sha1.c services/auth2fa.c services/alarm.c services/pomodoro.c services/sci_math.c \
               apps/apps.c apps/app_calc.c apps/app_clock.c apps/app_calendar.c \
               apps/app_games.c apps/app_auth.c apps/app_sysmon.c apps/app_files.c \
+              apps/app_phonebook.c apps/app_notes.c apps/app_meditation.c \
               apps/app_reader.c apps/app_photos.c apps/app_music.c \
               kernel/port/port.c kernel/port/port_arm.S kernel/port/mem.S kernel/tasks.c kernel/queue.c kernel/semaphore.c
 
@@ -73,12 +74,12 @@ RAM_SCHED_CFLAGS := $(CFLAGS) -DFLASH_BUILD -DRAM_SCHED_TEST -DENABLE_SCHEDULER 
 # that streams the LZMA preset-dict history buffer over USB. Not in `all`.
 DUMP_SRCS := boot/start.S hal/usb_serial.c dump_main.c
 
-.PHONY: all clean check check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings test-log test-scene test-widgets test-sci-math
+.PHONY: all clean check check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings test-log test-scene test-widgets test-sci-math test-store
 
 # One gate for CI and local use. The tests are listed explicitly (not via
 # a wildcard) so a renamed or skipped test fails loudly instead of
 # silently disappearing from the run.
-check: check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings test-log test-scene test-widgets test-sci-math
+check: check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings test-log test-scene test-widgets test-sci-math test-store
 
 HOSTCC ?= gcc
 # Host unit test for the LFN assembler (hal/fat_lfn.h) -- runs on the PC,
@@ -153,6 +154,12 @@ test-sci-math: | build
 	$(HOSTCC) -std=c99 -Wall -Wextra -I. tools/test_sci_math.c \
 		services/sci_math.c -o build/test_sci_math
 	./build/test_sci_math
+
+# Host unit test for the versioned record store (services/store.c).
+test-store: | build
+	$(HOSTCC) -std=c99 -Wall -Wextra -I. tools/test_store.c \
+		services/store.c -o build/test_store
+	./build/test_store
 
 all: check-layers build/fw_ram.bin build/fw_flash_gfh.bin
 

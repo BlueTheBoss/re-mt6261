@@ -18,6 +18,7 @@ SRCS    := main.c stubs.c \
            ../firmware/services/widgets.c \
            ../firmware/services/popup.c \
            ../firmware/services/bus.c \
+           ../firmware/services/settings.c \
            ../firmware/services/scene.c \
            ../firmware/apps/apps.c ../firmware/apps/app_calc.c \
            ../firmware/apps/app_clock.c ../firmware/apps/app_calendar.c \
@@ -25,6 +26,8 @@ SRCS    := main.c stubs.c \
            ../firmware/apps/app_sysmon.c ../firmware/apps/app_files.c \
            ../firmware/apps/app_reader.c ../firmware/apps/app_photos.c \
            ../firmware/apps/app_music.c \
+           ../firmware/apps/app_phonebook.c ../firmware/apps/app_notes.c \
+           ../firmware/apps/app_meditation.c ../firmware/services/store.c \
            ../firmware/services/sha1.c ../firmware/services/auth2fa.c \
            ../firmware/services/alarm.c ../firmware/services/pomodoro.c \
            ../firmware/services/sci_math.c

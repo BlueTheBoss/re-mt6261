@@ -71,6 +71,16 @@ static inline int nor_in_pool(uint32_t off, uint32_t len) {
 /* Runs from PSRAM, not XIP flash: the NOR is busy during these ops. */
 #define SFI_CODE __attribute__((section(".psram_text")))
 
+/* Flash contents changed underneath any cached XIP lines (the AHB cache
+ * in main() covers 0x10000000-0x10200000): invalidate before reading the
+ * old mapping and again after the write so later reads refill from NOR.
+ * No-op for host tests and RAM images (cache never enabled there). */
+static SFI_CODE void nor_cache_inval(void) {
+#if defined(FLASH_BUILD) && !defined(NOR_HOST_TEST)
+    CACHE_OP = 3u;
+#endif
+}
+
 SFI_CODE static int sfi_wait(volatile uint32_t *reg, uint32_t mask, uint32_t want) {
     uint32_t t0 = GPT4_DAT;
     while ((*reg & mask) != want) {
@@ -308,17 +318,20 @@ int nor_sr_volatile_unlock(uint8_t *sr1_before, uint8_t *sr1_after,
 SFI_CODE int nor_sector_erase(uint32_t off) {
     /* Range-check + 4 KB sector alignment check. */
     if ((off & 0xFFFu) != 0u || !nor_in_pool(off, 0x1000u)) return -2;
+    nor_cache_inval();
     uint32_t cpsr = hal_irq_save();
     int rc = -1;
     if (sfi_wren() == 0 && sfi_cmd_addr(SFI_OP_ERASE4K, off) == 0) {
         rc = sfi_wait_ready();
     }
     hal_irq_restore(cpsr);
+    nor_cache_inval();
     return rc;
 }
 
 SFI_CODE int nor_program(uint32_t off, const void *buf, uint32_t len) {
     if (buf == NULL || len == 0u || !nor_in_pool(off, len)) return -2;
+    nor_cache_inval();
     const uint8_t *p = (const uint8_t *)buf;
     uint32_t done = 0u;
     uint32_t cpsr = hal_irq_save();
@@ -338,6 +351,7 @@ SFI_CODE int nor_program(uint32_t off, const void *buf, uint32_t len) {
     rc = 0;
 out:
     hal_irq_restore(cpsr);
+    nor_cache_inval();
     return rc;
 }
 #else

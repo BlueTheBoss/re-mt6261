@@ -1209,11 +1209,11 @@ void app_games_tick(uint32_t now)
 }
 
 static const scene_ops_t GAMES_SNAKE_SCENE = {
-    SCENE_SNAKE, "Games Hub", games_snake_enter, games_leave, games_draw, games_key, games_soft
+    SCENE_SNAKE, "Games Hub", games_snake_enter, games_leave, games_draw, games_key, games_soft, NULL
 };
 
 static const scene_ops_t GAMES_SIMON_SCENE = {
-    SCENE_SIMON, "Simon", games_simon_enter, games_leave, games_draw, games_key, games_soft
+    SCENE_SIMON, "Simon", games_simon_enter, games_leave, games_draw, games_key, games_soft, NULL
 };
 
 const scene_ops_t *app_games_snake_scene(void)

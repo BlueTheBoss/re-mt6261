@@ -434,7 +434,7 @@ static const char *sysmon_soft(uint8_t which)
 
 static const scene_ops_t SYSMON_SCENE = {
     SCENE_SIGNAL, "System Monitor", sysmon_enter, NULL, sysmon_draw,
-    sysmon_key, sysmon_soft
+    sysmon_key, sysmon_soft, NULL
 };
 
 const scene_ops_t *app_sysmon_scene(void)

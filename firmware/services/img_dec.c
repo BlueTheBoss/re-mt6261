@@ -2,13 +2,11 @@
 #include "services/img_dec.h"
 #include "services/inflate.h"
 
-/* Decode code runs from PSRAM (fast on-die RAM) instead of uncached XIP
- * NOR: .psram_text is copied at boot by irq_init(). */
-#ifdef FLASH_BUILD
-#define IMG_CODE __attribute__((section(".psram_text")))
-#else
+/* Decode code stays in XIP NOR. The old .psram_text placement assumed
+ * uncached NOR was slower than PSRAM; since main() enables the AHB cache
+ * for the flash window (background uncached), cached flash beats
+ * uncached PSRAM execution. Measure via the PHOTOS decode log line. */
 #define IMG_CODE
-#endif
 
 void *memcpy(void *dst, const void *src, size_t n);
 void *memset(void *dst, int v, size_t n);
@@ -56,12 +54,17 @@ static uint8_t  g_lzw_suffix[GIF_MAX_CODES] IMG_PSRAM_BSS;
 static uint8_t  g_lzw_stack[GIF_MAX_CODES] IMG_PSRAM_BSS;
 
 /* JPEG tables in PSRAM */
+#define JPG_HUFF_FAST_BITS 9u
 typedef struct {
     uint16_t codes[256];
     uint8_t  lens[256];
     uint8_t  vals[256];
     uint16_t count;
     uint8_t  valid;
+    /* 9-bit lookahead: (len << 8) | symbol, 0 = miss (code > 9 bits).
+     * Built after each DHT; cuts the bit-by-bit linear scan to one
+     * lookup for the overwhelmingly common short codes. */
+    uint16_t fast[1u << JPG_HUFF_FAST_BITS];
 } jpg_huff_t;
 
 typedef struct {
@@ -430,6 +433,7 @@ typedef struct {
     uint8_t  bpp;          /* bytes per pixel for filter (>=1) */
     uint32_t stride;       /* bytes per scanline excluding filter byte */
     uint32_t cur_row;
+    uint32_t dy_cur;       /* monotonic row-map cursor (png_emit_row) */
     uint32_t cur_col;
     uint8_t  cur_filter;
     uint8_t  got_filter;
@@ -472,11 +476,20 @@ IMG_CODE static uint8_t png_paeth(uint8_t a, uint8_t b, uint8_t c) {
 
 IMG_CODE static void png_emit_row(png_ctx_t *p, const uint8_t *row) {
     uint32_t sy = p->cur_row;
-    for (uint32_t dy = 0u; dy < g_img_info.out_h; dy++) {
-        if ((dy * p->h) / g_img_info.out_h != sy) continue;
+    /* dy_cur only moves forward (rows arrive in order), so the row map
+     * costs one pass per image instead of a divide per (row, dy). */
+    while (p->dy_cur < g_img_info.out_h &&
+           (p->dy_cur * p->h) / g_img_info.out_h < sy) {
+        p->dy_cur++;
+    }
+    for (uint32_t dy = p->dy_cur; dy < g_img_info.out_h; dy++) {
+        if ((dy * p->h) / g_img_info.out_h != sy) break;
         uint16_t *dst = &g_img_fb[(g_img_info.out_y + dy) * IMG_FB_W + g_img_info.out_x];
+        /* Bresenham x map: sx = floor(dx * w / out_w) with no divides. */
+        uint32_t sx = 0u;
+        uint32_t acc = 0u;
         for (uint32_t dx = 0u; dx < g_img_info.out_w; dx++) {
-            uint32_t sx = (dx * p->w) / g_img_info.out_w;
+            /* sx == floor(dx * w / out_w) here (advanced at loop end). */
             uint8_t r = 0u, g = 0u, b = 0u, a = 255u;
             if (p->color_type == 6u) {
                 uint32_t step = (p->bit_depth == 16u) ? 8u : 4u;
@@ -515,6 +528,8 @@ IMG_CODE static void png_emit_row(png_ctx_t *p, const uint8_t *row) {
                 a = row[o + (step >> 1)];
             }
             dst[dx] = blend565(r, g, b, a, p->bg565);
+            acc += p->w;
+            while (acc >= g_img_info.out_w) { acc -= g_img_info.out_w; sx++; }
         }
     }
 }
@@ -561,6 +576,7 @@ IMG_CODE static int decode_png(uint16_t bg565) {
     memset(&g_png, 0, sizeof(g_png));
     memset(g_pal_alpha, 255, sizeof(g_pal_alpha));
     g_png.bg565 = bg565;
+    g_png.dy_cur = 0u;
 
     uint8_t got_ihdr = 0u;
     for (;;) {
@@ -862,6 +878,7 @@ typedef struct {
     uint32_t bitbuf;
     uint8_t  bitcnt;
     uint8_t  eof_marker;
+    uint8_t  marker_pending; /* RSTn seen: bits after it are NOT buffered */
 } jpg_bs_t;
 
 IMG_CODE static int jpg_next_byte(jpg_bs_t *bs) {
@@ -872,7 +889,15 @@ IMG_CODE static int jpg_next_byte(jpg_bs_t *bs) {
         if (b2 < 0) return -1;
         if (b2 == 0x00) return 0xFF;
         if (b2 >= 0xD0 && b2 <= 0xD7) {
-            return jpg_next_byte(bs);
+            /* Restart marker: do NOT recurse into the next segment.
+             * A lookahead peek may reach the marker while finishing the
+             * last MCU of the interval; buffering real next-segment bytes
+             * and then discarding the bit buffer at the restart would
+             * lose them (decode error). Return a pad bit instead -- the
+             * restart handler clears the buffer and the source is already
+             * positioned after the marker. */
+            bs->marker_pending = (uint8_t)b2;
+            return 0;
         }
         bs->eof_marker = (uint8_t)b2;
         return 0;
@@ -899,7 +924,29 @@ IMG_CODE static int32_t jpg_extend(uint32_t v, uint8_t n) {
     return (int32_t)v;
 }
 
+/* Refill and peek n bits without consuming (n <= 24). */
+IMG_CODE static int jpg_peek_bits(jpg_bs_t *bs, uint8_t n, uint32_t *out) {
+    while (bs->bitcnt < n) {
+        int b = jpg_next_byte(bs);
+        if (b < 0) return -1;
+        bs->bitbuf = (bs->bitbuf << 8) | (uint8_t)b;
+        bs->bitcnt = (uint8_t)(bs->bitcnt + 8u);
+    }
+    *out = (bs->bitbuf >> (bs->bitcnt - n)) & ((1u << n) - 1u);
+    return 0;
+}
+
 IMG_CODE static int jpg_huff_decode(jpg_bs_t *bs, const jpg_huff_t *h, uint8_t *sym) {
+    uint32_t peek = 0u;
+    if (jpg_peek_bits(bs, JPG_HUFF_FAST_BITS, &peek) == 0) {
+        uint16_t e = h->fast[peek];
+        if (e != 0u) {
+            bs->bitcnt = (uint8_t)(bs->bitcnt - (e >> 8));
+            *sym = (uint8_t)(e & 0xFFu);
+            return 0;
+        }
+    }
+    /* Long-code fallback: the original bit-by-bit canonical scan. */
     uint32_t code = 0u;
     uint16_t idx = 0u;
     for (uint8_t len = 1u; len <= 16u; len++) {
@@ -993,7 +1040,23 @@ IMG_CODE static uint8_t clamp_u8(int32_t v) {
     return (uint8_t)v;
 }
 
-IMG_CODE static int jpg_decode_block(jpg_bs_t *bs, jpg_comp_t *comp, int16_t *out) {
+/* Does any sampled output pixel (sx = dx*orig_w/out_w, same for y)
+ * land inside the 8x8 block whose top-left is (x0, y0)? Exact: sx(dx)
+ * is monotonic, so it suffices to test the first dx with sx >= x0. */
+IMG_CODE static int jpg_block_wanted(uint32_t x0, uint32_t y0) {
+    uint32_t iw = g_img_info.orig_w, ih = g_img_info.orig_h;
+    uint32_t ow = g_img_info.out_w, oh = g_img_info.out_h;
+    uint32_t dx, dy;
+    if (iw == 0u || ih == 0u || ow == 0u || oh == 0u) return 1;
+    dx = (x0 * ow + iw - 1u) / iw;
+    if (dx >= ow || (dx * iw) / ow >= x0 + 8u) return 0;
+    dy = (y0 * oh + ih - 1u) / ih;
+    if (dy >= oh || (dy * ih) / oh >= y0 + 8u) return 0;
+    return 1;
+}
+
+IMG_CODE static int jpg_decode_block(jpg_bs_t *bs, jpg_comp_t *comp, int16_t *out,
+                                    uint8_t want) {
     const jpg_huff_t *dc_h = &g_jpg_dc[comp->dc_id & 1u];
     const jpg_huff_t *ac_h = &g_jpg_ac[comp->ac_id & 1u];
     const uint16_t *qt = g_jpg_qt[comp->qt_id & 3u];
@@ -1020,7 +1083,9 @@ IMG_CODE static int jpg_decode_block(jpg_bs_t *bs, jpg_comp_t *comp, int16_t *ou
         g_jpg_block[jpg_zigzag[k]] = jpg_extend(abits, cat) * (int32_t)qt[k];
         k++;
     }
-    jpg_idct_8x8(g_jpg_block, out);
+    /* want == 0: no output pixel samples this block; skip the IDCT
+     * (the dominant per-block cost). out is left stale by design. */
+    if (want) jpg_idct_8x8(g_jpg_block, out);
     return 0;
 }
 
@@ -1103,6 +1168,17 @@ IMG_CODE static int decode_jpeg(uint16_t bg565) {
                     }
                     code <<= 1;
                 }
+                /* Build the 9-bit fast lookup (see jpg_huff_t.fast). */
+                for (uint32_t fi = 0u; fi < (1u << JPG_HUFF_FAST_BITS); fi++) h->fast[fi] = 0u;
+                for (uint16_t si = 0u; si < tot; si++) {
+                    uint8_t sl = h->lens[si];
+                    if (sl == 0u || sl > JPG_HUFF_FAST_BITS) continue;
+                    uint32_t base = (uint32_t)h->codes[si] << (JPG_HUFF_FAST_BITS - sl);
+                    uint16_t ent = (uint16_t)(((uint16_t)sl << 8) | h->vals[si]);
+                    for (uint32_t fj = 0u; fj < (1u << (JPG_HUFF_FAST_BITS - sl)); fj++) {
+                        h->fast[base + fj] = ent;
+                    }
+                }
                 h->valid = 1u;
             }
             if (rem > 0u && src_seek(g_src.pos + rem) != 0) return -1;
@@ -1170,17 +1246,45 @@ IMG_CODE static int decode_jpeg(uint16_t bg565) {
             if (dri > 0u && mcu_cnt > 0u && (mcu_cnt % dri) == 0u) {
                 bs.bitbuf = 0u;
                 bs.bitcnt = 0u;
+                if (bs.marker_pending) {
+                    /* RSTn already consumed by the bit reader. */
+                    bs.marker_pending = 0u;
+                } else {
+                    /* Marker not reached yet: drop the padding bytes and
+                     * the marker itself so the next refill starts at the
+                     * next interval's first entropy byte. */
+                    int prev_ff = 0, b;
+                    for (;;) {
+                        b = src_getc();
+                        if (b < 0) break;
+                        if (prev_ff) {
+                            if (b == 0x00) { prev_ff = 0; continue; } /* stuffed FF */
+                            if (b >= 0xD0 && b <= 0xD7) break;         /* RSTn */
+                            if (b == 0xFF) continue;                  /* FF FF: still pending */
+                            bs.eof_marker = (uint8_t)b;
+                            prev_ff = 0;
+                            break;
+                        }
+                        if (b == 0xFF) prev_ff = 1;
+                    }
+                }
                 for (uint8_t i = 0u; i < ncomp; i++) comps[i].dc_pred = 0;
             }
             if (ncomp == 1u) {
-                if (jpg_decode_block(&bs, &comps[0], g_jpg_mcu_y[0]) != 0) return -1;
+                if (jpg_decode_block(&bs, &comps[0], g_jpg_mcu_y[0],
+                                     jpg_block_wanted(mx * 8u, my * 8u)) != 0) return -1;
             } else {
                 uint8_t yblk = (uint8_t)(max_h * max_v);
                 for (uint8_t bi = 0u; bi < yblk; bi++) {
-                    if (jpg_decode_block(&bs, &comps[0], g_jpg_mcu_y[bi]) != 0) return -1;
+                    uint32_t bx = (uint32_t)mx * mcu_w + (uint32_t)(bi % max_h) * 8u;
+                    uint32_t by = (uint32_t)my * mcu_h + (uint32_t)(bi / max_h) * 8u;
+                    if (jpg_decode_block(&bs, &comps[0], g_jpg_mcu_y[bi],
+                                         jpg_block_wanted(bx, by)) != 0) return -1;
                 }
-                if (jpg_decode_block(&bs, &comps[1], g_jpg_mcu_cb) != 0) return -1;
-                if (jpg_decode_block(&bs, &comps[2], g_jpg_mcu_cr) != 0) return -1;
+                /* Chroma: always IDCT -- 2 blocks per MCU, and the output
+                 * loop reads them for any sampled pixel of this MCU. */
+                if (jpg_decode_block(&bs, &comps[1], g_jpg_mcu_cb, 1u) != 0) return -1;
+                if (jpg_decode_block(&bs, &comps[2], g_jpg_mcu_cr, 1u) != 0) return -1;
             }
             mcu_cnt++;
 
@@ -1286,13 +1390,15 @@ IMG_CODE int img_scan_dir(sd_file_t *out, uint8_t max_out, uint8_t *from_photos_
 
     uint32_t dir_clus = 0u;
     sd_file_t dir_ent;
-    if (sd_find_entry(0u, "PHOTOS", &dir_ent) == 1 && dir_ent.is_dir) {
+    /* sd_find_entry returns 0 on success (not 1), and 0 is not "root"
+     * for it: pass the real root cluster like the Photos app does. */
+    if (sd_find_entry(g_sd.root_clus, "PHOTOS", &dir_ent) == 0 && dir_ent.is_dir) {
         dir_clus = dir_ent.first_clus;
         if (from_photos_dir) *from_photos_dir = 1u;
     }
 
     static sd_file_t g_img_scan_raw[32] IMG_PSRAM_BSS;
-    int n = sd_list_dir(dir_clus, g_img_scan_raw, 32u);
+    int n = sd_list_dir(dir_clus ? dir_clus : g_sd.root_clus, g_img_scan_raw, 32u);
     if (n < 0) return n;
     uint8_t cnt = 0u;
     for (int i = 0; i < n && cnt < max_out; i++) {

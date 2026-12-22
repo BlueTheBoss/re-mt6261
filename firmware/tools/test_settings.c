@@ -114,6 +114,79 @@ static void test_bad_key_and_save_failure(void)
     check("save failure still broadcasts", rec.msgs == 1 && rec.b == 3u);
 }
 
+static void test_phone_mode_date_fmt(void)
+{
+    fresh();
+    check("phone mode default 0", settings_get(SET_PHONE_MODE) == 0u);
+    check("date fmt default 0", settings_get(SET_DATE_FMT) == 0u);
+
+    check("set phone mode ok", settings_set(SET_PHONE_MODE, 1u));
+    check("phone mode stored", settings_get(SET_PHONE_MODE) == 1u);
+    check("phone mode in cfg", g_cfg.phone_mode == PHONE_MODE_OFFLINE);
+    check("phone mode persisted once", g_saves == 1u);
+    bus_pump();
+    check("phone mode broadcast",
+          rec.msgs == 1 && rec.a == SET_PHONE_MODE && rec.b == 1u);
+
+    settings_set(SET_PHONE_MODE, 99u);
+    check("phone mode clamps to DND", settings_get(SET_PHONE_MODE) == 2u);
+    check("phone mode DND in cfg", g_cfg.phone_mode == PHONE_MODE_DND);
+
+    settings_set(SET_DATE_FMT, 9u);
+    check("date fmt clamps to MDY", settings_get(SET_DATE_FMT) == 1u);
+    check("date fmt MDY in cfg", g_cfg.date_fmt == DATE_FMT_MDY);
+    settings_set(SET_DATE_FMT, 0u);
+    check("date fmt back to DMY", settings_get(SET_DATE_FMT) == 0u);
+
+    check("phonemode name lookup",
+          settings_key_by_name("phonemode") == (int)SET_PHONE_MODE);
+    check("datefmt name lookup",
+          settings_key_by_name("datefmt") == (int)SET_DATE_FMT);
+}
+
+static void test_pin(void)
+{
+    static const char *const spot[] = {
+        "0000", "0001", "1234", "5555", "9999"
+    };
+    uint32_t i;
+    int all_nonzero = 1;
+
+    check("pin hash deterministic",
+          pin_hash_for("1234") == pin_hash_for("1234"));
+    check("pin hash differs: 1234 vs 1235",
+          pin_hash_for("1234") != pin_hash_for("1235"));
+    check("pin hash differs: 0000 vs 9999",
+          pin_hash_for("0000") != pin_hash_for("9999"));
+    check("pin hash differs: 1234 vs 4321",
+          pin_hash_for("1234") != pin_hash_for("4321"));
+    for (i = 0u; i < (uint32_t)(sizeof(spot) / sizeof(spot[0])); i++) {
+        if (pin_hash_for(spot[i]) == 0u) all_nonzero = 0;
+    }
+    check("pin hash never 0 (spot checks)", all_nonzero);
+    check("pin hash NULL digits is 0 (unset)", pin_hash_for(NULL) == 0u);
+
+    fresh();
+    g_cfg.pin_enabled = 0u;
+    g_cfg.pin_hash = 0u;
+    check("disabled PIN matches anything (skip prompt)",
+          pin_matches(&g_cfg, "1234"));
+    check("disabled PIN matches NULL digits", pin_matches(&g_cfg, NULL));
+
+    g_cfg.pin_enabled = 1u;
+    g_cfg.pin_hash = pin_hash_for("1234");
+    check("enabled PIN matches correct digits", pin_matches(&g_cfg, "1234"));
+    check("enabled PIN rejects wrong digits", !pin_matches(&g_cfg, "1235"));
+    check("enabled PIN rejects NULL digits", !pin_matches(&g_cfg, NULL));
+
+    g_cfg.pin_hash = 0u; /* corrupt enabled-without-hash state */
+    check("enabled PIN with hash 0 matches nothing",
+          !pin_matches(&g_cfg, "1234"));
+
+    check("NULL cfg matches (treated as disabled)",
+          pin_matches(NULL, "1234"));
+}
+
 static void test_names(void)
 {
     check("name lookup theme", settings_key_by_name("theme") == (int)SET_THEME);
@@ -132,6 +205,8 @@ int main(void)
     test_clamp();
     test_flags();
     test_bad_key_and_save_failure();
+    test_phone_mode_date_fmt();
+    test_pin();
     test_names();
     if (failures != 0) {
         printf("SETTINGS TEST FAILED (%d failures)\n", failures);

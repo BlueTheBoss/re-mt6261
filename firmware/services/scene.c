@@ -43,6 +43,19 @@ const scene_ops_t *scene_find(uint8_t id)
     return NULL;
 }
 
+/* Shared 1 Hz gate for scene animating() hooks: returns 1 once per
+ * wall-clock second (now_ms / 1000 change). One static instead of a
+ * per-app last-second variable (SRAM .bss is budgeted to the byte --
+ * see the SVC-stack ASSERT in flash.ld). */
+uint8_t scene_anim_second(uint32_t now)
+{
+    static uint32_t last_s = 0xFFFFFFFFu;
+    uint32_t s = now / 1000u;
+    if (s == last_s) return 0u;
+    last_s = s;
+    return 1u;
+}
+
 uint8_t scene_count(void) { return scene_n; }
 
 const scene_ops_t *scene_at(uint8_t idx)

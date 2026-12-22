@@ -15,6 +15,9 @@ extern uint32_t g_vbat_mv;
 extern uint8_t  g_charger;
 extern uint8_t  g_chg_hw_done;
 
+/* Freestanding memcpy (kernel/port/mem.S), as in ui_core.c. */
+void *memcpy(void *dst, const void *src, size_t n);
+
 #define SYS_CFG_SLOT_SIZE   0x1000u /* one 4 KB pool sector per slot */
 #define BAT_SAMPLE_MS       2000u
 #ifdef UI_HOST_SIM
@@ -132,6 +135,13 @@ void ui_cfg_defaults(sys_cfg_t *out)
     for (i = 0u; i < 4u; i++) {
         out->dpad_shortcut[i] = 0xFFu;
     }
+    out->phone_mode   = PHONE_MODE_NORMAL;
+    out->date_fmt     = DATE_FMT_DMY;
+    out->onboarded    = 0u; /* fresh device: first-run setup pending */
+    out->pin_enabled  = 0u;
+    out->pin_hash     = 0u;
+    out->reserved[0]  = 0u;
+    out->reserved[1]  = 0u;
     out->crc32 = 0u; /* computed by caller / sys_cfg_save() */
 }
 
@@ -140,19 +150,8 @@ sys_cfg_t *ui_cfg(void)
     return &s_cfg;
 }
 
-static void cfg_sanitize(sys_cfg_t *c)
-{
-    if (c->brightness > 10u)      c->brightness = 7u;
-    if (c->timeout_idx > 4u)      c->timeout_idx = 2u;
-    if (c->theme_idx >= UI_THEME_COUNT) c->theme_idx = 0u;
-    if (c->anim_mode > 2u)        c->anim_mode = 0u;
-    if (c->launcher_mode > 1u)    c->launcher_mode = 0u;
-    if (c->auto_lock_mode > 2u)   c->auto_lock_mode = 0u;
-    if (c->bat_readout > 2u)      c->bat_readout = 1u;
-    if (c->usb_mode > 2u)         c->usb_mode = 2u;
-    if (c->volume > 10u)          c->volume = 6u;
-    if (c->key_repeat_speed > 2u) c->key_repeat_speed = 1u;
-}
+/* cfg_sanitize() now lives in services/cfg_slot.h (shared with
+ * the host test); the calls below resolve to that inline. */
 
 bool sys_cfg_load(sys_cfg_t *out)
 {
@@ -161,12 +160,35 @@ bool sys_cfg_load(sys_cfg_t *out)
     int       i;
 
     for (i = 0; i < 2; i++) {
+        /* Read the whole v2-sized image raw: a v1 slot's first
+         * 32 bytes are its genuine image (bytes beyond are
+         * ignored by the migration), a v2 slot copies across. */
+        uint8_t  buf[sizeof(sys_cfg_t)];
         uint32_t off = NOR_POOL_OFF + (uint32_t)i * SYS_CFG_SLOT_SIZE;
-        if (nor_read(off, &slot[i], (uint32_t)sizeof(slot[i])) != 0) {
-            slot[i].magic = 0u;   /* invalidate a failed/partial read */
+        uint32_t version;
+
+        slot[i].magic = 0u;   /* invalid until proven below */
+        if (nor_read(off, buf, (uint32_t)sizeof(buf)) != 0) {
+            continue;         /* failed/partial read stays invalid */
         }
+        version = (uint32_t)buf[4] | ((uint32_t)buf[5] << 8) |
+                  ((uint32_t)buf[6] << 16) | ((uint32_t)buf[7] << 24);
+        if (version == SYS_CFG_VERSION) {
+            memcpy(&slot[i], buf, sizeof(slot[i]));
+        } else if (version == SYS_CFG_V1_VERSION) {
+            /* Migrated in RAM to an equivalent valid v2 struct
+             * (cfg_slot_valid/pick then treat it like a v2 slot,
+             * competing by its preserved seq_num). A failed
+             * migration (bad magic/CRC) leaves slot[i] invalid. */
+            if (!cfg_migrate_v1(buf, &slot[i])) {
+                slot[i].magic = 0u;
+            }
+        }
+        /* Any other version (incl. erased 0xFF..) stays invalid. */
     }
 
+    /* v2-vs-v2 pick over native + migrated slots: newest seq
+     * wins, tie -> slot 0, exactly as before. */
     best = cfg_slot_pick(slot);
 
     if (best >= 0) {
@@ -235,6 +257,12 @@ bool sys_cfg_save(const sys_cfg_t *cfg)
 bool ui_cfg_save_failed(void)
 {
     return s_save_failed;
+}
+
+void sys_cfg_factory_reset(void)
+{
+    ui_cfg_defaults(&s_cfg); /* fresh: onboarded=0, PIN cleared */
+    (void)sys_cfg_save(&s_cfg); /* failure tracked as usual */
 }
 
 /* ---------------- Battery gauging ---------------- */

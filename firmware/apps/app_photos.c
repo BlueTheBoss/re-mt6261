@@ -6,8 +6,10 @@
 #include <stdint.h>
 
 #include "apps/app_photos.h"
+#include "hal/mt6261.h"
 #include "hal/sd.h"
 #include "services/img_dec.h"
+#include "services/log.h"
 #include "services/scene.h"
 #include "services/ui_core.h"
 #include "services/ui_input.h"
@@ -230,12 +232,21 @@ static void photos_open_ent(const sd_file_t *ent, uint8_t idx, uint8_t single, u
     g_photos.slide_ms = now;
     g_photos.anim_ms = now;
 
-    if (img_dec_open_clus(ent->first_clus, ent->size, bg565) == 0) {
-        g_photos.decode_ok = 1u;
-        photos_cache_decoded(bg565);
-    } else {
-        g_photos.decode_ok = 0u;
-        memset(&g_photos.info_cache, 0, sizeof(g_photos.info_cache));
+    {
+        /* Decode timing (UI task: safe stack). Read back with the USB
+         * `log` console command: "PHOTOS decode ...". */
+        uint32_t t0 = GPT4_DAT;
+        int drc = img_dec_open_clus(ent->first_clus, ent->size, bg565);
+        uint32_t dms = (uint32_t)((GPT4_DAT - t0) / GPT4_TICKS_MS);
+        os_log("PHOTOS", "decode %s sz=%u ms=%u rc=%d", ent->name,
+               (unsigned)ent->size, (unsigned)dms, drc);
+        if (drc == 0) {
+            g_photos.decode_ok = 1u;
+            photos_cache_decoded(bg565);
+        } else {
+            g_photos.decode_ok = 0u;
+            memset(&g_photos.info_cache, 0, sizeof(g_photos.info_cache));
+        }
     }
 }
 
@@ -586,7 +597,7 @@ void app_photos_open_file(const sd_file_t *ent, uint32_t now)
 
 static const scene_ops_t PHOTOS_SCENE = {
     SCENE_IMAGE, "Photos", photos_enter, photos_leave,
-    draw_photos, key_photos, photos_soft
+    draw_photos, key_photos, photos_soft, NULL
 };
 
 const scene_ops_t *app_photos_scene(void)

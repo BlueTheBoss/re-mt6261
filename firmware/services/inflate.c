@@ -2,13 +2,13 @@
 
 #ifdef FLASH_BUILD
 #define INF_PSRAM_BSS __attribute__((section(".psram_bss"), aligned(4)))
-/* Decode code runs from PSRAM (fast on-die RAM) instead of uncached XIP
- * NOR: .psram_text is copied at boot by irq_init(). */
-#define INF_CODE __attribute__((section(".psram_text")))
 #else
 #define INF_PSRAM_BSS
-#define INF_CODE
 #endif
+/* Code stays in XIP NOR: main() enables the AHB cache for the flash
+ * window, so cached flash beats uncached PSRAM execution (the old
+ * .psram_text placement assumed uncached NOR). */
+#define INF_CODE
 
 #define INF_WIN_SZ   32768u
 #define INF_WIN_MASK 32767u

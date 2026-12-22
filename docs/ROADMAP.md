@@ -47,10 +47,11 @@ Unblocks every later phone feature and retires the 11.1k-line `ui_shell.c` maint
    - Periodic task stack HWM + CPU load sampling into `os_log`. ✅ every 30 s (`STK` per-task HWM, `LOAD` activity counters).
 3. **Keyed Settings service:** ✅ done 2026-12-20
    - Keep existing `sys_cfg_t` A/B CRC32 NOR storage; add keyed get/set API that broadcasts change notifications over the bus. ✅ (`services/settings.h/.c`, USB `set`/`get`, shell subscribes on `BUS_CH_CFG`)
-4. **Popup / notification queue & reusable widgets:** → in progress (2026-12-22)
+4. **Popup / notification queue & reusable widgets:** ✅ done (2026-12-22)
    - Priority popup queue (`services/popup.h/.c`) with per-state filter (locked, charging, DND, in-call).
    - Reusable C widgets (`services/widgets.h/.c`: `list_view`, `value_row`, `check_row`, `progress_bar`, `text_field`).
-5. **App / scene split & Phase 1 UI/App Overhaul:** → in progress (2026-12-22)
+   - Shell wiring (2026-12-22): `popup_tick`/`popup_draw` in the UI tick/overlay stack with state flags from lock/charger/silent+phone-mode; pushes on charger edge, ≤10% low-battery crossing, alarm fire. Widgets adopted by the Phase 2 apps.
+5. **App / scene split & Phase 1 UI/App Overhaul:** ✅ done (2026-12-22; split continues incrementally — Home/Settings/chrome stay in the shell by design)
    - Define `scene_t { enter, leave, draw, key }` + app manifest table; split `ui_shell.c` incrementally.
    - ✅ Contract + registry (`services/scene.h/.c`), shell internals seam (`services/ui_internal.h`), app manifest (`apps/apps.c`), Advanced Scientific Calculator (`apps/app_calc.c` + `services/sci_math.c`, host-tested via `test-sci-math`: trig/hyperbolic/log/roots/factorial/constants/history/base converter), and unified `KEY_RSK`/`KEY_END` modular softkey/back navigation.
    - 🔄 **Expanded Phase 1 App & UX Overhaul (2026-12-22):**
@@ -69,26 +70,24 @@ Unblocks every later phone feature and retires the 11.1k-line `ui_shell.c` maint
 6. **Logging & crash durability:** ✅ done 2026-12-20
    - Module log levels + ring buffer flushed to SD on clean shutdown and post-crash boot (with build ID + task name). ✅ (`loglevel` console command with per-tag overrides; the ring now lives in `.noinit` so lines survive a crash/reset; clean shutdown writes `LOG.TXT`, the boot after a crash writes `CRASH.TXT` with a `KOZO OS <hash> <date> reason= task=` header; host test `test-log`)
 
-### Phase 2 — Persistent Record Store, Security & Phone Modes *(No Modem Needed)*
-1. **Versioned record store (`services/store.h/.c`):** fixed-size records, CRC/magic, schema version byte, migration callback per version, single-file export/import backup to SD.
-2. **Core apps on the record store:**
-   - **Phonebook:** multi-number contacts, groups, favourites, T9 search, edit (future SIM import).
-   - **Notes:** list, T9 edit, search.
-   - **Calendar events:** event records, daily/weekly/monthly recurrence, reminder hook into Alarm service.
-   - **Alarm upgrade:** keep repeat/snooze, verify RTC low-power wake, consider moving small alarm table to NOR (keep SD import/export).
-   - **Home notifications:** notification list with counts + clear actions fed over the bus.
-   - **Phone modes:** Offline, DND (sound rules for alarm/notifications), Connected; icon in status bar.
-   - **Meditation:** interval bells + session log built on Countdown/Pomodoro code.
+### Phase 2 — Persistent Record Store, Security & Phone Modes *(No Modem Needed)* ✅ code complete (2026-12-22; HW verification deferred to final pass)
+1. **Versioned record store (`services/store.h/.c`):** ✅ fixed 44 B records (96 max, 4,240 B blob), magic + schema version + body CRC32, per-version migration hook, host test (`test-store`, in `make check`). Backend-pluggable; on device `/STORE.DAT` via the SD create-or-replace path (registered in `main.c`; RAM-only in simulator). Single-file export = the blob itself; import = replace file + reboot (no in-app picker yet).
+2. **Core apps on the record store:** ✅
+   - **Phonebook** (`apps/app_phonebook.c`): list, detail, favourite toggle, add (T9 name + number), delete w/ confirm, `#` substring search. (One number per contact; groups/SIM import deferred.)
+   - **Notes** (`apps/app_notes.c`): list, wrapped body view, add/edit (replace-by-id), delete w/ confirm.
+   - **Calendar events** (`apps/app_calendar.c`, `SCENE_CALEVT`): sorted list, NEXT-30D filter, add via field setters + title entry, delete w/ confirm; repeat once/daily/weekly/yearly. (Reminder hook into Alarm service not wired.)
+   - **Alarm upgrade:** repeat/snooze pre-existing; RTC low-power wake **HW-deferred**; alarm table stays on SD (NOR move not done).
+   - **Home notifications:** popup queue (Phase 1 item 4) is the notification surface; a persistent notification-center list is **not** built.
+   - **Phone modes:** ✅ cfg `phone_mode` (NORMAL/OFFLINE/DND, Settings › SYSTEM), status-bar indicator, DND gates popups (with silent flag). (No modem exists yet, so OFFLINE is currently indicator-only.)
+   - **Meditation** (`apps/app_meditation.c`): duration picker, countdown, cancel, SESSION log records + totals on the pick screen.
 3. **Settings & security additions:**
-   - **Lock code (PIN)** with retry limit + backoff (also protects Authenticator `/AUTH.TXT`!).
-   - **Time zone offsets** (optional DST), date format setting, per-app sound selection, colour/pixel test, full factory reset (wipes settings + user records).
-   - **First-run onboarding** (date/time, timezone, optional PIN).
-   - **i18n prep:** ID-indexed string table + optional UTF-8 / extended glyphs via `gen_font.py` (including macron glyphs for `Kōzō OS`).
-4. **Power & update safety:**
-   - Enable off-charge boot flow + dead-battery screen; hunt real PMU charge-done bit.
-   - Vote-based CPU governor (drop clock on idle once measured).
-   - On-device SD update with CRC check + boot counter fallback (SRAM safe mode / known-good slot).
-   - Structured framed request/response protocol over USB CDC (`service-desktop` analogue; MSC later).
+   - **Lock code (PIN):** ✅ cfg v2 `pin_enabled`/`pin_hash` (FNV-1a-16 over `"LAVA"`+4 digits, never stored in plaintext), Settings › Lock PIN set/clear flow, lock-screen digit entry with dots + shake-on-mismatch, STAR-hold unlock retained. (No retry backoff; `/AUTH.TXT` itself is still plaintext on SD.)
+   - **Settings format v2:** ✅ `SYS_CFG_VERSION` 2 with v1→v2 migration on load (`cfg_migrate_v1`, migrated devices get `onboarded=1`); new fields phone_mode/date_fmt/onboarded/pin. **Timezone** (RTC_SPAR0) pre-existing; **date format** DMY/MDY ✅ (Home applies it); per-app sound selection ✗ deferred; colour/pixel test = existing Diagnostics/LAB screens (partial); **factory reset** ✅ extended to wipe the record store too.
+   - **First-run onboarding:** ✅ minimal — fresh configs boot into Settings with a FIRST SETUP toast; SYSTEM › Finish Setup persists `onboarded=1`.
+   - **i18n prep:** ✗ deferred (no string-ID table yet).
+4. **Power & update safety:** ⏳ mostly HW/tooling-deferred — off-charge boot flow pre-existing (charge-done bit still to hunt on HW); vote-based CPU governor ✗ (needs idle measurement); on-device SD update w/ boot-counter fallback ✗ (flasher-side work); framed USB protocol ✗ (line console + `uidump`/`set` exist today).
+
+**cfg v2 migration note:** existing devices' v1 NOR slots migrate in RAM and are rewritten as v2 on the next settings save; verify `settings` persistence + PIN lock/unlock on hardware in the final pass.
 
 ### Phase 3 — Pending Hardware Bring-Up *(Parallel Track)*
 1. **Audio DSP (`dsp=0/-1`, no music audio on HW):** WAV parser/resampler (`48→16 kHz`) and Music Player UI (`/MUSIC` + `/AUDIO` + `/SD`, seek, repeat/shuffle, Now-Playing) are implemented, **but no music plays on hardware yet** (system beeps work). Finish debugging DSP boot (`0x82207400 == 0x5555` / `0x83010800 == 0x44` / `audio_pcm.c`); add MP3/FLAC decoders later if RAM allows.

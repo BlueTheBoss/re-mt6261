@@ -8,7 +8,10 @@
 #include "apps/app_clock.h"
 #include "apps/app_files.h"
 #include "apps/app_games.h"
+#include "apps/app_meditation.h"
 #include "apps/app_music.h"
+#include "apps/app_notes.h"
+#include "apps/app_phonebook.h"
 #include "apps/app_photos.h"
 #include "apps/app_reader.h"
 #include "apps/app_sysmon.h"
@@ -34,4 +37,8 @@ void apps_register_all(void)
     (void)scene_register(app_reader_scene());
     (void)scene_register(app_photos_scene());
     (void)scene_register(app_music_scene());
+    (void)scene_register(app_phonebook_scene());
+    (void)scene_register(app_notes_scene());
+    (void)scene_register(app_meditation_scene());
+    (void)scene_register(app_calendar_events_scene());
 }

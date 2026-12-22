@@ -34,6 +34,8 @@ void *memset(void *dst, int v, size_t n);
 #include "version.h"
 #include "services/bus.h"
 #include "services/popup.h"
+#include "services/settings.h"
+#include "services/store.h"
 #include "services/scene.h"
 #include "services/ui_internal.h"
 #include "hal/lcd.h"
@@ -297,6 +299,12 @@ static uint8_t g_key_frame_imm = 0u;
  * scene transitions can clear it. */
 static uint8_t g_home_ok_down;
 static uint8_t g_set_cat = 0xFFu; /* 0xFF=category list, 0..6=active category */
+/* Lock-PIN entry (Settings > Lock PIN) and lock-screen PIN attempt. */
+static uint8_t g_pin_edit = 0u;
+static uint8_t g_pin_len = 0u;
+static char    g_pin_buf[5];
+static uint8_t g_lock_pin_len = 0u;
+static char    g_lock_pin_buf[5];
 /* Partial-redraw support (perf fix): when remount=1 the next frame
  * composes into a freshly cleared backbuffer (full repaint). Scene
  * pushes/pops, theme changes, lock and power-state transitions set
@@ -409,6 +417,12 @@ static uint32_t g_flash_until = 0u;
 static uint8_t  g_lock_tracked = 0u;
 static uint32_t g_lock_since = 0u;
 static uint8_t  g_lock_slept = 0u;
+/* Unlock-hold arming: the STAR hold that locked the phone (EV_LONG at
+ * ~600 ms) must not unlock it again when the same hold crosses the
+ * 700 ms unlock threshold in tick_lock. Armed only once STAR has been
+ * seen released while locked (or was not held when lock engaged,
+ * e.g. auto-lock), so unlock needs a fresh press. */
+static uint8_t  g_lock_star_armed = 0u;
 static uint8_t  g_shake_on = 0u;
 static uint32_t g_shake_start = 0u;
 
@@ -870,7 +884,7 @@ extern const uint8_t ICON_SIMON[32];
 
 static const uint8_t ICON_ALARM[32] = { 0x00, 0x00, 0x30, 0x0C, 0x78, 0x1E, 0x20, 0x04, 0x7F, 0xFE, 0x40, 0x02, 0x43, 0x02, 0x43, 0x02, 0x43, 0xFA, 0x43, 0x02, 0x40, 0x02, 0x20, 0x04, 0x3F, 0xFC, 0x18, 0x18, 0x30, 0x0C, 0x00, 0x00 };
 static const uint8_t ICON_AUTH[32] = { 0x1F, 0xF8, 0x20, 0x04, 0x27, 0xE4, 0x2C, 0xD4, 0x2C, 0xD4, 0x2F, 0xD4, 0x20, 0x04, 0x10, 0x08, 0x08, 0x10, 0x04, 0x20, 0x03, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
-#define APP_COUNT 15u
+#define APP_COUNT 19u
 static const app_def_t APPS[APP_COUNT] = {
     { "Files",         "FILES", SCENE_FILES,      ICON_FILES },
     { "Music",         "MUSIC", SCENE_MUSIC,      ICON_MUSIC },
@@ -887,6 +901,10 @@ static const app_def_t APPS[APP_COUNT] = {
     { "Monitor",       "MON",   SCENE_MONITOR,    ICON_MONITOR },
     { "Input Lab",     "LAB",   SCENE_LAB,        ICON_LAB },
     { "About",         "ABOUT", SCENE_ABOUT,      ICON_ABOUT },
+    { "Phonebook",     "CONTACT", SCENE_PHONEBOOK, ICON_AUTH },
+    { "Notes",         "NOTES", SCENE_NOTES,      ICON_READER },
+    { "Meditation",    "ZEN",   SCENE_MEDITATION, ICON_ALARM },
+    { "Events",        "EVENTS", SCENE_CALEVT,    ICON_CALENDAR },
 };
 
 static uint8_t g_app_order[APP_COUNT] __attribute__((section(".psram_bss"), aligned(4)));
@@ -1117,6 +1135,21 @@ static uint8_t bat_is_chg(void) /* on VBUS at all (charging or done) */
     const battery_state_t *b = bat();
     if (b != NULL) return b->vbus_present ? 1u : 0u;
     return g_charger;
+}
+
+/* Popup state filter bits for popup_tick (popup.h). INCALL stays
+ * clear: there is no call stack in the shell yet, so no popup is
+ * ever gated on an active call. */
+static uint8_t popup_state_flags(void)
+{
+    uint8_t f = 0u;
+    sys_cfg_t *cfg = ui_cfg();
+    if (ui_power_is_locked()) f |= POPUP_ALLOW_LOCKED;
+    if (bat_charging()) f |= POPUP_ALLOW_CHARGING;
+    if (cfg != NULL &&
+        ((cfg->flags & SYS_CFG_FLAG_SILENT) ||
+         cfg->phone_mode == PHONE_MODE_DND)) f |= POPUP_ALLOW_DND;
+    return f;
 }
 
 
@@ -1496,6 +1529,13 @@ static void draw_status_bar(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
      * and the status bar is drawn last, after the clip pops) */
     ui_fill_rect(0, (int16_t)UI_STATUS_H, (int16_t)UI_W, 1, th->rim);
 
+    /* Phone-mode indicator, left side of the bar (empty otherwise). */
+    if (cfg != NULL && cfg->phone_mode == PHONE_MODE_OFFLINE) {
+        txt(4, 3, FONT_MICRO, "OFF", th->warn, 30);
+    } else if (cfg != NULL && cfg->phone_mode == PHONE_MODE_DND) {
+        txt(4, 3, FONT_MICRO, "DND", th->warn, 30);
+    }
+
     pct = bat_pct();
     segs = (uint8_t)(((uint32_t)pct * 4u + 50u) / 100u);
     if (segs > 4u) segs = 4u;
@@ -1759,13 +1799,24 @@ static void draw_home(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
         ui_fill_rect(7, 66, 26, 13, th->accent);
         txt_cx(20, 69, FONT_MICRO, WDAYS_S[wd], th->accent_fg, 24);
 
-        fmt2(buf, 0u, dd);
-        buf[2] = ' ';
-        buf[3] = '\0';
-        scat(buf, (uint8_t)sizeof(buf), MONTHS_S[mo - 1u]);
-        scat(buf, (uint8_t)sizeof(buf), " ");
-        fmt_u32(buf2, (uint8_t)sizeof(buf2), 2000u + yy);
-        scat(buf, (uint8_t)sizeof(buf), buf2);
+        if (cfg != NULL && cfg->date_fmt == DATE_FMT_MDY) {
+            scopy(buf, (uint8_t)sizeof(buf), MONTHS_S[mo - 1u]);
+            scat(buf, (uint8_t)sizeof(buf), " ");
+            fmt2(buf2, 0u, dd);
+            buf2[2] = '\0';
+            scat(buf, (uint8_t)sizeof(buf), buf2);
+            scat(buf, (uint8_t)sizeof(buf), " ");
+            fmt_u32(buf2, (uint8_t)sizeof(buf2), 2000u + yy);
+            scat(buf, (uint8_t)sizeof(buf), buf2);
+        } else {
+            fmt2(buf, 0u, dd);
+            buf[2] = ' ';
+            buf[3] = '\0';
+            scat(buf, (uint8_t)sizeof(buf), MONTHS_S[mo - 1u]);
+            scat(buf, (uint8_t)sizeof(buf), " ");
+            fmt_u32(buf2, (uint8_t)sizeof(buf2), 2000u + yy);
+            scat(buf, (uint8_t)sizeof(buf), buf2);
+        }
         txt_right(119, 69, FONT_MICRO, buf, th->fg, 78);
     } else {
         ui_fill_rect(7, 66, 38, 13, th->accent);
@@ -1779,7 +1830,8 @@ static void draw_home(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
 
     txt(10, 89, FONT_MICRO, "TRACK", th->muted, 44);
     if (wi != NULL && wi->state == AUDIO_WAV_PLAYING) {
-        txt_right(118, 89, FONT_MICRO, "PLAYING", th->accent2, 66);
+        txt_right(118, 89, FONT_MICRO,
+                  wi->name[0] ? wi->name : "PLAYING", th->accent2, 66);
     } else if (wi != NULL && wi->state == AUDIO_WAV_PAUSED) {
         txt_right(118, 89, FONT_MICRO, "PAUSED", th->fg, 66);
     } else {
@@ -1932,7 +1984,8 @@ enum {
     SR_SDINFO, SR_SAFEEJECT, SR_FORMAT,
     SR_ABOUT, SR_PERFHUD, SR_UARTLOG, SR_LASTCRASH, SR_EXPORT,
     SR_AUD_BEEP, SR_AUD_SINE,
-    SR_FACTORY, SR_BOOTLOADER, SR_DIAG, SR_TZ, SR_RSTAPPS, SR_COUNT
+    SR_FACTORY, SR_BOOTLOADER, SR_DIAG, SR_TZ, SR_RSTAPPS,
+    SR_PHONEMODE, SR_DATEFMT, SR_PIN, SR_DONESETUP, SR_COUNT
 };
 
 typedef struct { uint8_t id; uint8_t kind; const char *label; } set_row_t;
@@ -1961,6 +2014,7 @@ static const set_row_t SET_ROWS[] = {
     { SR_SETTIME, RK_NAV,   "Set Time" },
     { SR_SETDATE, RK_NAV,   "Set Date" },
     { SR_FMT24,   RK_TOG,   "24H Clock" },
+    { SR_DATEFMT, RK_CYCLE, "Date Fmt" },
     { 0xFFu, RK_HDR, "INPUT" },
     { SR_REPEAT,  RK_CYCLE, "Key Repeat" },
     { SR_DPAD0 + 0u, RK_CYCLE, "D-Up" },
@@ -1982,6 +2036,9 @@ static const set_row_t SET_ROWS[] = {
     { SR_BOOTLOADER, RK_ACT, "Bootloader" },
     { SR_TZ,      RK_CYCLE, "Timezone" },
     { SR_RSTAPPS, RK_ACT,   "Reset Apps" },
+    { SR_PHONEMODE, RK_CYCLE, "Phone Mode" },
+    { SR_PIN,     RK_ACT,   "Lock PIN" },
+    { SR_DONESETUP, RK_ACT, "Finish Setup" },
 };
 #define SET_ROW_COUNT ((uint16_t)(sizeof(SET_ROWS) / sizeof(SET_ROWS[0])))
 
@@ -1993,6 +2050,8 @@ static const char *const OPT_USB[3] = { "CHARGE", "MASS STG", "CDC" };
 static const char *const OPT_KPLED[3] = { "AUTO", "ON", "OFF" };
 static const char *const OPT_REPEAT[3] = { "FAST", "NORMAL", "SLOW" };
 static const char *const OPT_UART[4] = { "OFF", "ERR", "INFO", "DEBUG" };
+static const char *const OPT_PHONEMODE[3] = { "NORMAL", "OFFLINE", "DND" };
+static const char *const OPT_DATEFMT[2] = { "DMY", "MDY" };
 
 static void ensure_kpdled_mode(sys_cfg_t *cfg)
 {
@@ -2051,6 +2110,10 @@ static void settings_value(uint8_t id, char *buf, uint8_t cap, sys_cfg_t *cfg)
     }
     case SR_PERFHUD: scopy(buf, cap, g_perf_hud ? "ON" : "OFF"); break;
     case SR_UARTLOG: scopy(buf, cap, OPT_UART[(g_uart_level <= 3u) ? g_uart_level : 2u]); break;
+    case SR_PHONEMODE: scopy(buf, cap, OPT_PHONEMODE[(cfg->phone_mode <= 2u) ? cfg->phone_mode : 0u]); break;
+    case SR_DATEFMT: scopy(buf, cap, OPT_DATEFMT[(cfg->date_fmt <= 1u) ? cfg->date_fmt : 0u]); break;
+    case SR_PIN: scopy(buf, cap, cfg->pin_enabled ? "ON" : "OFF"); break;
+    case SR_DONESETUP: scopy(buf, cap, cfg->onboarded ? "DONE" : ">"); break;
     default:
         if (id >= SR_DPAD0 && id < SR_NUM0) {
             v = cfg->dpad_shortcut[id - SR_DPAD0];
@@ -2200,6 +2263,8 @@ static void settings_adjust(uint8_t id, int8_t dir, ui_key_ev_t ev)
         return;
     }
     case SR_REPEAT: cfg->key_repeat_speed = (uint8_t)((cfg->key_repeat_speed + (dir > 0 ? 1u : 2u)) % 3u); break;
+    case SR_PHONEMODE: cfg->phone_mode = (uint8_t)((cfg->phone_mode + (dir > 0 ? 1u : 2u)) % 3u); break;
+    case SR_DATEFMT: cfg->date_fmt = (uint8_t)((cfg->date_fmt + 1u) % 2u); break;
     case SR_PERFHUD: g_perf_hud = g_perf_hud ? 0u : 1u; g_redraw = 1u; return;
     case SR_UARTLOG: g_uart_level = (uint8_t)((g_uart_level + (dir > 0 ? 1u : 3u)) % 4u); g_redraw = 1u; return;
     default:
@@ -2231,6 +2296,9 @@ static void factory_reset(void)
     ensure_kpdled_mode(cfg);
     g_numql[0] = g_numql[1] = g_numql[2] = g_numql[3] = g_numql[4] = 0xFFu;
     apply_and_save();
+    /* factory reset also wipes user records (contacts/notes/events) */
+    store_wipe(STORE_TYPE_ANY);
+    (void)store_save();
 }
 
 static void settings_activate(uint8_t id, uint32_t now)
@@ -2332,6 +2400,18 @@ static void settings_activate(uint8_t id, uint32_t now)
     case SR_FACTORY:
         confirm_open("FACTORY RESET?", "RESTORE DEFAULTS", 1u, PEND_FACTORY);
         break;
+    case SR_PIN:
+        g_pin_edit = 1u;
+        g_pin_len = 0u;
+        g_pin_buf[0] = '\0';
+        g_redraw = 1u;
+        break;
+    case SR_DONESETUP:
+        cfg->onboarded = 1u;
+        (void)sys_cfg_save(cfg);
+        toast_show("SETUP DONE", 1200u);
+        g_redraw = 1u;
+        break;
     case SR_BOOTLOADER:
         confirm_open("BOOTLOADER?", "REBOOT TO BROM", 1u, PEND_BOOTLOADER);
         break;
@@ -2375,6 +2455,19 @@ static void draw_settings(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     static uint16_t g_set_last_cursor __attribute__((section(".psram_bss"), aligned(4)));
     static uint16_t g_set_last_scroll __attribute__((section(".psram_bss"), aligned(4)));
     static uint8_t g_set_glide_init = 0u; /* SRAM: .psram_bss is NOLOAD */
+    if (g_pin_edit) {
+        uint8_t i;
+        ui_fill_rect(0, (int16_t)UI_VIEW_Y, (int16_t)UI_W,
+                     (int16_t)UI_VIEW_H, th->bg);
+        txt_cx(64, 40, FONT_BODY, "ENTER PIN", th->fg, 90);
+        for (i = 0u; i < 4u; i++) {
+            uint16_t col = (i < g_pin_len) ? th->accent : th->border;
+            ui_fill_rect((int16_t)(46 + i * 12), 70, 7, 7, col);
+        }
+        txt_cx(64, 100, FONT_MICRO, "4 DIGITS", th->muted, 60);
+        txt_cx(64, 118, FONT_MICRO, "RSK CANCEL", th->muted, 80);
+        return;
+    }
     stack_slot_t *s = top_slot();
     uint16_t starts[8], ends[8];
     uint8_t ncat = settings_cat_count(starts, ends);
@@ -2737,7 +2830,14 @@ static void save_log_to_sd(void)
     g_logtxt[p] = '\0';
     rc = sd_create_file(dir, "LOG.TXT", g_logtxt, p, NULL);
     files_enter(dir); /* refresh the listing in case LOG.TXT already existed */
-    toast_show(rc == 0 ? "LOG SAVED" : "SD WRITE ERR", 1400u);
+    if (rc == 0) {
+        toast_show("LOG SAVED", 1400u);
+    } else {
+        char eb[16];
+        scopy(eb, (uint8_t)sizeof(eb), "LOG ERR -");
+        fmt_u32(eb + 8, (uint8_t)(sizeof(eb) - 8u), (uint32_t)(-rc));
+        toast_show(eb, 1800u);
+    }
     ui_feedback(rc == 0 ? FB_CLICK : FB_BUMP);
     g_redraw = 1u;
 }
@@ -2879,7 +2979,7 @@ static void draw_hex(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
 }
 
 /* ------------------------------------------------------------------ */
-/* SIGNAL                                                             */
+/* SYSMON fallback (VBAT scope; apps/app_sysmon.c owns SCENE_SIGNAL)  */
 /* ------------------------------------------------------------------ */
 
 static const uint16_t SIG_TB_MS[3] = { 100u, 500u, 2000u };
@@ -8003,6 +8103,10 @@ static void alarm_fire(uint8_t idx, uint32_t now)
     ui_power_note_activity(now);
     audio_beep(880u, 150u);
     ui_feedback(FB_NOTIFY);
+    popup_push(POPUP_PRIO_CRITICAL, POPUP_ALLOW_ALL, "ALARM",
+               (idx < g_alarm_count && g_alarms[idx].label[0])
+                   ? g_alarms[idx].label : "ALARM",
+               5000u, now);
     g_redraw = 1u;
 }
 
@@ -8995,6 +9099,15 @@ static void draw_lock_overlay(uint32_t now, const ui_theme_t *th)
         }
     }
 
+    /* PIN attempt dots (only when a lock PIN is set). */
+    if (cfg != NULL && cfg->pin_enabled) {
+        uint8_t pi;
+        for (pi = 0u; pi < 4u; pi++) {
+            uint16_t col = (pi < g_lock_pin_len) ? th->accent : th->border;
+            ui_fill_rect((int16_t)(52 + pi * 8), 132, 5, 5, col);
+        }
+    }
+
     /* Dithered night sky: sparse 1 px border-colour steps on a 2 px
      * grid in the top band only (y16..42), density fading downward.
      * Drawn before every text glyph, so the clock stays legible. */
@@ -9099,7 +9212,7 @@ static void draw_lock_overlay(uint32_t now, const ui_theme_t *th)
      * KEY_STAR) against the 700 ms hold that tick_lock (the
      * g_lock_tracked gate) unlocks on -- drawn as the mock's four
      * centred segments, filled only while held. */
-    if (ui_input_is_held(KEY_STAR)) {
+    if (g_lock_star_armed && ui_input_is_held(KEY_STAR)) {
         uint32_t held = ui_input_held_ms(KEY_STAR, now);
         filled4 = (held >= 700u) ? 4u : (uint8_t)((held * 4u) / 700u);
     }
@@ -9219,7 +9332,7 @@ static void draw_perf_hud(const ui_theme_t *th)
 /* On-screen mirror for diff-suppressed flushing (PSRAM; seeded on
  * first frame after ui_core_init mapped PSRAM). File-scope so the
  * section attribute reliably lands it in .psram_bss under LTO. */
-static uint16_t g_onscreen_buf[128 * 160] __attribute__((section(".psram_bss"), aligned(16)));
+static uint16_t g_onscreen_buf[128 * 160] __attribute__((section(".psram_fb"), aligned(16)));
 static uint16_t *g_onscreen = NULL;
 static void note_frame(uint32_t now)
 {
@@ -9676,6 +9789,45 @@ static void key_settings(ui_key_t key, ui_key_ev_t ev, uint32_t now)
     uint8_t ncat = settings_cat_count(starts, ends);
     (void)now;
     if (ev != EV_PRESS && ev != EV_REPEAT) return;
+    if (g_pin_edit) {
+        sys_cfg_t *cfg = ui_cfg();
+        if (ev == EV_PRESS && key >= KEY_0 && key <= KEY_9) {
+            if (g_pin_len < 4u) {
+                g_pin_buf[g_pin_len++] = (char)('0' + (key - KEY_0));
+                g_pin_buf[g_pin_len] = '\0';
+            }
+            if (g_pin_len >= 4u) {
+                if (!cfg->pin_enabled) {
+                    cfg->pin_hash = pin_hash_for(g_pin_buf);
+                    cfg->pin_enabled = 1u;
+                    (void)sys_cfg_save(cfg);
+                    toast_show("PIN SET", 1200u);
+                } else if (pin_matches(cfg, g_pin_buf)) {
+                    cfg->pin_enabled = 0u;
+                    cfg->pin_hash = 0u;
+                    (void)sys_cfg_save(cfg);
+                    toast_show("PIN OFF", 1200u);
+                } else {
+                    toast_show("WRONG PIN", 1200u);
+                }
+                g_pin_edit = 0u;
+                g_pin_len = 0u;
+                g_pin_buf[0] = '\0';
+            }
+            ui_feedback(FB_CLICK);
+            g_redraw = 1u;
+            return;
+        }
+        if (ev == EV_PRESS && key == KEY_RSK) {
+            g_pin_edit = 0u;
+            g_pin_len = 0u;
+            g_pin_buf[0] = '\0';
+            g_redraw = 1u;
+            return;
+        }
+        g_redraw = 1u;
+        return;
+    }
     if (g_set_cat == 0xFFu && ncat > 0u) {
         if (key == KEY_UP) {
             g_set_cat_cur = (g_set_cat_cur == 0u) ? (uint8_t)(ncat - 1u) : (uint8_t)(g_set_cat_cur - 1u);
@@ -10300,6 +10452,28 @@ static void handle_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
     if (locked && ui_power_state() == PWR_ACTIVE) {
         if (ev == EV_RELEASE) {
             (void)ui_power_filter_key(key, ev, now); /* clear waking swallow state */
+        } else if (ev == EV_PRESS && key >= KEY_0 && key <= KEY_9 &&
+                   ui_cfg()->pin_enabled) {
+            /* PIN attempt: 4 digits, then hash-compare (settings.c). */
+            if (g_lock_pin_len < 4u) {
+                g_lock_pin_buf[g_lock_pin_len++] =
+                    (char)('0' + (key - KEY_0));
+                g_lock_pin_buf[g_lock_pin_len] = '\0';
+            }
+            if (g_lock_pin_len >= 4u) {
+                if (pin_matches(ui_cfg(), g_lock_pin_buf)) {
+                    ui_power_note_keypress();
+                    ui_power_set_locked(false);
+                } else {
+                    g_shake_on = 1u;
+                    g_shake_start = now;
+                    ui_feedback(FB_BUMP);
+                }
+                g_lock_pin_len = 0u;
+                g_lock_pin_buf[0] = '\0';
+            } else {
+                ui_feedback(FB_CLICK);
+            }
         } else if (ev == EV_PRESS && key != KEY_STAR) {
             g_shake_on = 1u;
             g_shake_start = now;
@@ -10843,6 +11017,9 @@ static void tick_edges(uint32_t now)
 
     if (g_prev_charger != 0xFFu && chg != g_prev_charger) {
         banner_show(chg ? "CHARGER IN" : "CHARGER OUT");
+        popup_push(POPUP_PRIO_NORMAL, POPUP_ALLOW_ALL,
+                   chg ? "CHARGER IN" : "CHARGER OUT",
+                   chg ? "CHARGING" : "ON BATTERY", 3000u, now);
         if (chg) ui_feedback(FB_CHARGE);
     }
     g_prev_charger = chg;
@@ -10866,6 +11043,21 @@ static void tick_edges(uint32_t now)
         scat(buf, (uint8_t)sizeof(buf), "%");
         banner_show(buf);
         if (chime_on()) ui_feedback(FB_LOWBAT);
+    }
+
+    /* Popup low battery at <=10%: crossing edge (prev > 10) so it
+     * fires once per discharge and re-arms above 10%. The 15%
+     * banner flag above is ui_power's consume-on-read edge, left
+     * untouched. */
+    {
+        static uint8_t prev_pct10 = 0xFFu;
+        uint8_t p10 = bat_pct();
+        if (prev_pct10 != 0xFFu && prev_pct10 > 10u && p10 <= 10u &&
+            !bat_charging()) {
+            popup_push(POPUP_PRIO_HIGH, POPUP_ALLOW_ALL,
+                       "LOW BATTERY", "PLUG IN CHARGER", 4000u, now);
+        }
+        prev_pct10 = p10;
     }
 
     if (ui_power_critical()) {
@@ -10903,18 +11095,24 @@ static void tick_lock(uint32_t now)
         if (g_lock_tracked) request_remount(); /* just unlocked */
         g_lock_tracked = 0u;
         g_lock_slept = 0u;
+        g_lock_star_armed = 0u;
         return;
     }
     if (!g_lock_tracked) {
         g_lock_tracked = 1u;
         g_lock_since = now;
         g_lock_slept = 0u;
+        /* STAR still held => this is the locking hold itself: disarm
+         * until it is released. Not held (auto-lock) => armed. */
+        g_lock_star_armed = ui_input_is_held(KEY_STAR) ? 0u : 1u;
         g_redraw = 1u;
     }
-    if (ui_input_is_held(KEY_STAR) &&
+    if (!ui_input_is_held(KEY_STAR)) g_lock_star_armed = 1u;
+    if (g_lock_star_armed && ui_input_is_held(KEY_STAR) &&
         ui_input_held_ms(KEY_STAR, now) >= 700u) {
         ui_power_set_locked(false);
         g_lock_tracked = 0u;
+        g_lock_star_armed = 0u;
         g_last_press_ms = now;
         ui_feedback(FB_CLICK);
         toast_show("UNLOCKED", 1100u);
@@ -11097,6 +11295,11 @@ static uint8_t tick_animating(uint32_t now)
     if (g_lock_tracked && ui_input_is_held(KEY_STAR)) return 1u;
     if (top_id() == SCENE_TEXT) return 1u; /* caret blink */
     if (top_id() == SCENE_STOPWATCH && g_sw_running) return 1u;
+    if (top_id() == SCENE_COUNTDOWN && cd_is_running()) return 1u;
+    {
+        const scene_ops_t *ops = scene_find(top_id());
+        if (ops != NULL && ops->animating != NULL && ops->animating(now)) return 1u;
+    }
     if (ui_power_state() == PWR_OFF_CHARGING ||
         ui_power_state() == PWR_NO_POWER_TRICKLE) return 1u;
     return 0u;
@@ -11194,6 +11397,15 @@ void ui_app_init(void)
      * runs from main() right after this. The simulator registers too but
      * never pumps -- harmless. */
     (void)svc_register(&SHELL_SVC, BUS_CH_CFG);
+    /* First-run onboarding (Phase 2): fresh/migrated-fresh configs land
+     * on Settings; "Finish Setup" (SYSTEM) sets onboarded + persists.
+     * Migrated v1 configs arrive with onboarded=1 and skip this. */
+#ifndef UI_HOST_SIM /* sim harness boots straight to Home (visual scenarios) */
+    if (ui_cfg() != NULL && !ui_cfg()->onboarded) {
+        scene_push(SCENE_SETTINGS, 0u, now);
+        toast_show("FIRST SETUP", 2500u);
+    }
+#endif
     g_inited = 1u;
 
     g_redraw = 1u;
@@ -11219,8 +11431,17 @@ void ui_app_tick(void)
     tick_timers(now);
     services_tick(now);
     tick_periodic(now);
+    {
+        static uint8_t prev_popup = 0u;
+        uint8_t pop = popup_tick(now, popup_state_flags()) ? 1u : 0u;
+        if (pop != prev_popup) { g_redraw = 1u; prev_popup = pop; }
+    }
 
     animating = tick_animating(now);
+    /* Time-driven scenes (running clocks/timers/stopwatch/TOTP/playback)
+     * must repaint without a keypress: the hook both requests the frame
+     * and relaxes the gate below. */
+    if (animating) g_redraw = 1u;
     drew = 0u;
     /* Key-frame immediacy: a handled key event (drain_keys) draws
      * on this very tick, bypassing the 16 ms animation gate. The
@@ -11261,7 +11482,7 @@ void ui_app_on_kpd(const struct kpd_event *ev)
 /* Scene names in enum order (SCENE_* above); the dump below indexes
  * them by stack-slot id. */
 static const char *const SCENE_NAMES[SCENE_COUNT] = {
-    "HOME", "LAUNCHER", "SETTINGS", "FILES", "HEX", "SIGNAL",
+    "HOME", "LAUNCHER", "SETTINGS", "FILES", "HEX", "SYSMON",
     "STOPWATCH", "ABOUT", "TEXT", "CALC", "COUNTDOWN", "CALENDAR",
     "READER", "MONITOR", "LAB", "TORCHTOOLS", "SNAKE", "SIMON",
     "MUSIC", "IMAGE", "THEME", "ALARM", "ALARM_EDIT", "AUTH",

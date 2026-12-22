@@ -858,7 +858,7 @@ static void calc_enter(uint32_t arg, uint32_t now)
 }
 
 static const scene_ops_t CALC_SCENE = {
-    SCENE_CALC, "Calculator", calc_enter, NULL, draw_calc, key_calc, calc_soft
+    SCENE_CALC, "Calculator", calc_enter, NULL, draw_calc, key_calc, calc_soft, NULL
 };
 
 const scene_ops_t *app_calc_scene(void)

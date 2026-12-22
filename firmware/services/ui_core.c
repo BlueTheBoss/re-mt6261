@@ -399,8 +399,10 @@ UIC_CODE const ui_theme_t *ui_theme_cur(void)
  * live in the PSRAM region the integrator adds to the linker script
  * as .psram_bss (zero-initialised, mapped by the EMI_REMAP write in
  * ui_ensure_fb()). */
-static uint16_t ui_fb[128 * 160] __attribute__((section(".psram_bss"), aligned(16)));
-static uint16_t ui_snapshot_buf[128 * 160] __attribute__((section(".psram_bss"), aligned(16)));
+/* .psram_fb: 4 KB-aligned CPU-only block, cacheable via MPU (main.c).
+ * Never a DMA target, so caching it cannot desync hardware. */
+static uint16_t ui_fb[128 * 160] __attribute__((section(".psram_fb"), aligned(16)));
+static uint16_t ui_snapshot_buf[128 * 160] __attribute__((section(".psram_fb"), aligned(16)));
 static bool fb_ready = false;
 
 UIC_CODE void ui_ensure_fb(void)
@@ -816,13 +818,23 @@ UIC_CODE static uint32_t flush_diff_run(int32_t y0, int32_t y1, int32_t x0, int3
                                uint16_t *onscreen)
 {
     int32_t w = x1 - x0 + 1;
+    int32_t y;
+    int rc;
     if (w > 96) w = (int32_t)UI_W;
-    if (lcd_blit_rgb565((uint16_t)x0, (uint16_t)y0, (uint16_t)w, (uint16_t)(y1 - y0),
-                        &ui_fb[y0 * UI_W + x0], (uint16_t)UI_W) != 0) {
+    rc = lcd_blit_rgb565((uint16_t)x0, (uint16_t)y0, (uint16_t)w, (uint16_t)(y1 - y0),
+                         &ui_fb[y0 * UI_W + x0], (uint16_t)UI_W);
+    if (rc != 0) {
         push_rows_span_yielding(y0, y1, x0, x1);
+        w = x1 - x0 + 1;   /* panel got the true span, not the widened one */
     }
-    memcpy(&onscreen[y0 * UI_W], &ui_fb[y0 * UI_W],
-           (size_t)(y1 - y0) * UI_W * sizeof(uint16_t));
+    if (x0 + w > (int32_t)UI_W) w = (int32_t)UI_W - x0;
+    /* Mirror only the pushed span: onscreen must match what the panel
+     * received. Copying whole rows moved up to 4x the data for narrow
+     * runs (PSRAM traffic on every frame). */
+    for (y = y0; y < y1; y++) {
+        memcpy(&onscreen[y * UI_W + x0], &ui_fb[y * UI_W + x0],
+               (size_t)w * sizeof(uint16_t));
+    }
     return (uint32_t)(y1 - y0) * (uint32_t)w;
 }
 
@@ -841,11 +853,14 @@ UIC_CODE uint32_t ui_flush_dirty_diff(uint16_t *onscreen)
         const uint16_t *a = &ui_fb[y * UI_W];
         const uint16_t *b = &onscreen[y * UI_W];
         int32_t x, x0 = -1, x1 = -1;
-        for (x = 0; x < (int32_t)UI_W; x++) {
-            if (a[x] != b[x]) {
-                if (x0 < 0) x0 = x;
-                x1 = x;
-            }
+        /* 32-bit compare first (2 pixels per load from PSRAM), the
+         * half-word check only when a word differs. */
+        const uint32_t *aw = (const uint32_t *)(const void *)a;
+        const uint32_t *bw = (const uint32_t *)(const void *)b;
+        for (x = 0; x < (int32_t)(UI_W / 2u); x++) {
+            if (aw[x] == bw[x]) continue;
+            if (a[x * 2] != b[x * 2]) { if (x0 < 0) x0 = x * 2; x1 = x * 2; }
+            if (a[x * 2 + 1] != b[x * 2 + 1]) { if (x0 < 0) x0 = x * 2 + 1; x1 = x * 2 + 1; }
         }
         if (x0 >= 0) {
             if (run_start < 0) {
@@ -1938,6 +1953,10 @@ UIC_CODE static void draw_text_at(int16_t x, int16_t y, uint8_t font_id, const c
                                                 : font_micro[font_index_95(*p)];
             int32_t row;
             int32_t cix;
+            /* Clip range is constant per glyph: hoist it out of the
+             * per-pixel test in the hot loop. */
+            int32_t c0 = (bx0 - cx > 0) ? bx0 - cx : 0;
+            int32_t c1 = (bx1 - cx < glyph_w) ? bx1 - cx : glyph_w;
             for (row = 0; row < glyph_h; row++) {
                 int32_t dy = oy + row;
                 uint16_t *dst_row;
@@ -1945,13 +1964,9 @@ UIC_CODE static void draw_text_at(int16_t x, int16_t y, uint8_t font_id, const c
                     continue;
                 }
                 dst_row = &ui_fb[dy * UI_W];
-                for (cix = 0; cix < glyph_w; cix++) {
-                    int32_t dx = cx + cix;
-                    if (dx < bx0 || dx >= bx1) {
-                        continue;
-                    }
+                for (cix = c0; cix < c1; cix++) {
                     if (((glyph[cix] >> row) & 1u) != 0u) {
-                        dst_row[dx] = col;
+                        dst_row[cx + cix] = col;
                     }
                 }
             }
@@ -1960,6 +1975,9 @@ UIC_CODE static void draw_text_at(int16_t x, int16_t y, uint8_t font_id, const c
                                                 : font_body[font_index_body(*p)];
             int32_t row;
             int32_t cix;
+            /* Same hoist as MICRO: constant clip range per glyph. */
+            int32_t c0 = (bx0 - cx > 0) ? bx0 - cx : 0;
+            int32_t c1 = (bx1 - cx < glyph_w) ? bx1 - cx : glyph_w;
             for (row = 0; row < glyph_h; row++) {
                 int32_t dy = oy + row;
                 uint16_t *dst_row;
@@ -1967,15 +1985,9 @@ UIC_CODE static void draw_text_at(int16_t x, int16_t y, uint8_t font_id, const c
                     continue;
                 }
                 dst_row = &ui_fb[dy * UI_W];
-                for (cix = 0; cix < glyph_w; cix++) {
-                    int32_t dx = cx + cix;
-                    bool on;
-                    if (dx < bx0 || dx >= bx1) {
-                        continue;
-                    }
-                    on = (((glyph[row] >> (5 - cix)) & 1u) != 0u);
-                    if (on) {
-                        dst_row[dx] = col;
+                for (cix = c0; cix < c1; cix++) {
+                    if (((glyph[row] >> (5 - cix)) & 1u) != 0u) {
+                        dst_row[cx + cix] = col;
                     }
                 }
             }

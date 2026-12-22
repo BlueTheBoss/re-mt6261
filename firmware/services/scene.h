@@ -20,6 +20,9 @@ enum {
     SCENE_ALARM, SCENE_ALARM_EDIT, SCENE_AUTH, SCENE_AUTH_IMPORT,
     SCENE_AUTH_DETAIL, SCENE_POMODORO,
     SCENE_DIAG, SCENE_CONTROLS,
+    /* Phase 2 apps on the record store (append-only: ids are stable,
+     * the shell/keymaps key on them). */
+    SCENE_PHONEBOOK, SCENE_NOTES, SCENE_MEDITATION, SCENE_CALEVT,
     SCENE_COUNT
 };
 
@@ -37,7 +40,15 @@ typedef struct {
     void (*draw)(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg);
     void (*key)(ui_key_t key, ui_key_ev_t ev, uint32_t now);
     const char *(*soft)(uint8_t which);
+    /* Optional: return nonzero when the scene has time-driven content
+     * that must repaint without a keypress (running timers, playback
+     * progress, TOTP countdown). Polled by the shell's tick_animating
+     * instead of scene code owning a timer. NULL = static scene. */
+    uint8_t (*animating)(uint32_t now);
 } scene_ops_t;
+
+/* Shared 1 Hz gate for animating() hooks (scene.c). */
+uint8_t scene_anim_second(uint32_t now);
 
 void scene_init(void);
 /* 0 on success; -1 for an invalid id, a duplicate id, or a full table. */

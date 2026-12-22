@@ -1182,9 +1182,16 @@ static void music_enter(uint32_t arg, uint32_t now)
     music_ensure_visible();
 }
 
+/* Playback position/progress repaints once per second while playing. */
+static uint8_t music_animating(uint32_t now)
+{
+    if (!music_is_playing()) return 0u;
+    return scene_anim_second(now);
+}
+
 static const scene_ops_t MUSIC_SCENE = {
     SCENE_MUSIC, "Music", music_enter, NULL,
-    draw_music, key_music, music_soft
+    draw_music, key_music, music_soft, music_animating
 };
 
 const scene_ops_t *app_music_scene(void)

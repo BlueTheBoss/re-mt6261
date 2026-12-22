@@ -17,7 +17,7 @@ Two separate filesystems exist on this device, and conflating them causes most c
 |---|---|---|
 | Controller | MSDC0 @`0xA0130000`, GDMA @`0xA0070000` | SFI SPI-NOR via XIP @`0x10000000` |
 | Format | FAT32 (our reader); stock FS layer via VFILE/FTC/FMT tasks | Custom FTL → logical sectors → FAT12 volume |
-| Current FW | **PIO read: HW-verified**; write path (CMD24 + FAT/dirent) implemented, HW verdict pending. DMA parked. | **Read-only reader complete** (`nor_ftl_read_file`). No writes (NOR program disabled). |
+| Current FW | **PIO + GDMA reads HW-verified**; write path (CMD24 + FAT/dirent) **HW-verified 2026-12-22** on the daily-use card via the `sdwtest` probe (see `docs/HW_PROBES.md` P11 for the two bugs found: `SDC_STA` bit-15 pre-wait mask, post-write programming-busy windows). | **Read-only reader complete** (`nor_ftl_read_file`). No writes (NOR program disabled). |
 | Files UI | Read-only subdir browsing; HEX whole file (u16 page), Reader sliding 4 KiB windows | Not browsable in UI (console only) |
 
 The hardware path is solved and the read side is complete: chain-walking streaming

@@ -19,14 +19,16 @@ static uint32_t key_max(uint16_t key)
     case SET_AUTOLOCK:
     case SET_BATRO:
     case SET_USB:
-    case SET_KEYREP:    return 2u;
+    case SET_KEYREP:
+    case SET_PHONE_MODE: return 2u;
     case SET_DIM:
     case SET_KPDLED:
     case SET_PWRSAVE:
     case SET_SILENT:
     case SET_CLICKS:
     case SET_VIBE:
-    case SET_24H:       return 1u;
+    case SET_24H:
+    case SET_DATE_FMT:  return 1u;
     default:            return 0u;
     }
 }
@@ -51,6 +53,8 @@ static uint32_t get_key(uint16_t key)
     case SET_CLICKS:   return (c->flags & SYS_CFG_FLAG_CLICKS) ? 1u : 0u;
     case SET_VIBE:     return (c->flags & SYS_CFG_FLAG_VIBE) ? 1u : 0u;
     case SET_24H:      return (c->flags & SYS_CFG_FLAG_24H) ? 1u : 0u;
+    case SET_PHONE_MODE: return c->phone_mode;
+    case SET_DATE_FMT:   return c->date_fmt;
     default:           return 0u;
     }
 }
@@ -81,6 +85,8 @@ static void put_key(uint16_t key, uint32_t v)
     case SET_CLICKS:   set_flag(c, SYS_CFG_FLAG_CLICKS, v); break;
     case SET_VIBE:     set_flag(c, SYS_CFG_FLAG_VIBE, v); break;
     case SET_24H:      set_flag(c, SYS_CFG_FLAG_24H, v); break;
+    case SET_PHONE_MODE: c->phone_mode = (uint8_t)v; break;
+    case SET_DATE_FMT:   c->date_fmt = (uint8_t)v; break;
     default:           break;
     }
 }
@@ -109,10 +115,44 @@ bool settings_set(uint16_t key, uint32_t value)
 
 bool settings_last_save_ok(void) { return g_last_save_ok; }
 
+/* FNV-1a truncated to 16 bits: the 32-bit offset basis
+ * (2166136261) and prime (16777619) low halves, 0x9DC5 / 0x0193.
+ * Truncation is exact -- the low 16 bits of each xor/multiply
+ * step depend only on the low 16 bits, matching the low half of
+ * the full 32-bit FNV-1a used elsewhere (hal/nor.c). */
+uint16_t pin_hash_for(const char digits[4])
+{
+    static const char salt[4] = { 'L', 'A', 'V', 'A' };
+    uint16_t h = 0x9DC5u;
+    uint32_t i;
+
+    if (digits == NULL) {
+        return 0u; /* unset sentinel; never a real PIN hash */
+    }
+    for (i = 0u; i < 4u; i++) {
+        h = (uint16_t)((h ^ (uint16_t)(uint8_t)salt[i]) * 403u);
+    }
+    for (i = 0u; i < 4u; i++) {
+        h = (uint16_t)((h ^ (uint16_t)(uint8_t)digits[i]) * 403u);
+    }
+    return (h == 0u) ? 0xFFFFu : h; /* 0 always means unset */
+}
+
+bool pin_matches(const sys_cfg_t *cfg, const char digits[4])
+{
+    if (cfg == NULL || cfg->pin_enabled == 0u) {
+        return true; /* no lock configured: caller skips the prompt */
+    }
+    if (digits == NULL || cfg->pin_hash == 0u) {
+        return false;
+    }
+    return pin_hash_for(digits) == cfg->pin_hash;
+}
+
 static const char *const KEY_NAMES[SET_COUNT] = {
     "bright", "timeout", "theme", "anim", "autolock", "batro", "usb",
     "volume", "keyrep", "dim", "kpdled", "pwr", "silent", "clicks",
-    "vibe", "24h"
+    "vibe", "24h", "phonemode", "datefmt"
 };
 
 const char *settings_key_name(uint16_t key)

@@ -85,6 +85,50 @@ then in Files use Rename on a test file, Save Log, and Delete; in Settings
 run Format SD. PASS = the listing changes as expected and PIO reads still
 work afterwards (`sdsec 0`). `sd_write_sector` is a datasheet
 transcription, so this is the first real verdict.
+- **Result (2026-12-22): PASS on the daily-use card** (no scratch card
+  needed — writes only ever allocate free clusters). Console probe
+  `sdwtest` (create → readback-compare → raw sector write/readback →
+  delete on its own `WRTEST.BIN`) passes every stage; Save Log +
+  alarm/auth/app-order saves share the same `sd_create_file` path.
+  Bugs found & fixed along the way: (1) write pre-wait masked
+  `SDC_STA & 0x8001` — bit 15 is a permanent status bit (live value
+  `0x00008000` at idle), so every write timed out pre-CMD24; busy is
+  bit 0 only. (2) Back-to-back CMD24/CMD17 can time out while the
+  card is still programming past `SDCBUSY` clear — response budget
+  10→100 ms in `sdc_cmd`, whole-sector retry ×3 in `sd_write_sector`,
+  entry busy-wait 250 ms (recovered failures still log `SDW c24 fail`
+  / `SDDMA c17 fail` occasionally; PIO fallback + retry make them
+  harmless). (3) The probe itself crashed the device: its deep call
+  chain on the 1 KB USB task stack overflowed — `sd_file_t`/`sd_slot_t`/
+  `fat_lfn_t` moved to `.psram_bss` statics (USB HWM now 31w spare).
+  Format SD still not exercised on HW (destructive; dispatch is the
+  same sector-write layer now proven).
+
+## P12 — Bluetooth bring-up (session 2026-12-22)
+
+Live findings on `fw_flash_gfh.bin` (hash 41f5586):
+
+- **Power/clock sequence matches stock.** Fernly's gate map (`BT_26M`=0x200,
+  `BT_BUS`=0x2000, `BT_ARM7`=0x8000, `BTIF` CTL2 bit1) matches `btif_init`;
+  stock power fn `0x1032B3B4` (ALICE_2 decomp) does exactly `[0xA0010320]=0xA200`,
+  `[0xA0180804]|=0x44`, counter wait, `[0xA0010328]=2`. Baseline CTL0 `0xFF7E`
+  → post-init `0x5D7E`, TOPSM `0x2244`, BTIF clock on.
+- **TX FIFO never drains → BT core is not executing.** After init, BTIF TX
+  accepts ~2 KB (STATUS `0x0060` → `0x0020` when full) and stays full for
+  60+ s. No byte has ever appeared in RX (STATUS bit0), for HCI Reset
+  (`0C03`), Read BD_ADDR (`1009`), Read Local Name (`0C14`), or the first
+  `FCC4` patch chunk (framing verified against RE2 btaudio A4).
+- **BT-internal memory at `0xF00xxxxx` is not backed.** Stock writes host
+  flags at `[0xF00946E4/46E5/4711]`; our writes there (and at `0xF00AD4C0/600`)
+  read back unstable garbage and do not stick → core bus/power not running.
+- BTIF regs observed post-init: `+0x48=1 +0x4C=3 +0x54=0x40 +0x60=0x5A
+  +0x64=1 +0x68=0x12`; stock code pulses `+0x64` 1→0→(100)→1
+  (`0x1031182A`); manual pulse had no effect on STATUS/RX.
+- Console note: `rd <addr> 4` takes the legacy 32-bit path and can wedge the
+  USB console after heavy SD/BT traffic; use 16-bit reads (`rd <addr> 2`).
+
+**Next step:** find what starts the BT CPU (reset release / power domain /
+ROM boot handshake) before HCI work can continue.
 
 ## What needs the physical device (status)
 

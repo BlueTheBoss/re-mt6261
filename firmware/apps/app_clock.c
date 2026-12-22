@@ -902,17 +902,32 @@ static void clk_enter_pomo(uint32_t arg, uint32_t now)
     g_clk.tab = CLK_TAB_POMO;
 }
 
+/* Redraw polling (shell tick_animating): stopwatch needs every tick
+ * (centiseconds); countdown/pomodoro repaint once per displayed
+ * second. Without this the digits only refresh on keypress. */
+static uint8_t clk_animating(uint32_t now)
+{
+    if (g_clk.sw_running) return 1u;
+    /* Countdown/pomodoro and the clock face (current time) all refresh
+     * at 1 Hz: one cheap frame per second keeps every tab live. */
+    return scene_anim_second(now);
+}
+
 static const scene_ops_t CLK_ALARM_SCENE = {
-    SCENE_ALARM, "Clock", clk_enter_alarm, NULL, clk_draw, clk_key, clk_soft
+    SCENE_ALARM, "Clock", clk_enter_alarm, NULL, clk_draw, clk_key, clk_soft,
+    clk_animating
 };
 static const scene_ops_t CLK_STOP_SCENE = {
-    SCENE_STOPWATCH, "Stopwatch", clk_enter_stop, NULL, clk_draw, clk_key, clk_soft
+    SCENE_STOPWATCH, "Stopwatch", clk_enter_stop, NULL, clk_draw, clk_key, clk_soft,
+    clk_animating
 };
 static const scene_ops_t CLK_TIMER_SCENE = {
-    SCENE_COUNTDOWN, "Countdown", clk_enter_timer, NULL, clk_draw, clk_key, clk_soft
+    SCENE_COUNTDOWN, "Countdown", clk_enter_timer, NULL, clk_draw, clk_key, clk_soft,
+    clk_animating
 };
 static const scene_ops_t CLK_POMO_SCENE = {
-    SCENE_POMODORO, "Pomodoro", clk_enter_pomo, NULL, clk_draw, clk_key, clk_soft
+    SCENE_POMODORO, "Pomodoro", clk_enter_pomo, NULL, clk_draw, clk_key, clk_soft,
+    clk_animating
 };
 
 const scene_ops_t *app_clock_alarm_scene(void)     { return &CLK_ALARM_SCENE; }

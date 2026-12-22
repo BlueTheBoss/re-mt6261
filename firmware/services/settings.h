@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "services/bus.h"
+#include "services/ui_power.h" /* sys_cfg_t, for pin_matches() below */
 
 /* Keyed API over sys_cfg_t (ui_power owns the struct, defaults and the
  * A/B CRC32 NOR persistence). A successful, value-changing set()
@@ -32,6 +33,8 @@ enum {
     SET_CLICKS,     /* 0..1   flag */
     SET_VIBE,       /* 0..1   flag */
     SET_24H,        /* 0..1   flag */
+    SET_PHONE_MODE, /* 0..2   normal/offline/DND */
+    SET_DATE_FMT,   /* 0..1   DMY/MDY */
     SET_COUNT
 };
 
@@ -41,6 +44,18 @@ bool settings_set(uint16_t key, uint32_t value);
 /* Result of the last persistence attempt (NOR writes can be disabled
  * or fail: RAM config stays authoritative, see ui_power.h). */
 bool settings_last_save_ok(void);
+
+/* Lock-PIN helpers (pure; no key -- a PIN is never a settings value).
+ * pin_hash_for() is FNV-1a truncated to 16 bits over "LAVA" plus
+ * the 4 digit chars exactly as given (no digit validation, no NUL
+ * terminator needed), with result 0 mapped to 0xFFFF so 0 in
+ * sys_cfg_t.pin_hash always means "unset". NULL digits yield 0.
+ * pin_matches() returns true when cfg is NULL or the PIN is
+ * disabled -- callers can skip the prompt -- and otherwise
+ * compares pin_hash_for(digits) against cfg->pin_hash (NULL digits
+ * never match an enabled PIN). */
+uint16_t pin_hash_for(const char digits[4]);
+bool pin_matches(const sys_cfg_t *cfg, const char digits[4]);
 
 /* Console (`set` command) name mapping, e.g. SET_THEME <-> "theme". */
 const char *settings_key_name(uint16_t key);

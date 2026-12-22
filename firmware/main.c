@@ -27,6 +27,8 @@
 #include "services/bus.h"
 #include "services/settings.h"
 #include "services/scene.h"
+#include "services/store.h"
+#include "services/img_dec.h"
 #include "apps/apps.h"
 #endif
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
@@ -151,6 +153,32 @@ static uint32_t stack_low_water __attribute__((section(".noinit"), used));
  * `wdt dis` clears enable bit0 (key retained). */
 static uint8_t g_wdt_armed = 0u;
 static uint32_t g_wdt_deadline = 0u;   /* GPT4 ticks */
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+/* Record-store SD backend: whole blob <-> /STORE.DAT in the root
+ * directory (same create-or-replace path as the LOG.TXT flush).
+ * HW smoke (write path on a spare card) is deferred to the final
+ * hardware pass; until then a failed write just leaves the RAM
+ * store authoritative for the session. */
+static int store_sd_read(void *ctx, uint8_t *buf, uint32_t len)
+{
+    sd_file_t ent;
+    int got;
+    (void)ctx;
+    if (!g_sd.mounted || buf == NULL || len == 0u) return -1;
+    if (sd_find_entry(g_sd.root_clus, "STORE.DAT", &ent) != 0) return -1;
+    if (ent.is_dir || ent.size < len) return -1;
+    got = sd_read_clus_range(ent.first_clus, ent.size, 0u, buf, len);
+    return (got == (int)len) ? 0 : -1;
+}
+
+static int store_sd_write(void *ctx, const uint8_t *buf, uint32_t len)
+{
+    (void)ctx;
+    if (!g_sd.mounted || buf == NULL) return -1;
+    return sd_create_file(g_sd.root_clus, "STORE.DAT", buf, len, NULL);
+}
+#endif /* FLASH_BUILD && !RAM_SCHED_TEST: store SD backend */
+
 static void wdt_kick(void) {
     if (g_wdt_armed == 0u) return;
     if ((int32_t)(GPT4_DAT - g_wdt_deadline) < 0) {
@@ -1897,7 +1925,7 @@ static int usb_handle_line_v2(char *line) {
             V2_NEED(3);
             if (!g_sd.mounted) { v2_err(cmd, "NOSD"); return 1; }
             int rc = sd_create_file(0u, tok[2], g_sdput_buf, g_sdput_len, NULL);
-            if (rc != 0) { v2_err(cmd, "FAIL"); return 1; }
+            if (rc != 0) { usb_printf("SDPUT FAIL rc=%d\n", rc); v2_err(cmd, "FAIL"); return 1; }
             usb_printf("SDPUT COMMIT %s len=%u\n", tok[2], (unsigned)g_sdput_len);
             v2_end(cmd, 0);
             return 1;
@@ -1949,6 +1977,96 @@ static int usb_handle_line_v2(char *line) {
                    (unsigned)a, (unsigned)chan, (unsigned)ctrl, drc, prc, match,
                    (unsigned)dfnv, (unsigned)pfnv);
         v2_end(cmd, drc == 0 ? 0 : -1);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("imgbench")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        /* Timed decode of every image the Photos app would list:
+         * per-file ms + format/dimensions exposes whether the cost is
+         * SD reading, inflate/entropy decode, or the scaling loop. */
+        static sd_file_t ifiles[8] __attribute__((section(".psram_bss"), aligned(4)));
+        uint8_t from_photos = 0u;
+        if (!g_sd.mounted) { v2_err(cmd, "NOSD"); return 1; }
+        static uint8_t rbench[4096] __attribute__((section(".psram_bss"), aligned(4)));
+        int n = img_scan_dir(ifiles, 8u, &from_photos);
+        usb_printf("IMGBENCH n=%d from_photos=%u\n", n, (unsigned)from_photos);
+        if (n > 0) {
+            /* Raw SD throughput on the first image: separates read cost
+             * from decode cost when the per-file ms are compared. */
+            uint32_t want = ifiles[0].size;
+            if (want > 256u * 1024u) want = 256u * 1024u;
+            uint32_t t0 = GPT4_DAT;
+            int got = sd_read_clus_range(ifiles[0].first_clus, ifiles[0].size,
+                                         0u, rbench, want < sizeof(rbench) ? want : sizeof(rbench));
+            uint32_t rms = (uint32_t)((GPT4_DAT - t0) / GPT4_TICKS_MS);
+            usb_printf("SDREAD bytes=%d ms=%u kbps=%u\n", got, (unsigned)rms,
+                       (unsigned)(rms ? ((uint32_t)got / rms) : 0u));
+        }
+        /* No decode here: the JPEG chain needs ~430 B of stack and this
+         * handler runs on the USB task (~124 B spare) -- it would fault.
+         * Decode timing is logged by app_photos instead (UI task). */
+        for (int i = 0; i < n && i < 8; i++) {
+            usb_printf("IMG[%d] %s sz=%u clus=%u\n", i, ifiles[i].name,
+                       (unsigned)ifiles[i].size, (unsigned)ifiles[i].first_clus);
+        }
+        v2_end(cmd, 0);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("sdwtest")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        /* Stage-coded SD write probe on a scratch file (WRTEST.BIN):
+         * create(rc -6 = CMD24/chain write) -> readback compare
+         * (match=0 = byte-order/FIFO corruption) -> raw sector
+         * write+readback (isolates CMD24 from FAT/dir layers) ->
+         * delete. Run on a scratch card only. */
+        static uint8_t wpat[512] __attribute__((section(".psram_bss")));
+        static uint8_t wrdb[512] __attribute__((section(".psram_bss")));
+        /* .psram_bss, not stack: this handler runs on the 1 KB USB task
+         * stack and the create/write/log call chain below overflowed it
+         * (device faulted + USB dropped after every sdwtest run). */
+        static sd_file_t ent __attribute__((section(".psram_bss"), aligned(4)));
+        int rc_create, rc_find = -99, rc_readb = -99, match = 0, firstdiff = -1;
+        int rc_raw = -99, rawmatch = 0, rc_del = -99;
+        uint32_t i;
+        if (!g_sd.mounted) { v2_err(cmd, "NOSD"); return 1; }
+        for (i = 0u; i < 512u; i++) wpat[i] = (uint8_t)(i * 7u + 3u);
+        rc_create = sd_create_file(0u, "WRTEST.BIN", wpat, 512u, NULL);
+        if (rc_create == 0) {
+            rc_find = sd_find_entry(g_sd.root_clus, "WRTEST.BIN", &ent);
+            if (rc_find == 0) {
+                rc_readb = sd_read_clus_range(ent.first_clus, ent.size, 0u, wrdb, 512u);
+                if (rc_readb == 512) {
+                    match = 1;
+                    for (i = 0u; i < 512u; i++) {
+                        if (wrdb[i] != wpat[i]) { match = 0; firstdiff = (int)i; break; }
+                    }
+                }
+                /* raw sector layer: rewrite sector 0 of the file inverted */
+                {
+                    uint32_t lba = g_sd.data_lba +
+                        (ent.first_clus - 2u) * g_sd.sec_per_clus;
+                    for (i = 0u; i < 512u; i++) wpat[i] = (uint8_t)(wpat[i] ^ 0xFFu);
+                    rc_raw = sd_write_sector(lba, wpat);
+                    if (rc_raw == 0 && sd_read_sector(lba, wrdb) == 0) {
+                        rawmatch = 1;
+                        for (i = 0u; i < 512u; i++) {
+                            if (wrdb[i] != wpat[i]) { rawmatch = 0; break; }
+                        }
+                    }
+                }
+                rc_del = sd_delete_file(&ent);
+            }
+        }
+        usb_printf("SDWTEST create=%d find=%d read=%d match=%d diff=%d raw=%d rawmatch=%d del=%d\n",
+                   rc_create, rc_find, rc_readb, match, firstdiff,
+                   rc_raw, rawmatch, rc_del);
+        v2_end(cmd, (rc_create == 0 && match && rc_raw == 0 && rawmatch && rc_del == 0) ? 0 : -1);
 #else
         v2_err(cmd, "UNAVAIL");
 #endif
@@ -2932,6 +3050,9 @@ static void handle_usb_cmd(void) {
 
 
 int main(void) {
+    /* Boot-time stamp (GPT4, 26 MHz): logged once the homescreen is up
+     * so any future boot optimization is measured, not guessed. */
+    uint32_t boot_t0 = GPT4_DAT;
     /* Preserve previous-boot diagnostics for the next boot's USB
      * `i` diag (PSTG/PRUN fields), then reset. */
     g_prev_stage = dbg_stage;
@@ -2969,6 +3090,37 @@ int main(void) {
     dbg_stage = 1u;
     dbg_run_mask = 0u;
     dbg_create_mask = 0u;
+
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+    /* Re-enable the MT6261 AHB cache for the XIP flash window only.
+     * start.S turns the cache off early (DMA coherence); the background
+     * map stays uncached, so SRAM/PSRAM DMA buffers and peripheral
+     * registers are unaffected -- only instruction/data fetches from
+     * NOR flash are cached. Region attributes (0x180) are copied from
+     * the EXT bootloader's own cached flash region (dump.bin
+     * 0x10005F76: MPU attr byte + cacheable flag), and the master-enable
+     * bits (0xD) mirror the BROM's enable sequence (brom 0xFFF00402).
+     * SFI flash writes invalidate the cache (hal/nor.c). */
+    MPU_RSTART(1) = 0x10000000u | 0x180u;
+    MPU_REND(1)   = 0x10200000u;
+    CACHE_EN     |= (1u << 1);
+    /* Region 2: the framebuffer set (ui_fb/snapshot/onscreen mirror from
+     * .psram_fb, exactly 4 KB-aligned and CPU-only -- no DMA ever touches
+     * it), so drawing writes and the diff scan hit the cache. */
+    {
+        extern uint32_t _psram_fb_start[] __attribute__((weak));
+        extern uint32_t _psram_fb_end[] __attribute__((weak));
+        if (_psram_fb_start != 0 && _psram_fb_end != 0 &&
+            (uint32_t)(uintptr_t)_psram_fb_end >
+                (uint32_t)(uintptr_t)_psram_fb_start) {
+            MPU_RSTART(2) = (uint32_t)(uintptr_t)_psram_fb_start | 0x180u;
+            MPU_REND(2)   = (uint32_t)(uintptr_t)_psram_fb_end;
+            CACHE_EN     |= (1u << 2);
+        }
+    }
+    CACHE_OP      = 3u;        /* invalidate all lines */
+    CACHE_CON    |= 0x0Du;     /* cache + MPU master enable */
+#endif
 
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
     /* SVC main-stack watermark: pattern-fill the free region below
@@ -3118,6 +3270,8 @@ int main(void) {
     bus_init();     /* static message bus + service registry */
     scene_init();   /* scene/app registry */
     apps_register_all(); /* app manifest: apps/ register their scenes */
+    store_set_backend(store_sd_read, store_sd_write, NULL);
+    (void)store_init();  /* /STORE.DAT load; empty store when absent */
     ui_app_init();  /* also registers the shell service on the bus */
     /* The crash record cleared itself in main(); a retained OS-log ring
      * from the crashed boot is still in .noinit -- flush it once. */
@@ -3128,6 +3282,7 @@ int main(void) {
         os_log("SVC", "service init failures at boot");
     }
     usb_service();
+    os_log("BOOT", "up %u ms", (unsigned)((GPT4_DAT - boot_t0) / GPT4_TICKS_MS));
 #endif
     dbg_stage = 3u;
     boot_usb_log("homescreen");
