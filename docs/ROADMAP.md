@@ -85,7 +85,7 @@ Unblocks every later phone feature and retires the 11.1k-line `ui_shell.c` maint
    - **Settings format v2:** ✅ `SYS_CFG_VERSION` 2 with v1→v2 migration on load (`cfg_migrate_v1`, migrated devices get `onboarded=1`); new fields phone_mode/date_fmt/onboarded/pin. **Timezone** (RTC_SPAR0) pre-existing; **date format** DMY/MDY ✅ (Home applies it); per-app sound selection ✗ deferred; colour/pixel test = existing Diagnostics/LAB screens (partial); **factory reset** ✅ extended to wipe the record store too.
    - **First-run onboarding:** ✅ minimal — fresh configs boot into Settings with a FIRST SETUP toast; SYSTEM › Finish Setup persists `onboarded=1`.
    - **i18n prep:** ✗ deferred (no string-ID table yet).
-4. **Power & update safety:** ⏳ mostly HW/tooling-deferred — off-charge boot flow pre-existing (charge-done bit still to hunt on HW); vote-based CPU governor ✗ (needs idle measurement); on-device SD update w/ boot-counter fallback ✗ (flasher-side work); framed USB protocol ✗ (line console + `uidump`/`set` exist today).
+4. **Power & update safety:** ⏳ mostly HW/tooling-deferred — off-charge boot flow pre-existing (charge-done bit still to hunt on HW); vote-based CPU governor ✗ (needs idle measurement); on-device firmware update ✅ (USB self-update: upload → NOR slot rewrite → verify → reset, HW-verified; see HW_PROBES P15) and freeze auto-reboot ✅ (tick-ISR detector → WDT_SWRST, HW-verified; P16); framed USB protocol ✗ (line console + `uidump`/`set` exist today).
 
 **cfg v2 migration note:** existing devices' v1 NOR slots migrate in RAM and are rewritten as v2 on the next settings save; verify `settings` persistence + PIN lock/unlock on hardware in the final pass.
 
@@ -103,3 +103,14 @@ MuditaOS's AT-command layer does **not** apply (MT6261 modem is on-chip):
 3. **Connect existing `services/lapdm.c` L2** → RR / MM / CC / SMS state machines.
 4. **Telephony UI (on Phase 1 bus + Phase 2 record store):** voice calls (dial/answer/hangup/DTMF/mute/speaker/popups), call log, threaded SMS (GSM 7-bit + UCS2), USSD/MMI, emergency/lock policy table.
 *(Note: stock has no GPRS/TCP/IP/WAP tasks — packet data would be a separate effort.)*
+
+### Phase 5 — 2G Internet / GPRS Data *(After Phase 4 registers; packet data rides on the same L1/RR)*
+Internet over 2G = GPRS attach + PDP context + an IP stack on top of the Phase 4 radio stack. Each step below is only worth starting once the previous one is verified on hardware.
+1. **Capability audit first (no HW):** confirm what the stock images actually ship. Search `dump.bin`, ALICE_2 and secmain for GPRS SM/LLC/RLC, SNDCP, PPP, TCP/IP and WAP tasks, strings and state machines (Phase 4's closing note says none are present). If that holds, steps 3–5 are a modem-protocol implementation rather than integration, and this phase must be re-scoped with that cost on the table before any code is written.
+2. **SIM data + APN config:** read the SIM's PDP/APN records through the Phase 4 SIM driver; store APN/user/password in the Phase 2 record store; Settings › Network UI to edit them.
+3. **GPRS attach (GMM):** attach request, routing-area update and P-TMSI persistence over the Phase 4 RR path; signal/registration status extended in the status bar.
+4. **PDP activation (SM):** activate the configured context, capture the assigned IP address, DNS servers and MTU from the network.
+5. **Data plane:** LLC → RLC/MAC → L1 block scheduling on the on-chip modem (SNDCP transparent mode, no compression); confirm with a data echo before any IP work.
+6. **TCP/IP stack:** minimal IPv4/ICMP/UDP/TCP + DNS resolver (or vendored lwIP if PSRAM budget allows), exposed as an `inet` service on the Phase 1 bus.
+7. **First consumers:** NTP time sync (replaces the USB `timesync` dependency), an HTTP GET app (Files › Download), and ping/traceroute rows in Diagnostics.
+8. **Verification ladder (console probes like `auddsp`/`sdwtest`):** registered → attached → PDP up → ping a public IP → DNS resolve → HTTP 200 → NTP offset < 1 s. Each stage gets its own probe command so a failure is localized, not guessed.

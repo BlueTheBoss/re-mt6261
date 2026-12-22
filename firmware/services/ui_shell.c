@@ -9236,16 +9236,22 @@ static void draw_lock_overlay(uint32_t now, const ui_theme_t *th)
     /* Unlock progress: same source as before -- ui_input_held_ms(
      * KEY_STAR) against the 700 ms hold that tick_lock (the
      * g_lock_tracked gate) unlocks on -- drawn as the mock's four
-     * centred segments, filled only while held. */
-    if (g_lock_star_armed && ui_input_is_held(KEY_STAR)) {
-        uint32_t held = ui_input_held_ms(KEY_STAR, now);
-        filled4 = (held >= 700u) ? 4u : (uint8_t)((held * 4u) / 700u);
-    }
-    seg_x = (int16_t)((UI_W - 40) / 2);
-    ui_draw_seg_bar(seg_x, 116, 40, 4, filled4, 4u, th->accent, th->border);
+     * centred segments, filled only while held. With a lock PIN set the
+     * hold cannot unlock (tick_lock gates it), so no progress and the
+     * hint asks for the PIN instead. */
+    if (cfg != NULL && cfg->pin_enabled) {
+        txt_cx(64, 126, FONT_MICRO, "ENTER PIN", th->muted, 100);
+    } else {
+        if (g_lock_star_armed && ui_input_is_held(KEY_STAR)) {
+            uint32_t held = ui_input_held_ms(KEY_STAR, now);
+            filled4 = (held >= 700u) ? 4u : (uint8_t)((held * 4u) / 700u);
+        }
+        seg_x = (int16_t)((UI_W - 40) / 2);
+        ui_draw_seg_bar(seg_x, 116, 40, 4, filled4, 4u, th->accent, th->border);
 
-    /* Functional unlock affordance (kept verbatim). */
-    txt_cx(64, 126, FONT_MICRO, "HOLD * TO UNLOCK", th->muted, 100);
+        /* Functional unlock affordance (kept verbatim). */
+        txt_cx(64, 126, FONT_MICRO, "HOLD * TO UNLOCK", th->muted, 100);
+    }
 }
 
 static void draw_charge_screen(uint32_t now, const ui_theme_t *th)
@@ -11137,7 +11143,11 @@ static void tick_lock(uint32_t now)
         g_redraw = 1u;
     }
     if (!ui_input_is_held(KEY_STAR)) g_lock_star_armed = 1u;
+    /* The star hold is the PIN-less unlock affordance. With a lock PIN
+     * set the PIN pad (digits + hash compare in the key handler) is the
+     * only way in, so the hold must not bypass it. */
     if (g_lock_star_armed && ui_input_is_held(KEY_STAR) &&
+        (ui_cfg() == NULL || !ui_cfg()->pin_enabled) &&
         ui_input_held_ms(KEY_STAR, now) >= 700u) {
         ui_power_set_locked(false);
         g_lock_tracked = 0u;

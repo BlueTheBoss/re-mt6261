@@ -1672,6 +1672,14 @@ static int usb_handle_line_v2(char *line) {
         v2_err(cmd, "BADARG");
         return 1;
     }
+    if (V2_IS("hangtest")) {
+        /* Deliberately wedge this task with IRQs on: the tick ISR's
+         * no-task-progress detector must reboot the phone (~20 s).
+         * If it does not, pull the battery. */
+        usb_printf("HANGTEST spin (auto-reset expected in ~20s)\n");
+        usb_flush();
+        for (;;) { }
+    }
     if (V2_IS("ktest")) {
         static uint8_t ktest_ran = 0u;
         uint32_t fails;

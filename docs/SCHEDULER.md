@@ -151,8 +151,16 @@ noted during the hunt, still worth knowing:
   2000 ms, USB 15000 ms; HB/UI raised after HW showed cooperative
   paint latency false-tripping the tighter values). Latches per episode, cleared by next loop
   begin. Inspect: `wd` console command (total + last trip) and the
-  per-task `wd=` field in `tasks`. No reset action yet - the HW WDT
-  is armed only deliberately via console (below).
+  per-task `wd=` field in `tasks`.
+- **Freeze auto-reboot (2026-12-22, HW-verified)**: when *no* task has
+  looped for 20 s (minimum loop-mark age across all tasks), the tick
+  ISR writes `WDT_SWRST = 0x1209` and the phone reboots itself. A
+  cooperative scheduler cannot run a recovery task while one task
+  spins, but the tick ISR still runs, so the check lives there. Test:
+  `hangtest` deliberately wedges the USB task - the phone resets ~20 s
+  after the freeze and re-enumerates ~15 s later. IRQ-off hangs are
+  not covered (the ISR cannot run); the self-update path kicks the HW
+  WDT inside its own loops instead.
 - **Binary semaphore + queue** (`tasks.c`, blocking with timeout;
   `semaphore.c`/`queue.c` are documentation TUs): waiters join the
   wait list via `xEventListItem` and the delayed list with their
@@ -171,7 +179,11 @@ noted during the hunt, still worth knowing:
   <hold_ms>` (LENGTH=(code<<5)|8, MODE key 0x2200+enable; USB loop
   kicks until the hold deadline, then stops and the part resets -
   period is measured from host wall-clock), `wdt dis`. Disarmed by
-  default until the period is verified.
+  default. Measured 2026-12-22 on HW: `code=255` reset the part after
+  roughly a minute, but `code=32` froze the phone instead of resetting
+  it, and the WDT state survives the warm reset - recovery on this
+  phone is removing the battery (holding power does not reset it).
+  The HW WDT is therefore not used for the auto-reboot above.
 - **Task-return stub**: `vTaskExitStub` now delays 5 s per pass
   instead of bare-spinning (a bare spin starves a cooperative
   scheduler).

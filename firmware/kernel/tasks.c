@@ -329,16 +329,19 @@ BaseType_t xTaskIncrementTick(void) {
     BaseType_t xSwitchRequired = pdFALSE;
     xTickCount++;
 #ifndef RAM_SCHED_TEST
-    /* Per-task watchdog (record-only): trip if loop-mark age exceeds
-     * budget*1.5. Checked here (200 Hz ISR + spin fallback both call
-     * this). Latches per episode; TASK_LOOP_BEGIN clears on progress. */
+    /* Per-task watchdog (record-only) + freeze auto-reboot: trip if
+     * loop-mark age exceeds budget*1.5. Checked here (200 Hz ISR +
+     * spin fallback both call this). Latches per episode;
+     * TASK_LOOP_BEGIN clears on progress. */
     {
         uint32_t now = GPT4_DAT;
+        uint32_t min_age = 0xFFFFFFFFu;
         for (uint8_t wi = 0u; wi < ucRegistryCount; wi++) {
             tskTCB *t = apxRegistry[wi];
-            if (t->ulLoopBudgetGPT4 != 0u && t->ulLastLoopGPT4 != 0u &&
-                t->ulWDTripped == 0u) {
-                uint32_t age = (uint32_t)(now - t->ulLastLoopGPT4);
+            if (t->ulLastLoopGPT4 == 0u) continue; /* never ran yet */
+            uint32_t age = (uint32_t)(now - t->ulLastLoopGPT4);
+            if (age < min_age) min_age = age;
+            if (t->ulLoopBudgetGPT4 != 0u && t->ulWDTripped == 0u) {
                 if (age > t->ulLoopBudgetGPT4 + (t->ulLoopBudgetGPT4 / 2u)) {
                     t->ulWDTripped = 1u;
                     t->ulWDTripCount++;
@@ -349,6 +352,16 @@ BaseType_t xTaskIncrementTick(void) {
                     wd_health.tcb = t;
                 }
             }
+        }
+        /* Freeze auto-reboot: the scheduler is cooperative, so one
+         * spinning or deadlocked task starves every other task and no
+         * loop mark moves - but this ISR still runs (IRQs on), so the
+         * reset is issued from here. 20 s is well above the longest
+         * legitimate non-yielding operation (largest budget is 15 s).
+         * IRQ-off hangs are not covered (ISR cannot run); the update
+         * path kicks the HW WDT itself instead. */
+        if (min_age != 0xFFFFFFFFu && min_age > (20000u * GPT4_TICKS_MS)) {
+            WDT_SWRST = WDT_SWRST_KEY;
         }
     }
 #endif

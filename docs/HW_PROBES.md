@@ -261,6 +261,22 @@ ROM boot handshake) before HCI work can continue.
 - Recovery if an update ever fails: `lava_flasher.py` `[5]` (flash
   `fw_flash_gfh.bin`) or `[7]` (full stock restore) over BROM.
 
+## P16 — Freeze auto-reboot (session 2026-12-22) — WORKING
+
+- Tick-ISR detector (`xTaskIncrementTick`): when no task's loop mark has
+  moved for 20 s, write `WDT_SWRST = 0x1209` → hardware reset. Catches
+  cooperative-scheduler freezes (a spinning/deadlocked task starves all
+  tasks but not interrupts).
+- **HW verified** (`hangtest`, which deliberately wedges the USB task):
+  uptime 53 s before → host loses the device → reconnects at wall
+  +36 s with uptime 16 s. The phone recovers itself; no battery pull.
+- Not covered: hangs with IRQs disabled (ISR cannot run) - the
+  self-update path kicks the HW WDT inside its own loops instead.
+- HW WDT measurement (`wdt arm`) is parked: `code=255` reset after
+  ~1 min, `code=32` froze the phone instead, state survives warm reset.
+  Recovery on this phone = remove the battery (holding power does not
+  reset it).
+
 ## What needs the physical device (status)
 
 - **Next HW session:** SD CMD17 retest (`sd` console command with
