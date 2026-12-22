@@ -267,6 +267,10 @@ images; needs BT-core-level documentation or a stock bus capture.
   varying immediates (group start word index): 0:70EF11, 5:71EF19,
   18:71EF19, 23:70EF11, 28:70EF19, 33:71EF11, 54:70EE19, 59:71EE19,
   64:70EF10 - candidate opcode/operand fields are bits 20 and 3:0.
+  The kernel prologue pattern does NOT recur in the 5285-word selector-5
+  firmware (0 matches), so it is not a generic function marker; the most
+  common high bytes across the corpus are 0xD0 (422x) and 0x90 (421x),
+  consistent with common opcode classes.
 - **No DDID_PCM(=31) load path exists** (2026-12-23, full sweep of the
   plaintext primary + pointer scans): dispatch A handles 0xFF/5/7/0x18/0x19
   and 0x1771-0x1773, dispatch B handles 5/7/30/0x1771-0x1773; the five
