@@ -229,6 +229,17 @@ ROM boot handshake) before HCI work can continue.
   only changes are mirrored random blocks and single-bit drifts in
   `0x82207Fxx`, i.e. unstable/aliased memory, not firmware init. The
   loaded firmware does not initialize anything visible in DPRAM.
+- **DSP-side mailbox search** (2026-12-23): the mailbox addresses
+  (`0x82207E6C/6E/70`, `0x7C40/58/5A`, `0x7CF4`, `0x7E50` as DSP word
+  offsets `0x3F36/3F30/3E7A/3E20/3E2C/3E2D/3F28`) appear as literals in
+  NONE of the loaded segments (0xFF, 0x18, sel5 bank 4/6/3) - the
+  firmware references the mailbox indirectly or the init is elsewhere.
+- **BT TX-drain probe** (2026-12-23): 20 x 12 B HCI writes all return
+  `rc=0` with TX-ready staying set (the interface accepts 240 B without
+  backpressure) while `rxtot=0` - the BT core consumes/accepts traffic
+  but never responds. Stock's DMA ring pair (ids `0x55CB/0x55CC`,
+  cap 132) is not replicated in our polled transport; that ring may be
+  what the core's ROM waits for.
 - **Geometry pre-load tried**: poking off/len/bank (`0x82207E6C/6E/70`)
   before the boot makes `auddsp` report `geom=1`, but the DSP still does
   not consume samples; command bits `0x82207C58/5A` stay latched and are
