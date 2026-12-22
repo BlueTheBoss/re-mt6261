@@ -256,6 +256,14 @@ images; needs BT-core-level documentation or a stock bus capture.
   only changes are mirrored random blocks and single-bit drifts in
   `0x82207Fxx`, i.e. unstable/aliased memory, not firmware init. The
   loaded firmware does not initialize anything visible in DPRAM.
+- **DSP ISA first structure pass** (2026-12-23): the 69-word kernel
+  segment repeats a 5-word block 9 times -
+  `90D707 54EE19 <7xExYY> 54EF18 73E714` - where only the third word
+  varies (`70EF11/71EF19/70EE19/71EF11/70EF10/...`), i.e. a repeated
+  prologue with immediate operands. Mid-segment data-like words
+  (`8A9CB0`, `C138B4`, `D0E735`, ...) suggest mixed code/data. Full
+  ISA decode (opcode fields, operand encoding) needs a dedicated
+  session; no public MT6261 DSP ISA documentation exists.
 - **No DDID_PCM(=31) load path exists** (2026-12-23, full sweep of the
   plaintext primary + pointer scans): dispatch A handles 0xFF/5/7/0x18/0x19
   and 0x1771-0x1773, dispatch B handles 5/7/30/0x1771-0x1773; the five
