@@ -224,6 +224,15 @@ ROM boot handshake) before HCI work can continue.
   (`0x82207DF4/F8=0x5F`, `0x82207CAA=0x0E`, `0x82207AEC=0x8000`,
   `0x82207B14=0x8000`, `0x82CA000C |= 0x70`); replaying the remaining
   ones by hand did not wake the mailbox either.
+- **DSP-execution check** (2026-12-23): `dspprobe 5` (cold boot, hash-scan
+  bank 0, selector-5 boot, diff) shows no DSP-written mailbox words - the
+  only changes are mirrored random blocks and single-bit drifts in
+  `0x82207Fxx`, i.e. unstable/aliased memory, not firmware init. The
+  loaded firmware does not initialize anything visible in DPRAM.
+- **Geometry pre-load tried**: poking off/len/bank (`0x82207E6C/6E/70`)
+  before the boot makes `auddsp` report `geom=1`, but the DSP still does
+  not consume samples; command bits `0x82207C58/5A` stay latched and are
+  never acked.
 - **Selector 7 also tried** (2026-12-23): the loader path for selector 7
   (bank 4 @ `0x460` main firmware, bank 3 @ `0x400` table) was decoded and
   loaded the same way. The mailbox still stays zero and `audsine` stays
