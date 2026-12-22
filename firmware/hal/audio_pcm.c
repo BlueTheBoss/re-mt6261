@@ -2,6 +2,7 @@
 #include "hal/audio.h"
 #include "hal/audio_pcm.h"
 #include "hal/dsp_patch_data.h"
+#include "hal/dsp_island_data.h"
 
 void *memset(void *dst, int v, size_t n);
 
@@ -668,6 +669,15 @@ int audio_pcm_dsp_boot_handshake(uint16_t mode) {
     for (spins = 0u; spins < 0x20000u; spins++) {
         if (pcm_read16(DSP_MBOX_BOOT_FLAG) == 0x8888u) {
             pcm_write16(DSP_MBOX_BOOT_FLAG, 0u);
+            /* Stock island loader (primary 0x1005B8A0) always expands
+             * selectors 0xFF and 0x18 into DSP bank 4 before the
+             * caller's selector: {dest_off, src_flash, len} descriptors
+             * from its resource tables, type-4 expanded (3 src bytes ->
+             * one 24-bit BE DSP word). */
+            audio_pcm_dsp_write_pm24(4u, 0x400u, dsp_sel_ff,
+                                     (uint32_t)sizeof(dsp_sel_ff));
+            audio_pcm_dsp_write_pm24(4u, 0x460u, dsp_sel_18,
+                                     (uint32_t)sizeof(dsp_sel_18));
             audio_pcm_dsp_write_pm24(4u, DSP_ISLAND_C03_OFF,
                                      dsp_island_c03_pm24,
                                      (uint32_t)sizeof(dsp_island_c03_pm24));
