@@ -396,9 +396,29 @@ images; needs BT-core-level documentation or a stock bus capture.
     opcode for the memory-op family; other families pack registers there.
   - DSP core is MediaTek-proprietary (Tech Brief: "single digital signal
     processor core"); no public ISA documentation exists.
+- **PCM start protocol found in stock PcmSink** (2026-12-23, secmain
+  Thumb): the AP accesses DSP_PCM_CTRL as `0x82207E00+0xC` (computed -
+  hence 0 literal hits). Start (`0xF03038CE`): write CTRL=1 (INIT),
+  poll until CTRL==8 (RUNNING), then set the ring read pointer at
+  `0x82207E10`. Service (`0xF030363C`): if CTRL==2 (READY) the AP reads
+  the W/R pointers (+0xE/+0x10), clears them and writes CTRL=4
+  (START). Stop (`0xF030394E`): CTRL=0, wait for 0, force 0x40 (ABORT)
+  if still 8. Boot init (`0xF026B940`) preloads the `0x82207E60+0xC`
+  flags (|= 0x10/0x20/0x40).
+- **Big DSP modules decoded** (2026-12-23, Unicorn resource decoder):
+  stock selectors 0x1771/0x1772/0x1773 = 24990/25638/9825 B, all loaded
+  at DSP address 0x460 bank 4 (descriptor word0 = DSP address; verified
+  against selector 0x19 = 0xC00). sel 0x1771 references the PCM R-ptr
+  mailbox (`243F07` word 7009). `auddsp 6001` support added.
+- **HW result with 0x1771 loaded**: DSP boot handshake OK, but mailbox
+  still all zero and CTRL stays 1 after the AP writes it (the DSP never
+  transitions 1 -> 2 -> 8). So even the largest stock DSP image does
+  not start the PCM service from the AP-visible state; the remaining
+  gate is DSP-internal (or an IPC interrupt the AP must raise).
 - **Next step:** classify opcodes into families (address-carrying vs
   register-field), starting from the two 0x3F06 sites in sel7 and the
-  confirmed DSP handshake write `FB 3A00` (word 592 of sel7 bank 3).
+  confirmed DSP handshake write `FB 3A00` (word 592 of sel7 bank 3);
+  find the IPC interrupt the AP uses to wake the DSP service.
 
 ## P15 — Firmware self-update over USB (session 2026-12-22) — WORKING
 

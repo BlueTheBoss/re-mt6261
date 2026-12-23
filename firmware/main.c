@@ -2875,7 +2875,7 @@ static int usb_handle_line_v2(char *line) {
                 rc = audio_pcm_dsp_cold_boot();
             } else {
                 uint32_t mode = 0u;
-                if (!v2_parse_dec(tok[1], tlen[1], &mode) || mode > 30u) { v2_err(cmd, "BADARG"); return 1; }
+                if (!v2_parse_dec(tok[1], tlen[1], &mode) || mode > 0x1773u) { v2_err(cmd, "BADARG"); return 1; }
                 if (!audio_pcm_dsp_is_booted()) (void)audio_pcm_dsp_cold_boot();
                 rc = audio_pcm_dsp_boot_handshake((uint16_t)mode);
             }

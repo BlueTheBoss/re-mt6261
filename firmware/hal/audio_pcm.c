@@ -691,7 +691,10 @@ int audio_pcm_dsp_boot_handshake(uint16_t mode) {
             audio_pcm_dsp_write_pm24(4u, DSP_ISLAND_C02_OFF,
                                      dsp_island_c02_pm24,
                                      (uint32_t)sizeof(dsp_island_c02_pm24));
-            if ((mode & 0x0Fu) == 5u) {
+            if (mode == 0x1771u) {
+                audio_pcm_dsp_write_pm24(4u, 0x460u, dsp_sel1771_b4,
+                                         (uint32_t)sizeof(dsp_sel1771_b4));
+            } else if ((mode & 0x0Fu) == 5u) {
                 audio_pcm_dsp_write_pm24(4u, 0xC00u, dsp_sel5_b4,
                                          (uint32_t)sizeof(dsp_sel5_b4));
                 audio_pcm_dsp_write_dm16(6u, 0x1400u, dsp_sel5_b6,
