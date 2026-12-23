@@ -327,6 +327,33 @@ silent ⇒ DSP load path (§4 loader + possibly residual blob) must be replicate
   same words and `0x82207DCA`. Porting that sequence (with its mailbox setup)
   is the next step, not more firmware-segment loading.
 
+**Update 2026-12-23 (DSP core identified + mailbox protocol located):**
+
+- The DSP core is **ADSP-21xx-compatible** (Analog Devices ADSP-2100 family):
+  24-bit instructions, 14-bit address spaces (matching the 16K-word DPRAM).
+  Verified against the public ADSP-2100 opcode tables and MAME's adsp2100
+  core: Type-3 DM ops (`addr = bits[17:4]`, register group `bits[19:18]`,
+  direction bit 20) cluster in real memory regions, and jump/call candidates
+  (top byte 0x18-0x1F) hit in-range targets with repeated destinations and
+  varying condition codes. Disassembler: `tools/adsp_dasm.py`.
+- The real AP<->DSP mailbox is the shared command/status nibble set at
+  `0x82207C58/5A` (+`0x4A`, `0xDCA`); `0x82207E0C` (PCM_CTRL) is DSP-internal
+  and only ever touched by the AP through computed addressing
+  (`0x82207E00 + 0xC`). AP writes INIT(1) -> the DSP must report RUNNING(8);
+  service on READY(2) consumes the W/R pointers and sets START(4); stop is
+  IDLE(0)/ABORT(0x40).
+- Our driver now implements that handshake (`audstart`/`audstop`) and the
+  SDK's FLEXI ctrl write (`0x82207CC8 |= 5`). HW: the DSP still never leaves
+  INIT, with any stock module loaded (5/7/25/0x1771/0x18/0xFF), any ring
+  geometry and any mailbox command. The SDK's own `PcmSink.c` confirms the
+  `Initialized` gate bit is DSP-authored, i.e. the DSP audio task itself
+  never runs.
+- DSP module identities (SDK `dsp_ram.lib`): 0xFF = Header_Kernal @0x400,
+  0x18 = Audio_Header @0x460, sel7 = TCH @0x460, 30 = VSG @0x3F00;
+  DDID map in `SDK_SOURCES.md`.
+- TDMA was started on HW (`0x83000018=1`, GSM frame geometry) as a
+  scheduler-clock hypothesis - the DSP PCM task still does not start.
+
 ---
 
 ## 8. Implementation specification — how to completely fix audio
