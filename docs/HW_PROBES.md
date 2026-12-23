@@ -348,10 +348,30 @@ images; needs BT-core-level documentation or a stock bus capture.
     stack (fm_on veneers 0xF035FC1E, 0xF0307FD6/FEC, 0xF03059E8,
     0xF027D42C/D394), which is proprietary. Console: `fmtune <freq100k>`,
     `fmseek <n>` (stock scan loop, fills {rssi,chan,raw} per sample).
-- **Next step:** reverse the AP-side `PcmSink` start sequence in
-  secmain (ring geometry in ctx `0xF00AC94C` +0/+0xA/+0xC, command
-  bits at `0x82207C58/5A`, status nibbles read back) and port it,
-  then drive the sink with a sine and listen.
+- **AP-side mailbox protocol located** (2026-12-23, secmain `PcmSink`
+  cluster): the AP never touches `0x82207E0C/6C` (0 occurrences) -
+  those are DSP-internal. The AP<->DSP handshake words are shared
+  command/status nibbles:
+  - `0x82207C58`/`0x82207C5A` (status fn `0xF02CD5D4` reads
+    `0x82207C40+0x18/0x1A`; poke fn `0xF02CD60C` writes them),
+    `0x82207DCA` (poke/set path), status bits[7:4] at `0x82207C4A`.
+  - Poke semantics (`0xF02CD60C`): for 0x58/5A, set = keep upper 12
+    bits | `0x0101`, clear = `& 0xFEF0`; for 0xDCA, `(v&~0xF0)+0x10`
+    or `&~0xF0` (low/high nibble by arg).
+  - Wrappers: `0xF02EC672/67E` status, `0xF02EC6CC/6DA` poke; the
+    sequence callers are `0xF02CD390` (stop: status 0/2 then pokes 0),
+    `0xF02BFE3E`, `0xF02C6BE6` (open: pokes 1 then expects status 2).
+- **HW result of the mailbox test** (2026-12-23): after `auddsp 0` the
+  DSP publishes real values: `0x82207C50..56 = 2E80 2F20 2FC0 3100`
+  (stable, also after `auddsp 5`). Writing the stock command nibbles
+  (`wr 82207C58 2 0101`, `wr 82207C5A 2 0101`) leaves them unchanged
+  for seconds - the DSP never consumes or acks them, never publishes
+  ring geometry at `0x82207E6C`, and `0x82207E0C` stays 0. So the DSP
+  main loop runs (handshake 0x5555 works) but its PCM service is not
+  started by any mailbox command we can send; the service gate lives
+  in DSP firmware we cannot decode yet.
+- **Next step:** decode the DSP firmware's mailbox service loop (ISA
+  work) or find the DSP-side task-start doorbell in DSP code.
 
 ## P15 — Firmware self-update over USB (session 2026-12-22) — WORKING
 
