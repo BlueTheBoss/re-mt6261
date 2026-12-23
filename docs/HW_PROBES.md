@@ -417,10 +417,11 @@ images; needs BT-core-level documentation or a stock bus capture.
   gate is DSP-internal (or an IPC interrupt the AP must raise).
 - **Geometry + CTRL together still ignored** (2026-12-23): ring preload
   `0x82207E6C/6E/70 = 1000/0400/0000` reads back correctly, then
-  `PCM_CTRL=1` stays 1 (no 2, no 8) for seconds. Our own firmware never
-  writes PCM_CTRL at all - the stock start sequence (CTRL=1, poll 8,
-  set read ptr; READY->START; stop 0/0x40) is not yet ported into
-  `audio_pcm.c`.
+  `PCM_CTRL=1` stays 1 (no 2, no 8) for seconds. The stock start
+  sequence (CTRL=1, poll 8, set read ptr; READY->START; stop 0/0x40) is
+  now ported as `audio_pcm_dsp_start/stop` (console `audstart`/`audstop`)
+  and HW-verified: `AUDSTART ctl=1 TIMEOUT`, `AUDSTOP ctl=0 OK` - the AP
+  side is stock-complete; the DSP still never leaves INIT.
 - **Loaded-island execution is unproven** (2026-12-23): the ROM
   handshake (0x5555 / 0x8888) works with zero islands loaded and the
   DPRAM publish (`0x82207C50 = 2E80 2F20 2FC0 3100`) is identical after

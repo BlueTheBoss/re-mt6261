@@ -2896,6 +2896,22 @@ static int usb_handle_line_v2(char *line) {
 #endif
         return 1;
     }
+    if (V2_IS("audstart") || V2_IS("audstop")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        /* Stock PCM_CTRL handshake (secmain 0xF03038CE / 0xF030394E):
+         * start succeeds when the DSP reports RUNNING (8), stop when it
+         * reports IDLE (0). The DSP owns the transitions. */
+        int is_start = V2_IS("audstart");
+        int st = is_start ? audio_pcm_dsp_start() : audio_pcm_dsp_stop();
+        int ok = is_start ? (st == (int)DSP_PCM_CTRL_RUNNING) : (st == (int)DSP_PCM_CTRL_IDLE);
+        usb_printf("AUD%s ctl=%d %s\n", is_start ? "START" : "STOP", st,
+                   ok ? "OK" : "TIMEOUT");
+        v2_end(cmd, ok ? 0 : -1);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
     if (V2_IS("dspprobe")) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         /* Reset the DSP, hash-scan DSP DPRAM bank 0 (0x82200000, 64 KB),

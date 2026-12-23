@@ -738,6 +738,45 @@ void audio_pcm_dsp_probe(uint16_t out[10]) {
     out[9] = pcm_read16(DSP_TDMA_CTRL_H);
 }
 
+/* Stock PcmSink PCM_CTRL handshake (secmain 0xF03038CE): request
+ * INIT; the DSP reports READY (2) once it has ring geometry and
+ * RUNNING (8) when streaming. On READY the AP consumes the W/R
+ * pointers, clears them and requests START (4). Bounded at 50 ms;
+ * returns the last observed CTRL state. */
+int audio_pcm_dsp_start(void) {
+    uint16_t st = pcm_read16(DSP_MBOX_CTRL);
+    if (st == DSP_PCM_CTRL_RUNNING) return (int)st;
+    pcm_write16(DSP_MBOX_CTRL, DSP_PCM_CTRL_INIT);
+    for (uint32_t t = 0u; t < 50u; t++) {
+        st = pcm_read16(DSP_MBOX_CTRL);
+        if (st == DSP_PCM_CTRL_RUNNING) return (int)st;
+        if (st == DSP_PCM_CTRL_READY) {
+            (void)pcm_read16(0x82207E0Eu);
+            (void)pcm_read16(DSP_MBOX_CURSOR);
+            pcm_write16(0x82207E0Eu, 0u);
+            pcm_write16(DSP_MBOX_CURSOR, 0u);
+            pcm_write16(DSP_MBOX_CTRL, DSP_PCM_CTRL_START);
+        }
+        pcm_delay_ms(1u);
+    }
+    return (int)st;
+}
+
+/* Stock PcmSink stop (secmain 0xF030394E): request IDLE, force
+ * ABORT (0x40) if the DSP is still RUNNING. Bounded at 50 ms. */
+int audio_pcm_dsp_stop(void) {
+    pcm_write16(DSP_MBOX_CTRL, DSP_PCM_CTRL_IDLE);
+    uint16_t st = pcm_read16(DSP_MBOX_CTRL);
+    for (uint32_t t = 0u; t < 50u && st != DSP_PCM_CTRL_IDLE; t++) {
+        if (st == DSP_PCM_CTRL_RUNNING) {
+            pcm_write16(DSP_MBOX_CTRL, DSP_PCM_CTRL_ABORT);
+        }
+        pcm_delay_ms(1u);
+        st = pcm_read16(DSP_MBOX_CTRL);
+    }
+    return (int)st;
+}
+
 /* 64-step sine quarter-wave LUT (0..pi/2, signed Q14 amplitude 12000). */
 static const int16_t sine_q[17] = {
     0, 1176, 2341, 3485, 4596, 5665, 6680, 7631,
