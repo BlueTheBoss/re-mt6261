@@ -16,6 +16,7 @@ all reports are co-located). Project docs remain in `../` (`docs/`).
 | 6 | [`GSM_RESEARCH.md`](GSM_RESEARCH.md) | GSM subsystem: task map, LAPDm/SIM, DPRAM L1 windows, implementation ladder |
 | 7 | [`AUDIO_RESEARCH.md`](AUDIO_RESEARCH.md) | Audio path (PcmSink/DPRAM/AFE) + fix specification |
 | 8 | [`SD_RESEARCH.md`](SD_RESEARCH.md) | SD/MSDC + internal FTL/FAT12 + fix specification |
+| 9 | [`SDK_SOURCES.md`](SDK_SOURCES.md) | Consolidated facts from public MTK SDK drops: DSP modules/DPRAM map/PcmSink, FM register semantics, BT/BTIF, GSM/TDMA, IDMA/D2C, PMU clock gates |
 
 ## Topic docs (in `docs/`)
 

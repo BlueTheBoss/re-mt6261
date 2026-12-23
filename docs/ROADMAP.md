@@ -90,8 +90,8 @@ Unblocks every later phone feature and retires the 11.1k-line `ui_shell.c` maint
 **cfg v2 migration note:** existing devices' v1 NOR slots migrate in RAM and are rewritten as v2 on the next settings save; verify `settings` persistence + PIN lock/unlock on hardware in the final pass.
 
 ### Phase 3 — Pending Hardware Bring-Up *(Parallel Track)*
-1. **Audio DSP (`dsp=0/-1`, no music audio on HW):** WAV parser/resampler (`48→16 kHz`) and Music Player UI (`/MUSIC` + `/AUDIO` + `/SD`, seek, repeat/shuffle, Now-Playing) are implemented, **but no music plays on hardware yet** (system beeps work). Finish debugging DSP boot (`0x82207400 == 0x5555` / `0x83010800 == 0x44` / `audio_pcm.c`); add MP3/FLAC decoders later if RAM allows.
-2. **FM Radio:** plug in headset antenna, transcribe stock seek/tune/RSSI helpers (`0x103CAE32`, `0x103CAF66`, `0x103CAEE2`, `0x103CAF4C`), verify audio routing through `audio_afe_enable()` + headset.
+1. **Audio DSP (`dsp=0/-1`, no music audio on HW):** WAV parser/resampler (`48→16 kHz`) and Music Player UI (`/MUSIC` + `/AUDIO` + `/SD`, seek, repeat/shuffle, Now-Playing) are implemented, **but no music plays on hardware yet** (system beeps work). The DSP core is now identified as **ADSP-21xx-compatible** (`tools/adsp_dasm.py`), the AP↔DSP mailbox protocol is decoded and our driver is stock-complete (`audstart`/`audstop`, FLEXI ctrl `0x82207CC8 |= 5`), and all stock DSP modules are loadable (5/7/25/0x1771/0x18/0xFF) - but the DSP firmware never leaves `PCM_CTRL = INIT`. Remaining gate is inside the DSP firmware. Add MP3/FLAC decoders later if RAM allows.
+2. **FM Radio:** ✅ **tuner HW-verified 2026-12-23** (headset antenna in): tune word `reg65 = (freq-640)<<1`, ramp-down `reg63 bit8` + ack `reg69`, TUNE `reg63 bit0` / SEEK bit1, poll `reg69 bit0`, channel `reg6F[13:4]` (`freq = 640 + chan/2`), RSSI `reg6C[9:0]` - tuned 100.0 and 89.1 MHz read back exactly. Remaining: FM audio routing to speaker/headset (shares the DSP PCM path), plus porting tune/seek into `fm.c` commands.
 3. **Bluetooth:** `bt_patch_blob.h` is bundled in firmware and `firmware/bt/` holds `btstack_config.h` + `hci_transport_btif.c`. Remaining blocker: crack why BT core returns `acks=0 rxtot=0 sta=0060` even with stock `ALICE_2` power-cycle + `0xA01C0108` EFUSE trim (`reset`, `nozero`, `rxie`, `dma` all tested); then vendor Classic-only `refs/btstack/` and wire HCI → L2CAP/RFCOMM/HFP/A2DP + pairing + `@BT` persistence.
 4. **Camera (`cam10`):** determine why `ID_A`/`ID_B` return `00` and why `I2C_STA0C` ignores ACK (`scanhw` 112/112 even with `CTRL08` bit 5); verify `MCLK`, `CMPDN`/`CMRST`, pinmux; then `hal/camera.c` + viewfinder.
 5. **SD write smoke:** verify Delete / Rename / Save Log / `/ALARMS.TXT` / `/AUTH.TXT` / `Format SD` on a **spare** SD card.
@@ -99,7 +99,7 @@ Unblocks every later phone feature and retires the 11.1k-line `ui_shell.c` maint
 ### Phase 4 — Cellular / GSM / SIM Stack *(Largest Separate Project)*
 MuditaOS's AT-command layer does **not** apply (MT6261 modem is on-chip):
 1. **SIM ATR/APDU driver** (`SIM`/`SIM_2`) → SIM PIN, SIM lock, contact import.
-2. **L1 / TDMA / DSP modem radio bring-up** → real signal strength & registration in status bar + Signal app.
+2. **L1 / TDMA / DSP modem radio bring-up** → real signal strength & registration in status bar + Signal app. (TDMA unit started on HW 2026-12-23: `0x83000018=1` clock enable, GSM frame geometry `wrap=4999/event=4939`.)
 3. **Connect existing `services/lapdm.c` L2** → RR / MM / CC / SMS state machines.
 4. **Telephony UI (on Phase 1 bus + Phase 2 record store):** voice calls (dial/answer/hangup/DTMF/mute/speaker/popups), call log, threaded SMS (GSM 7-bit + UCS2), USSD/MMI, emergency/lock policy table.
 *(Note: stock has no GPRS/TCP/IP/WAP tasks — packet data would be a separate effort.)*
