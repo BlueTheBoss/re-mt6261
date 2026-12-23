@@ -465,9 +465,19 @@ images; needs BT-core-level documentation or a stock bus capture.
   the PCM mailbox service is likely DSP-ROM code, gated by a condition
   the AP cannot see. DSP PM is write-only from the AP (`0x8200xxxx`
   reads 0), so ROM code cannot be read back for offline analysis.
+- **TDMA is not running** (2026-12-23): reading `0x83020000` (TDMA
+  unit) blocks the console - the AP-side read spins waiting for a TDMA
+  event that never comes (GSM_RESEARCH §3.5: `0x1003A410` spins on
+  `[0x83020000]`). Since the DSP is a modem DSP whose tasks are
+  TDMA-frame driven, a parked scheduler (no TDMA) is a plausible reason
+  the PCM service never runs. Starting TDMA is GSM L1 work (Phase 4).
+- **DSP PM is write-only from the AP** (re-verified 2026-12-23:
+  `0x82041180` and `0x82040000` read 0 after loading sel7) - DSP ROM and
+  loaded code cannot be read back for offline analysis.
 - **Next step:** recover the DSP code map from sel7's IMASK/jump sites
   and the DSP's SPORT/control register setup; look for the ROM->patch
-  entry convention (where PM 0x400/0x460 are called from).
+  entry convention (where PM 0x400/0x460 are called from); TDMA bring-up
+  (Phase 4) as the candidate unlock for DSP task scheduling.
 
 ## P15 — Firmware self-update over USB (session 2026-12-22) — WORKING
 
