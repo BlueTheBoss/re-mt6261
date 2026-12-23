@@ -52,6 +52,23 @@ full evidence chain and `tools/adsp_dasm.py` for the disassembler.
   MCU interrupt) and refills the ring from the HISR.
 - Ring read/write pointers are DSP_PCM_W/R at 0x82207E0E/0x82207E10.
 
+### Logicrom SDK
+
+Checked (waybyte/logicromsdk and friends): its only audio API targets the
+RDA8910 chipset; the MT6261/MT2503 platform library contains no DSP,
+DPRAM, PCM or AFE symbols or files. Logicrom adds nothing beyond the
+MT2503 SDK for this project.
+
+### Common-flag writers (AP source evidence)
+
+- `ClearDSPAudioCommonFlag()` (media.c): `*DP2_AUDIO_ASP_COMMON_FLAG_1 = 0`
+  right before `DSP_DynamicDownload(DDID_AudioHeader)`.
+- `am.c` playback-on: `*DP2_AUDIO_ASP_COMMON_FLAG_1 |= 0x8` (RAMCODE path).
+- No AP source ever writes the `Initialized` (0x20) bit - it is DSP-authored
+  ("DSP start output SD"), and `pcmRouteService.c` only reads it.
+- Open path also sets `DSP_AUDIO_FLEXI_CTRL` (0x82207CC8) |= 0x0005
+  (FLEXI_VBI | FLEXI_SD) - now replicated in our `dsp_pcm_playback_on`.
+
 ### HW state of this unit
 
 The DSP boots (handshake 0x5555/0x8888) but never leaves

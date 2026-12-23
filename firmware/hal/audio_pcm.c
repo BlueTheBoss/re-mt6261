@@ -417,6 +417,9 @@ static void dsp_pcm_playback_on(uint32_t sample_rate_hz, uint16_t frame_cnt) {
     pcm_write16(0x82207AE6u, 0x0000u);
 
     pcm_write16(0x83030004u, 0x0838u);
+    /* SDK PcmSink open: DSP_AUDIO_FLEXI_CTRL (dpram word 0x3E64 =
+     * 0x82207CC8) |= FLEXI_VBI_ENABLE(1) | FLEXI_SD_ENABLE(4). */
+    pcm_write16(0x82207CC8u, (uint16_t)(pcm_read16(0x82207CC8u) | 0x0005u));
 }
 
 /* Transcribed from secmain @ 0xF02B6914 (Audio_PlaybackOff) + 0xF02E3498. */
@@ -430,6 +433,7 @@ static void dsp_pcm_playback_off(void) {
     pcm_write16(0x82207B14u, 0x8000u);
     pcm_write16(0x83030004u, 0x0839u);
     pcm_write16(0x82207CA8u, (uint16_t)(pcm_read16(0x82207CA8u) & (uint16_t)~0x0003u));
+    pcm_write16(0x82207CC8u, (uint16_t)(pcm_read16(0x82207CC8u) & (uint16_t)~0x0005u));
 }
 
 void audio_pcm_set_window(uint16_t bank, uint16_t off_words, uint16_t count) {
