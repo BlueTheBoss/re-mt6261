@@ -16,6 +16,13 @@
 #define DSP_MBOX_LEN            0x82207E6Eu  /* & 0x3FFF -> samples per frame */
 #define DSP_MBOX_BANK           0x82207E70u  /* & 0x000F -> DPRAM bank 0..15 */
 #define DSP_MBOX_CURSOR         0x82207E10u  /* DSP active word cursor */
+#define DSP_MBOX_CTRL           0x82207E0Cu  /* DSP_PCM_CTRL state machine */
+#define DSP_PCM_CTRL_IDLE       0u
+#define DSP_PCM_CTRL_INIT       1u
+#define DSP_PCM_CTRL_READY      2u
+#define DSP_PCM_CTRL_START      4u
+#define DSP_PCM_CTRL_RUNNING    8u
+#define DSP_PCM_CTRL_ABORT      0x40u
 #define DSP_MBOX_STATUS_C58     0x82207C58u
 #define DSP_MBOX_STATUS_C5A     0x82207C5Au
 #define DSP_MBOX_STATUS_DCA     0x82207DCAu
@@ -71,6 +78,13 @@ const audio_pcm_state_t *audio_pcm_state(void);
 int  audio_pcm_dsp_cold_boot(void);
 int  audio_pcm_dsp_is_booted(void);
 int  audio_pcm_dsp_boot_handshake(uint16_t mode);
+/* Stock PcmSink PCM_CTRL handshake (secmain 0xF03038CE / 0xF030394E).
+ * start: request INIT, follow READY -> consume pointers + START,
+ * succeed when the DSP reports RUNNING. stop: request IDLE, force
+ * ABORT if still RUNNING. Both are bounded (50 ms) and return the
+ * last observed CTRL state on timeout. */
+int  audio_pcm_dsp_start(void);
+int  audio_pcm_dsp_stop(void);
 void audio_pcm_dsp_write_pm24(uint16_t bank, uint16_t off_words,
                               const uint8_t *be24_bytes, uint32_t byte_len);
 void audio_pcm_dsp_write_dm16(uint16_t bank, uint16_t off_words,

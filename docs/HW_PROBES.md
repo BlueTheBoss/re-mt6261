@@ -428,9 +428,14 @@ images; needs BT-core-level documentation or a stock bus capture.
   test and is INCONCLUSIVE by construction: two identical `auddsp 0`
   boots give different sums (0x82202000: 8DD19 vs 8DF5F; 0x82207000:
   3007D vs 30039), so the region is nondeterministic per boot and
-  checksums cannot distinguish loaded-image effects from noise. A
-  different test is needed (e.g. a deliberately observable code patch,
-  which requires ISA knowledge).
+  checksums cannot distinguish loaded-image effects from noise.
+  `dspprobe` (in-boot before/after hash diff) gives the same answer:
+  `dspprobe 7` and the control `dspprobe 0` produce identical diffs
+  (block 0x2000 = EF14 A37B 50C7 62F7..., block 0x7000 = 0006 0041
+  0002 39D4, the same 0x7F00 rotations), so no loaded island has any
+  observable DPRAM effect beyond boot noise. A different test is
+  needed (e.g. a deliberately observable code patch, which requires
+  ISA knowledge).
 - **Next step:** classify opcodes into families (address-carrying vs
   register-field), starting from the two 0x3F06 sites in sel7;
   port the stock start protocol into `audio_pcm.c`; add a DPRAM
