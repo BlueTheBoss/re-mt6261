@@ -144,6 +144,7 @@ typedef struct {
     uint8_t       sound_on;
     uint8_t       sd_loaded;
     uint8_t       save_dirty;
+    uint8_t       save_error_shown;
     uint32_t      rng;
     games_save_t  save;
     snake_state_t snake;
@@ -241,17 +242,31 @@ static void games_save_defaults(void)
 
 static void games_save_to_sd(void)
 {
+    int rc;
     g_games.save.magic = GAMES_SAVE_MAGIC;
     g_games.save.version = GAMES_SAVE_VER;
     g_games.save.diff = g_games.diff;
     g_games.save.sound_on = g_games.sound_on;
     g_games.save.checksum = games_checksum(&g_games.save);
 
-    if (!g_sd.mounted) return;
-    (void)sd_create_file(0u, GAMES_DAT_NAME,
-                         (const uint8_t *)&g_games.save,
-                         (uint32_t)sizeof(g_games.save), NULL);
-    g_games.save_dirty = 0u;
+    g_games.save_dirty = 1u;
+    if (!g_sd.mounted) {
+        if (!g_games.save_error_shown) {
+            ui_toast("NO SD - SAVE LATER", 1400u);
+            g_games.save_error_shown = 1u;
+        }
+        return;
+    }
+    rc = sd_create_file(0u, GAMES_DAT_NAME,
+                        (const uint8_t *)&g_games.save,
+                        (uint32_t)sizeof(g_games.save), NULL);
+    if (rc == 0) {
+        g_games.save_dirty = 0u;
+        g_games.save_error_shown = 0u;
+    } else if (!g_games.save_error_shown) {
+        ui_toast("SD SAVE ERR", 1200u);
+        g_games.save_error_shown = 1u;
+    }
 }
 
 static void games_flush_save(void)

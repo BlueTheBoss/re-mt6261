@@ -305,6 +305,9 @@ static uint8_t g_pin_len = 0u;
 static char    g_pin_buf[5];
 static uint8_t g_lock_pin_len = 0u;
 static char    g_lock_pin_buf[5];
+static uint8_t g_lock_pin_failures = 0u;
+static uint8_t g_lock_pin_backoff_level = 0u;
+static uint32_t g_lock_pin_retry_after = 0u;
 /* Partial-redraw support (perf fix): when remount=1 the next frame
  * composes into a freshly cleared backbuffer (full repaint). Scene
  * pushes/pops, theme changes, lock and power-state transitions set
@@ -395,6 +398,7 @@ static uint8_t g_quick_on = 0u;
 static uint8_t g_quick_closing = 0u;
 static uint32_t g_quick_close_ms = 0u;
 static uint8_t g_quick_cursor = 0u;
+static uint8_t g_quick_dirty = 0u;
 
 /* power menu */
 static uint8_t g_power_on = 0u;
@@ -2023,6 +2027,7 @@ static const set_row_t SET_ROWS[] = {
     { SR_FORMAT,  RK_ACT,   "Format SD" },
     { 0xFFu, RK_HDR, "SYSTEM" },
     { SR_ABOUT,   RK_NAV,   "About" },
+    { SR_LASTCRASH, RK_NAV, "Last Crash" },
     { SR_FACTORY, RK_ACT,   "Factory Rst" },
     { SR_BOOTLOADER, RK_ACT, "Bootloader" },
     { SR_TZ,      RK_CYCLE, "Timezone" },
@@ -2103,6 +2108,10 @@ static void settings_value(uint8_t id, char *buf, uint8_t cap, sys_cfg_t *cfg)
     case SR_UARTLOG: scopy(buf, cap, OPT_UART[(g_uart_level <= 3u) ? g_uart_level : 2u]); break;
     case SR_PHONEMODE: scopy(buf, cap, OPT_PHONEMODE[(cfg->phone_mode <= 2u) ? cfg->phone_mode : 0u]); break;
     case SR_DATEFMT: scopy(buf, cap, OPT_DATEFMT[(cfg->date_fmt <= 1u) ? cfg->date_fmt : 0u]); break;
+    case SR_LASTCRASH:
+        scopy(buf, cap,
+              (prev_crash_info && prev_crash_info(0, 0)) ? "VIEW" : "NONE");
+        break;
     case SR_PIN: scopy(buf, cap, cfg->pin_enabled ? "ON" : "OFF"); break;
     case SR_DONESETUP: scopy(buf, cap, cfg->onboarded ? "DONE" : ">"); break;
     default:
@@ -2279,17 +2288,20 @@ static void settings_adjust(uint8_t id, int8_t dir, ui_key_ev_t ev)
     apply_and_save();
 }
 
-static void factory_reset(void)
+static uint8_t factory_reset(void)
 {
     sys_cfg_t *cfg = ui_cfg();
+    uint8_t ok;
     ui_cfg_defaults(cfg);
     g_kpdled_mode_init = 0u;
     ensure_kpdled_mode(cfg);
     g_numql[0] = g_numql[1] = g_numql[2] = g_numql[3] = g_numql[4] = 0xFFu;
     apply_and_save();
+    ok = ui_cfg_save_failed() ? 0u : 1u;
     /* factory reset also wipes user records (contacts/notes/events) */
     store_wipe(STORE_TYPE_ANY);
-    (void)store_save();
+    if (store_save() != 0) ok = 0u;
+    return ok;
 }
 
 static void settings_activate(uint8_t id, uint32_t now)
@@ -2330,9 +2342,11 @@ static void settings_activate(uint8_t id, uint32_t now)
     case SR_RSTAPPS:
         app_order_reset();
         g_app_order_loaded = 1u;
-        (void)app_order_save();
-        toast_show("APPS RESET", 1200u);
-        ui_feedback(FB_CLICK);
+        {
+            uint8_t ok = app_order_save();
+            toast_show(ok ? "APPS RESET" : "SD SAVE ERR", 1200u);
+            ui_feedback(ok ? FB_CLICK : FB_BUMP);
+        }
         break;
     case SR_LASTCRASH:
         info_open("LAST CRASH");
@@ -2399,8 +2413,11 @@ static void settings_activate(uint8_t id, uint32_t now)
         break;
     case SR_DONESETUP:
         cfg->onboarded = 1u;
-        (void)sys_cfg_save(cfg);
-        toast_show("SETUP DONE", 1200u);
+        {
+            uint8_t ok = sys_cfg_save(cfg) ? 1u : 0u;
+            toast_show(ok ? "SETUP DONE" : "NOR SAVE ERR", 1200u);
+            ui_feedback(ok ? FB_CLICK : FB_BUMP);
+        }
         g_redraw = 1u;
         break;
     case SR_BOOTLOADER:
@@ -2799,7 +2816,8 @@ static void files_activate(uint32_t now)
 
 /* Save the OS log to <current dir>/LOG.TXT (create or replace).
  * Exercises the SD write path from the Files action sheet. */
-static uint8_t g_logtxt[2048] __attribute__((section(".psram_bss"), aligned(4)));
+/* 60 retained lines at 48 bytes each plus newline/header margin. */
+static uint8_t g_logtxt[4096] __attribute__((section(".psram_bss"), aligned(4)));
 /* Pending rename: set by the Files sheet, consumed by the SCENE_TEXT
  * prompt (target 2). PSRAM (NOLOAD), always written before read. */
 static uint32_t g_rename_dir __attribute__((section(".psram_bss"), aligned(4)));
@@ -3244,10 +3262,15 @@ static void draw_about(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     fmt_uptime(buf, (uint8_t)sizeof(buf), now);
     tel_cell(10, y, "UP", buf, th->accent2, th->fg, 108);
     ui_fill_rect(10, (int16_t)(y + 9), 108, 1, th->border); y += 11;
-    /* crash-rec line kept as one exact string (value-only row) */
-    txt(10, y, FONT_MICRO,
-        (prev_crash_info && prev_crash_info(0, 0)) ? "CRASH REC PRESENT" : "NO CRASH REC",
-        th->fg, 108);
+    /* Keep both support signals visible on the compact About page. */
+    txt(10, y, FONT_MICRO, "CRASH", th->accent2, 40);
+    txt_right(74, y, FONT_MICRO,
+              (prev_crash_info && prev_crash_info(0, 0)) ? "SAVED" : "NONE",
+              (prev_crash_info && prev_crash_info(0, 0)) ? th->ok : th->muted,
+              38);
+    scopy(buf, (uint8_t)sizeof(buf), "LOG ");
+    fmt_u32(buf + 4, (uint8_t)(sizeof(buf) - 4u), os_log_count());
+    txt_right(120, y, FONT_MICRO, buf, th->fg, 46);
 }
 
 /* ------------------------------------------------------------------ */
@@ -8101,11 +8124,93 @@ static void alarm_fire(uint8_t idx, uint32_t now)
     g_redraw = 1u;
 }
 
+/* Calendar-event reminders are checked alongside alarms. Event record
+ * payload layout is app_calendar.h: year LE at 0, month/day/hour/minute
+ * at 2..5, title at 6..23, repeat mode at 24. A minute key prevents a
+ * repeated UI tick from queuing the same reminder more than once. */
+static uint32_t g_cal_reminder_minute = 0xFFFFFFFFu;
+
+static void calendar_event_reminder_tick(uint32_t now)
+{
+    uint32_t hh, mm, dd, mo, yy;
+    uint8_t valid;
+    uint32_t day_no, minute_key;
+    int32_t weekday;
+    uint16_t count;
+
+    rtc_parts(now, &hh, &mm, &dd, &mo, &yy, &valid);
+    if (!valid || mo < 1u || mo > 12u || dd < 1u || dd > 31u) return;
+    day_no = (uint32_t)days_from_civil((int32_t)(2000u + yy), mo, dd);
+    minute_key = day_no * 1440u + hh * 60u + mm;
+    if (minute_key == g_cal_reminder_minute) return;
+    g_cal_reminder_minute = minute_key;
+    weekday = ((int32_t)day_no + 4) % 7; /* 0=Sun */
+    if (weekday < 0) weekday += 7;
+
+    count = store_count(STORE_TYPE_CALEVENT);
+    for (uint16_t i = 0u; i < count; i++) {
+        store_record_t rec;
+        uint16_t event_year;
+        uint8_t event_month, event_day, repeat, match = 0u;
+        char title[19];
+        uint8_t j;
+
+        if (!store_get(STORE_TYPE_CALEVENT, i, &rec)) continue;
+        if (rec.version != 1u) continue;
+        event_year = (uint16_t)((uint16_t)rec.data[0] |
+                                ((uint16_t)rec.data[1] << 8));
+        event_month = rec.data[2];
+        event_day = rec.data[3];
+        repeat = rec.data[24];
+        if (rec.data[4] != hh || rec.data[5] != mm ||
+            event_month < 1u || event_month > 12u ||
+            event_day < 1u || event_day > 31u) continue;
+        switch (repeat) {
+        case 0u: /* once */
+            match = (event_year == 2000u + yy && event_month == mo &&
+                     event_day == dd);
+            break;
+        case 1u: /* daily */
+            match = 1u;
+            break;
+        case 2u: { /* weekly, anchored to the event's original weekday */
+            int32_t event_wd;
+            if (event_year < 2000u) break;
+            event_wd = (days_from_civil(event_year, event_month, event_day) + 4) % 7;
+            if (event_wd < 0) event_wd += 7;
+            match = (uint8_t)(event_wd == weekday);
+            break;
+        }
+        case 3u: /* yearly */
+            match = (uint8_t)(event_month == mo && event_day == dd);
+            break;
+        default:
+            break;
+        }
+        if (!match) continue;
+        for (j = 0u; j < sizeof(title) - 1u; j++) {
+            title[j] = (char)rec.data[6u + j];
+            if (title[j] == '\0') break;
+        }
+        title[sizeof(title) - 1u] = '\0';
+        if (title[0] == '\0') scopy(title, (uint8_t)sizeof(title), "EVENT");
+        /* Calendar reminders respect DND but remain eligible while the
+         * display is locked, charging, or in a call. */
+        (void)popup_push(POPUP_PRIO_HIGH,
+                         POPUP_ALLOW_LOCKED | POPUP_ALLOW_CHARGING |
+                         POPUP_ALLOW_INCALL,
+                         "CALENDAR", title, 8000u, now);
+        g_redraw = 1u;
+    }
+}
+
 static void alarm_tick(uint32_t now)
 {
     uint32_t hh, mm, dd, mo, yy, sec;
     uint8_t v, i;
     int32_t sod, wd;
+
+    calendar_event_reminder_tick(now);
 
     if (g_alarm_ringing) {
         if ((uint32_t)(now - g_ring_last_beep_ms) >= 1800u) {
@@ -8820,27 +8925,40 @@ static void quick_adjust_preview(uint8_t row, int8_t dir)
     uint8_t att = 0u;
     switch (row) {
     case 0: /* brightness */
+        {
+        uint8_t before = cfg->brightness;
         if (dir > 0) { if (cfg->brightness < 10u) cfg->brightness++; }
         else if (cfg->brightness > 0u) cfg->brightness--;
+        if (cfg->brightness != before) g_quick_dirty = 1u;
         apply_cfg();
         break;
+        }
     case 1: /* volume */
+        {
+        uint8_t before = cfg->volume;
         if (dir > 0) { if (cfg->volume < 10u) cfg->volume++; }
         else if (cfg->volume > 0u) cfg->volume--;
+        if (cfg->volume != before) g_quick_dirty = 1u;
         apply_cfg();
         break;
+        }
     case 2: /* silent */
         cfg->flags = (uint8_t)(cfg->flags ^ SYS_CFG_FLAG_SILENT);
+        g_quick_dirty = 1u;
         apply_cfg();
         break;
     case 4: /* torch */
         torch_set(torch_get() ? 0u : 1u);
         break;
     case 5: /* usb mode */
+        {
+        uint8_t before = cfg->usb_mode;
         cfg->usb_mode = usb_step(cfg->usb_mode, dir, &att);
+        if (cfg->usb_mode != before) g_quick_dirty = 1u;
         apply_cfg();
         if (att) toast_show("CDC ONLY ON FW", 1400u);
         break;
+        }
     default:
         break;
     }
@@ -8851,7 +8969,8 @@ static void quick_close(uint8_t save)
 {
     g_quick_on = 0u;
     g_quick_closing = 0u;
-    if (save) save_cfg();
+    if (save && g_quick_dirty) save_cfg();
+    g_quick_dirty = 0u;
     request_remount(); /* sheet pixels must be repainted away */
 }
 
@@ -8861,7 +8980,8 @@ static void quick_close(uint8_t save)
 static void quick_close_slide(uint8_t save)
 {
     if (!g_quick_on || g_quick_closing) return;
-    if (save) save_cfg();
+    if (save && g_quick_dirty) save_cfg();
+    g_quick_dirty = 0u;
     g_quick_closing = 1u;
     g_quick_close_ms = gpt4_now_ms();
     g_redraw = 1u;
@@ -9130,6 +9250,9 @@ static void draw_lock_overlay(uint32_t now, const ui_theme_t *th)
         for (pi = 0u; pi < 4u; pi++) {
             uint16_t col = (pi < g_lock_pin_len) ? th->accent : th->border;
             ui_fill_rect((int16_t)(52 + pi * 8), 132, 5, 5, col);
+        }
+        if ((int32_t)(g_lock_pin_retry_after - now) > 0) {
+            txt_cx(64, 118, FONT_MICRO, "PIN PAUSED", th->err, 80);
         }
     }
 
@@ -9830,23 +9953,29 @@ static void key_settings(ui_key_t key, ui_key_ev_t ev, uint32_t now)
             }
             if (g_pin_len >= 4u) {
                 if (!cfg->pin_enabled) {
+                    uint8_t ok;
                     cfg->pin_hash = pin_hash_for(g_pin_buf);
                     cfg->pin_enabled = 1u;
-                    (void)sys_cfg_save(cfg);
-                    toast_show("PIN SET", 1200u);
+                    ok = sys_cfg_save(cfg) ? 1u : 0u;
+                    toast_show(ok ? "PIN SET" : "PIN SAVE ERR", 1200u);
+                    ui_feedback(ok ? FB_CLICK : FB_BUMP);
                 } else if (pin_matches(cfg, g_pin_buf)) {
+                    uint8_t ok;
                     cfg->pin_enabled = 0u;
                     cfg->pin_hash = 0u;
-                    (void)sys_cfg_save(cfg);
-                    toast_show("PIN OFF", 1200u);
+                    ok = sys_cfg_save(cfg) ? 1u : 0u;
+                    toast_show(ok ? "PIN OFF" : "PIN SAVE ERR", 1200u);
+                    ui_feedback(ok ? FB_CLICK : FB_BUMP);
                 } else {
                     toast_show("WRONG PIN", 1200u);
+                    ui_feedback(FB_BUMP);
                 }
                 g_pin_edit = 0u;
                 g_pin_len = 0u;
                 g_pin_buf[0] = '\0';
+            } else {
+                ui_feedback(FB_CLICK);
             }
-            ui_feedback(FB_CLICK);
             g_redraw = 1u;
             return;
         }
@@ -10165,13 +10294,12 @@ static void execute_confirm(uint32_t now)
     uint8_t act = g_pend_action;
     confirm_close_instant(); /* execute path stays instant */
     switch (act) {
-    case PEND_FACTORY:
-        factory_reset();
+    case PEND_FACTORY: {
+        uint8_t ok = factory_reset();
         go_home(now);
-        if (!ui_cfg_save_failed()) {
-            toast_show("RESET OK", 1400u);
-        }
+        toast_show(ok ? "RESET OK" : "RESET SAVE ERR", 1500u);
         break;
+    }
     case PEND_FORMAT:
         if (sd_format() == 0) {
             (void)sd_init(); /* re-mount the fresh volume */
@@ -10189,8 +10317,10 @@ static void execute_confirm(uint32_t now)
             sd_file_t *list = files_list();
             if (s->cursor < files_count()) {
                 int rc = sd_delete_file(&list[s->cursor]);
-                files_enter(s->arg); /* re-list: the entry is gone */
-                toast_show(rc == 0 ? "DELETED" : "DEL FAIL", 1200u);
+                if (rc == 0) files_enter(s->arg); /* entry is gone */
+                toast_show(rc == 0 ? "DELETED" :
+                           (rc == -2 && list[s->cursor].is_dir
+                            ? "DIR NOT EMPTY" : "DEL FAIL"), 1200u);
                 ui_feedback(rc == 0 ? FB_CLICK : FB_BUMP);
             }
         }
@@ -10303,22 +10433,17 @@ static void key_sheet(ui_key_t key, ui_key_ev_t ev, uint32_t now)
             sd_file_t *list = files_list();
             if (s->cursor < files_count()) {
                 char body[28];
-                if (list[s->cursor].is_dir) {
-                    toast_show("DIR DELETE N/A", 1200u);
-                } else {
-                    scopy(body, (uint8_t)sizeof(body), list[s->cursor].name);
-                    confirm_open("DELETE FILE?", body, 1u, PEND_DELETE);
-                }
+                scopy(body, (uint8_t)sizeof(body), list[s->cursor].name);
+                confirm_open(list[s->cursor].is_dir ? "DELETE FOLDER?" :
+                             "DELETE FILE?", body, 1u, PEND_DELETE);
             }
         } else if (item == 3u) {
             sd_file_t *list = files_list();
-            if (s->cursor < files_count() && !list[s->cursor].is_dir) {
+            if (s->cursor < files_count()) {
                 g_rename_dir = s->arg;
                 scopy(g_rename_old, (uint8_t)sizeof(g_rename_old),
                       list[s->cursor].name);
                 scene_push(SCENE_TEXT, 2u, now); /* rename prompt */
-            } else {
-                toast_show("NO RENAME", 1200u);
             }
         } else {
             confirm_open("SAVE LOG?", "WRITE LOG.TXT HERE", 0u, PEND_SAVELOG);
@@ -10486,6 +10611,14 @@ static void handle_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
             (void)ui_power_filter_key(key, ev, now); /* clear waking swallow state */
         } else if (ev == EV_PRESS && key >= KEY_0 && key <= KEY_9 &&
                    ui_cfg()->pin_enabled) {
+            if ((int32_t)(g_lock_pin_retry_after - now) > 0) {
+                g_redraw = 1u;
+                return;
+            }
+            if (g_lock_pin_retry_after != 0u) {
+                g_lock_pin_retry_after = 0u;
+                g_redraw = 1u;
+            }
             /* PIN attempt: 4 digits, then hash-compare (settings.c). */
             if (g_lock_pin_len < 4u) {
                 g_lock_pin_buf[g_lock_pin_len++] =
@@ -10494,12 +10627,23 @@ static void handle_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
             }
             if (g_lock_pin_len >= 4u) {
                 if (pin_matches(ui_cfg(), g_lock_pin_buf)) {
+                    g_lock_pin_failures = 0u;
+                    g_lock_pin_backoff_level = 0u;
+                    g_lock_pin_retry_after = 0u;
                     ui_power_note_keypress();
                     ui_power_set_locked(false);
                 } else {
                     g_shake_on = 1u;
                     g_shake_start = now;
                     ui_feedback(FB_BUMP);
+                    if (++g_lock_pin_failures >= 3u) {
+                        uint32_t delay_ms = 30000u << g_lock_pin_backoff_level;
+                        if (delay_ms > 300000u) delay_ms = 300000u;
+                        if (g_lock_pin_backoff_level < 4u) g_lock_pin_backoff_level++;
+                        g_lock_pin_failures = 0u;
+                        g_lock_pin_retry_after = now + delay_ms;
+                        toast_show("PIN PAUSED", 1200u);
+                    }
                 }
                 g_lock_pin_len = 0u;
                 g_lock_pin_buf[0] = '\0';
@@ -10629,6 +10773,7 @@ static void handle_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
             g_quick_on = 1u;
             g_quick_closing = 0u;
             g_quick_cursor = 0u;
+            g_quick_dirty = 0u;
             ui_feedback(FB_NAV);
             g_redraw = 1u;
         } else {
@@ -11217,6 +11362,7 @@ static void tick_long_polls(uint32_t now)
             g_quick_on = 1u;
             g_quick_closing = 0u;
             g_quick_cursor = 0u;
+            g_quick_dirty = 0u;
             ui_feedback(FB_NAV);
             g_redraw = 1u;
         }

@@ -5,7 +5,8 @@
 /* SPI NOR seam: XIP reads are safe anywhere. Writes (erase/program)
  * live in the SFI driver below (NOR_WRITE_ENABLE, PSRAM-resident).
  * Flash images default to NOR_WRITE=1 in firmware/Makefile (override
- * with make NOR_WRITE=0); RAM images pin it to 0. HW verdict pending. */
+ * with make NOR_WRITE=0); RAM images pin it to 0. Settings A/B writes and
+ * the guarded scratch-sector probe were hardware-verified. */
 
 #ifdef NOR_HOST_TEST
 /* Host regression test (tools/test_ftl_reader.c) supplies the image. */
@@ -48,7 +49,8 @@ static inline int nor_in_fw_slot(uint32_t off, uint32_t len) {
  * without rewriting the bootloader's EF7016 COMBO_MEM_SFI table.
  *
  * Flash images default to NOR_WRITE_ENABLE=1 (RAM images pin it to 0).
- * HW verdict on sfiprobe/nortest is still pending. Every function in the
+ * Settings persistence and the guarded scratch probe are hardware-verified.
+ * Every function in the
  * write/probe path runs from PSRAM (.psram_text, copied by irq_init()) so
  * execution never returns to XIP flash while the NOR is busy (WIP=1) and
  * the driver costs no SRAM. */

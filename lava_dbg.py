@@ -84,12 +84,27 @@ class Link:
     def __init__(self, port, verbose_async=True):
         self.port = port
         self.fd = None
+        self.usb = None
         self.buf = bytearray()
         self.legacy = False
         self.verbose_async = verbose_async
         self._open()
 
     def _open(self):
+        if self.port == "usb":
+            try:
+                from serial_mon import LibUSBConsole
+                self.usb = LibUSBConsole()
+                if not self.usb.connect(only_when_detached=False):
+                    self.usb.shutdown()
+                    self.usb = None
+                    raise DbgError("could not claim MT6261 bulk USB console", code=3)
+            except DbgError:
+                raise
+            except Exception as exc:
+                raise DbgError(f"direct USB console unavailable: {exc}", code=3) from exc
+            self.buf = bytearray()
+            return
         self.fd = os.open(self.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
         attrs = termios.tcgetattr(self.fd)
         raw = termios.tcgetattr(self.fd)
@@ -104,6 +119,9 @@ class Link:
         self.buf = bytearray()
 
     def close(self):
+        if self.usb is not None:
+            self.usb.shutdown()
+            self.usb = None
         if self.fd is not None:
             try:
                 os.close(self.fd)
@@ -112,6 +130,13 @@ class Link:
             self.fd = None
 
     def _fill(self, timeout):
+        if self.usb is not None:
+            try:
+                data = self.usb.read(4096, max(1, int(timeout * 1000)))
+            except Exception as e:
+                raise DbgError(f"device gone (USB): {e}", code=3) from e
+            self.buf += data
+            return bool(data)
         r, _, _ = select.select([self.fd], [], [], timeout)
         if not r:
             return False
@@ -167,6 +192,24 @@ class Link:
     def _write(self, data):
         if len(data) > 60:
             raise DbgError(f"command too long ({len(data)} > 60 B): {data!r}", code=2)
+        if self.usb is not None:
+            try:
+                self.usb.write(data)
+                return
+            except Exception as e:
+                raise DbgError(f"USB write failed: {e}", code=3) from e
+        view = memoryview(data)
+        while view:
+            n = os.write(self.fd, view)
+            view = view[n:]
+
+    def _write_raw(self, data):
+        if self.usb is not None:
+            try:
+                self.usb.write(data)
+                return
+            except Exception as e:
+                raise DbgError(f"USB payload write failed: {e}", code=3) from e
         view = memoryview(data)
         while view:
             n = os.write(self.fd, view)
@@ -269,10 +312,7 @@ class Link:
                 raise DbgError(f"fwraw refused: {ln}", code=2)
         else:
             raise DbgError("timeout waiting for FWRRAW ready", code=3)
-        view = memoryview(data)
-        while view:
-            n = os.write(self.fd, view)
-            view = view[n:]
+        self._write_raw(data)
         end = time.time() + timeout
         while time.time() < end:
             self._fill(min(0.2, max(0.0, end - time.time())))
@@ -289,7 +329,7 @@ class Link:
 
     def cmd(self, line, timeout=2.0, write=False):
         """Send one command, wait for its full response. Returns (lines, rc)."""
-        if self.fd is None:
+        if self.fd is None and self.usb is None:
             self._open()
         self._write(line.encode() + b"\r\n")
         name = line.split()[0] if line.split() else ""
@@ -319,9 +359,7 @@ def find_port(explicit):
     cands = sorted(glob.glob("/dev/ttyACM*"))
     if cands:
         return cands[0]
-    raise DbgError(
-        "no /dev/ttyACM* found — device not plugged in, or serial_mon.py "
-        "is holding the interface (run one tool at a time)", code=3)
+    return "usb"
 
 
 def parse_int(s):

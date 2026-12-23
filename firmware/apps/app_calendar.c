@@ -904,9 +904,9 @@ static void evt_save_new(const char *title)
 
     id = store_put(STORE_TYPE_CALEVENT, &g_evt.rec);
     if (id != 0u) {
-        (void)store_save();
-        ui_toast("SAVED", 1100u);
-        ui_feedback(FB_CLICK);
+        int ok = (store_save() == 0);
+        ui_toast(ok ? "SAVED" : "SD SAVE ERR", 1100u);
+        ui_feedback(ok ? FB_CLICK : FB_BUMP);
         /* Show ALL so the new event is visible wherever it sorts. */
         g_evt.upcoming_only = 0u;
         evt_refresh();
@@ -1061,9 +1061,9 @@ static void evt_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
         if (key == KEY_OK || key == KEY_LSK || key == KEY_CALL) {
             if (g_evt.sel_id != 0u &&
                 store_delete(STORE_TYPE_CALEVENT, g_evt.sel_id)) {
-                (void)store_save();
-                ui_toast("DELETED", 1100u);
-                ui_feedback(FB_CLICK);
+                int ok = (store_save() == 0);
+                ui_toast(ok ? "DELETED" : "SD SAVE ERR", 1100u);
+                ui_feedback(ok ? FB_CLICK : FB_BUMP);
             } else {
                 ui_feedback(FB_BUMP);
             }

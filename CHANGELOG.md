@@ -11,6 +11,17 @@ History before this file started is recorded in `git log` and `docs/reports/`.
 
 ### Added
 
+- **Current-state polish (2026-12-23):** recovered and replayed the stock DSP
+  audio DM init tables; the PCM playback path now requests DSP start after
+  route/ring setup (hardware still remains at INIT with no geometry/audio).
+  Added directory rename and safe empty-folder deletion, explicit save-error
+  feedback in persistent apps, Calendar reminder popups, visible Last Crash
+  navigation/status, and Quick Settings dirty tracking so unchanged opens do
+  not erase NOR. Added simulator scenarios for Date Fmt, crash-record state,
+  and Quick Settings NOR-save behavior. Flasher TUI supports running-firmware
+  self-update and a live version/PCM probe; `lava_dbg.py` supports direct bulk
+  USB when no CDC tty is present.
+
 - **Performance pass** (2026-12-22, HW-confirmed "feels faster"): AHB
   cache re-enabled for the XIP flash window (background stays
   uncached for DMA coherence; SFI writes invalidate), framebuffer

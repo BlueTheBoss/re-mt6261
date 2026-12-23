@@ -1333,9 +1333,16 @@ int sd_create_file(uint32_t dir_clus, const char *name, const uint8_t *data,
 int sd_delete_file(const sd_file_t *ent) {
     uint8_t *sec = (uint8_t *)sd_scratch32;
     if (ent == NULL || ent->ent_off >= 512u) return -1;
-    if (ent->is_dir) return -2;   /* recursive delete not implemented */
     if (ent->ent_lba < g_sd.data_lba ||
         ent->ent_lba >= g_sd.data_lba + g_sd.tot_secs) return -1;
+    if (ent->is_dir) {
+        sd_file_t child;
+        int n;
+        if (ent->first_clus < 2u) return -1;
+        n = sd_list_dir(ent->first_clus, &child, 1u);
+        if (n < 0) return -3;
+        if (n != 0) return -2; /* only empty directories are removable */
+    }
     if (sd_read_sector(ent->ent_lba, sec) != 0) return -3;
     sec[ent->ent_off] = 0xE5u;
     if (sd_write_sector(ent->ent_lba, sec) != 0) return -4;
@@ -1351,7 +1358,6 @@ int sd_rename(uint32_t dir_clus, const char *old_name, const char *new_name) {
     if (old_name == NULL || new_name == NULL || new_name[0] == '\0') return -2;
     if (!g_sd.mounted) return -1;
     if (sd_dir_locate(dir_clus, old_name, &slot) != 1) return -3;
-    if (slot.ent.is_dir) return -4;
     if (sd_name_eq(old_name, new_name)) return 0;
     if (sd_dir_locate(dir_clus, new_name, &probe) == 1) return -5; /* exists */
     if (!sd_slot_valid(&slot)) return -1;

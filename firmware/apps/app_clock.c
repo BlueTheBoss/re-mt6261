@@ -225,38 +225,46 @@ static void clk_alarm_load(void)
     }
 }
 
-static void clk_alarm_save(void)
+static bool clk_alarm_save(void)
 {
     uint32_t p = 0u;
     uint8_t i;
-    if (!g_sd.mounted) return;
+    if (!g_sd.mounted) return false;
     for (i = 0u; i < g_clk.alarm_count; i++) {
         alarm_entry_t *e = &g_clk.alarms[i];
         char dbuf[24];
         const char *q;
-        if (p + 36u >= CLK_ALARM_BUF) break;
+        /* Keep one complete record or leave the previous file intact. */
+        if (p + 64u > CLK_ALARM_BUF) return false;
         fmt2((char *)g_clk.alarm_io_buf, (uint8_t)p, e->hour); p += 2u;
         fmt2((char *)g_clk.alarm_io_buf, (uint8_t)p, e->minute); p += 2u;
         g_clk.alarm_io_buf[p++] = (uint8_t)' ';
         fmt_days_spec(e->days, dbuf);
-        for (q = dbuf; *q != '\0' && p < CLK_ALARM_BUF - 2u; q++) {
+        for (q = dbuf; *q != '\0'; q++) {
             g_clk.alarm_io_buf[p++] = (uint8_t)*q;
         }
         g_clk.alarm_io_buf[p++] = (uint8_t)' ';
         if (e->label[0] != '\0') {
-            for (q = e->label; *q != '\0' && p < CLK_ALARM_BUF - 2u; q++) {
+            for (q = e->label; *q != '\0'; q++) {
                 g_clk.alarm_io_buf[p++] = (uint8_t)*q;
             }
             g_clk.alarm_io_buf[p++] = (uint8_t)' ';
         }
         q = e->enabled ? "ON" : "OFF";
-        while (*q != '\0' && p < CLK_ALARM_BUF - 2u) {
+        while (*q != '\0') {
             g_clk.alarm_io_buf[p++] = (uint8_t)*q++;
         }
         g_clk.alarm_io_buf[p++] = (uint8_t)'\n';
     }
     g_clk.alarm_io_buf[p] = 0u;
-    sd_create_file(0u, "ALARMS.TXT", g_clk.alarm_io_buf, p, NULL);
+    return sd_create_file(0u, "ALARMS.TXT", g_clk.alarm_io_buf, p, NULL) == 0;
+}
+
+static void clk_alarm_save_feedback(void)
+{
+    bool ok = clk_alarm_save();
+    ui_toast(ok ? "SAVED" : "SD SAVE ERR", 1100u);
+    ui_feedback(ok ? FB_CLICK : FB_BUMP);
 }
 
 /* ---- State init ---- */
@@ -623,8 +631,7 @@ static void key_alarm_tab(ui_key_t key, ui_key_ev_t ev)
             if (g_clk.alarm_draft.days == 0u) g_clk.alarm_draft.days = 0x7Fu;
             g_clk.alarms[g_clk.alarm_cursor] = g_clk.alarm_draft;
             g_clk.alarm_editing = 0u;
-            clk_alarm_save();
-            ui_feedback(FB_CLICK);
+            clk_alarm_save_feedback();
         } else if (key == KEY_RSK) {
             g_clk.alarm_editing = 0u;
             ui_feedback(FB_BACK);
@@ -641,8 +648,7 @@ static void key_alarm_tab(ui_key_t key, ui_key_ev_t ev)
         if (g_clk.alarm_cursor >= g_clk.alarm_count && g_clk.alarm_cursor > 0u) {
             g_clk.alarm_cursor--;
         }
-        clk_alarm_save();
-        ui_feedback(FB_BACK);
+        clk_alarm_save_feedback();
         return;
     }
 
@@ -659,8 +665,7 @@ static void key_alarm_tab(ui_key_t key, ui_key_ev_t ev)
         ui_feedback(FB_NAV);
     } else if (key == KEY_OK && g_clk.alarm_count > 0u) {
         g_clk.alarms[g_clk.alarm_cursor].enabled ^= 1u;
-        clk_alarm_save();
-        ui_feedback(FB_CLICK);
+        clk_alarm_save_feedback();
     } else if (key == KEY_LSK && g_clk.alarm_count > 0u) {
         g_clk.alarm_draft = g_clk.alarms[g_clk.alarm_cursor];
         g_clk.alarm_edit_field = 0u;

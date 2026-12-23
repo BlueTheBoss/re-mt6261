@@ -66,6 +66,8 @@ Menu options:
 - `[5]` Flash `fw_flash_gfh.bin` to `0x00A000` and verify byte-for-byte readback
 - `[6]` Quick stock restore (`0x00A000` + length tracked in `.last_flash_len`) and verify
 - `[7]` Full 4 MB stock restore from `dump.bin` and verify
+- `[8]` Self-update the running custom firmware over USB
+- `[9]` Query the running version and play a short 440 Hz PCM probe
 
 Sanity check without hardware:
 
@@ -79,7 +81,7 @@ While a task is running, `x` cancels it (SIGTERM, then SIGKILL, of the whole `st
 
 ## 6. USB Debug Consoles (`lava_dbg.py` & `serial_mon.py`)
 
-For normal `fw_flash_gfh.bin` work over `/dev/ttyACM0`, use [lava_dbg.py](../lava_dbg.py) (v2 protocol):
+For normal `fw_flash_gfh.bin` work, use [lava_dbg.py](../lava_dbg.py) (v2 protocol). It prefers `/dev/ttyACM*` and falls back to the MT6261 bulk USB interface when the CDC tty is unavailable:
 
 ```bash
 python3 lava_dbg.py ver

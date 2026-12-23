@@ -3,6 +3,7 @@
 #include "hal/audio_pcm.h"
 #include "hal/dsp_patch_data.h"
 #include "hal/dsp_island_data.h"
+#include "hal/dsp_audio_init_data.h"
 
 void *memset(void *dst, int v, size_t n);
 
@@ -176,6 +177,26 @@ static const struct {
     { 0x7584u, 0x0010u }, { 0x7586u, 0x1CD4u }, { 0x7588u, 0x0015u }, { 0x758Au, 0x1CD4u },
     { 0x758Cu, 0x0019u }, { 0x758Eu, 0x1CD4u }, { 0x7590u, 0x001Fu },
 };
+
+/* Stock DSP interface init (secmain 0xF026B928/0xF026B952) copies three
+ * parameter blocks into DM3 before Audio_PlaybackOn. The SDK's selector
+ * payloads start at 0x82130400+, so these lower blocks are not part of the
+ * selector downloads. */
+static void dsp_audio_init_tables_load(void) {
+    /* Stock secmain F026B8DA -> F0273588 sets the DSP audio table
+     * descriptor before copying these DM3 blocks. */
+    pcm_write16(0x82207CAAu, 0x000Eu);
+    pcm_write16(0x82207CAEu, 0x0405u);
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(dsp_audio_init_dm5) / sizeof(dsp_audio_init_dm5[0])); i++) {
+        pcm_write16(0x82130190u + i * 2u, dsp_audio_init_dm5[i]);
+    }
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(dsp_audio_init_dm6) / sizeof(dsp_audio_init_dm6[0])); i++) {
+        pcm_write16(0x82130234u + i * 2u, dsp_audio_init_dm6[i]);
+    }
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(dsp_audio_init_dm0) / sizeof(dsp_audio_init_dm0[0])); i++) {
+        pcm_write16(0x82130284u + i * 2u, dsp_audio_init_dm0[i]);
+    }
+}
 
 int audio_pcm_dsp_is_booted(void) {
     return (int)g_dsp_booted;
@@ -485,6 +506,9 @@ int audio_pcm_init(uint32_t sample_rate_hz) {
     if (mode != AFE_CLK_MODE_AUDIO) {
         audio_pcm_afe_clock_mode(mode);
     }
+    if (g_pcm.dsp_boot_rc == 0) {
+        dsp_audio_init_tables_load();
+    }
     audio_pcm_afe_route_apply(1, 1);
 
     /* Unmute & engage AMCU/MCU AFE path (secmain @ 0xF028CA2E / 0xF0306FC4). */
@@ -499,6 +523,10 @@ int audio_pcm_init(uint32_t sample_rate_hz) {
     if (g_pcm.dsp_boot_rc == 0) {
         uint16_t fcnt = g_custom_window ? g_pcm.count : AUDIO_PCM_DEFAULT_CNT;
         dsp_pcm_playback_on(sample_rate_hz, fcnt);
+        /* PcmSink open starts the DSP state machine after its playback
+         * parameters and route have been configured. Without this request,
+         * the AP can fill the ring forever while the sink remains idle. */
+        g_pcm.dsp_start_rc = (int8_t)audio_pcm_dsp_start();
 #ifndef AUDIO_PCM_HOST_SIM
         for (uint32_t w = 0u; w < 40u; w++) {
             pcm_delay_ms(1u);
@@ -510,6 +538,8 @@ int audio_pcm_init(uint32_t sample_rate_hz) {
 #else
         pcm_delay_ms(2u);
 #endif
+    } else {
+        g_pcm.dsp_start_rc = -1;
     }
     if (!g_custom_window) {
         audio_pcm_sync_dsp_geom(AUDIO_PCM_DEFAULT_BANK, AUDIO_PCM_DEFAULT_OFF, AUDIO_PCM_DEFAULT_CNT);

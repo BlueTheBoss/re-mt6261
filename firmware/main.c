@@ -156,9 +156,9 @@ static uint32_t g_wdt_deadline = 0u;   /* GPT4 ticks */
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
 /* Record-store SD backend: whole blob <-> /STORE.DAT in the root
  * directory (same create-or-replace path as the LOG.TXT flush).
- * HW smoke (write path on a spare card) is deferred to the final
- * hardware pass; until then a failed write just leaves the RAM
- * store authoritative for the session. */
+ * The owner reports SD writes working on the connected card. Keep
+ * sdwtest/format probes off non-disposable cards; until a store write
+ * succeeds, RAM remains authoritative for the current session. */
 static int store_sd_read(void *ctx, uint8_t *buf, uint32_t len)
 {
     sd_file_t ent;
@@ -341,149 +341,6 @@ static void auxadc_dummy_read_all(void) {
         (void)AUXADC_DAT(i);
     }
 }
-
-static void __attribute__((used)) force_audio_debug_strings(void) {
-    (void)"MBOX c58=%04X c5a=%04X PCM_CTRL=%u\n";
-    (void)"MBOX INIT written\n";
-    (void)"MBOX START written\n";
-    (void)"MBOX IDLE written\n";
-    (void)"MBOX ABORT written\n";
-    (void)"%08X: %08X\n";
-    (void)"MBOX off=%04X len=%04X bnk=%04X cur=%04X\n";
-    (void)"DSPD";
-    (void)"DSPDUMP bank=%u off=%u cnt=%u crc=%08X\n";
-    return;
-}
-
-/* Dummy function to force linker retention of audmbox/dspdump handlers.
- * The compiler sees these strings are only used in the specific if-blocks
- * for "audmbox" and "dspdump" commands. By calling this from a used
- * function, we prevent dead-code elimination of those if-blocks. */
-static void __attribute__((used)) force_audio_commands(void) {
-    (void)"MBOX c58=%04X c5a=%04X PCM_CTRL=%u\n";
-    (void)"MBOX INIT written\n";
-    (void)"MBOX START written\n";
-    (void)"MBOX IDLE written\n";
-    (void)"MBOX ABORT written\n";
-    (void)"MBOX off=%04X len=%04X bnk=%04X cur=%04X\n";
-    (void)"DSPD";
-    (void)"DSPDUMP bank=%u off=%u cnt=%u crc=%08X\n";
-}
-
-/* Standalone handlers for audmbox and dspdump to prevent LTO elimination.
- * These are called from force_audio_commands() which is marked __attribute__((used)).
- * This ensures the linker retains the code even though the if-blocks appear
- * unreachable to the static analyzer. */
-static void __attribute__((used)) handle_audmbox(int ntok, char **tok, uint8_t *tlen) {
-#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
-    const char *cmd = tok[0];
-    if (ntok == 1) {
-        uint16_t s1 = pcm_read16(0x82207C58u);
-        uint16_t s2 = pcm_read16(0x82207C5Au);
-        uint16_t ctrl = pcm_read16(DSP_MBOX_CTRL);
-        usb_printf("MBOX c58=%04X c5a=%04X PCM_CTRL=%u\n",
-                   (unsigned)s1, (unsigned)s2, (unsigned)ctrl);
-    } else if (v2_tok_eq(tok[1], tlen[1], "init")) {
-        pcm_write16(0x82207C58u, 0x0101u);
-        pcm_write16(0x82207C5Au, 0x0101u);
-        usb_printf("MBOX INIT written\n");
-    } else if (v2_tok_eq(tok[1], tlen[1], "start")) {
-        pcm_write16(0x82207C58u, 0x0404u);
-        pcm_write16(0x82207C5Au, 0x0404u);
-        usb_printf("MBOX START written\n");
-    } else if (v2_tok_eq(tok[1], tlen[1], "idle")) {
-        pcm_write16(0x82207C58u, 0x0000u);
-        pcm_write16(0x82207C5Au, 0x0000u);
-        usb_printf("MBOX IDLE written\n");
-    } else if (v2_tok_eq(tok[1], tlen[1], "abort")) {
-        pcm_write16(0x82207C58u, 0x4040u);
-        pcm_write16(0x82207C5Au, 0x4040u);
-        usb_printf("MBOX ABORT written\n");
-    } else if (v2_tok_eq(tok[1], tlen[1], "peek")) {
-        for (uint32_t a = 0x82207E0Cu; a <= 0x82207E80u; a += 4u) {
-            uint32_t v = REG32(a);
-            usb_printf("%08X: %08X\n", (unsigned)a, (unsigned)v);
-        }
-    } else if (v2_tok_eq(tok[1], tlen[1], "geom")) {
-        uint16_t off0 = pcm_read16(DSP_MBOX_OFF0);
-        uint16_t len = pcm_read16(DSP_MBOX_LEN);
-        uint16_t bank = pcm_read16(DSP_MBOX_BANK);
-        uint16_t cursor = pcm_read16(DSP_MBOX_CURSOR);
-        usb_printf("MBOX off=%04X len=%04X bnk=%04X cur=%04X\n",
-                   (unsigned)off0, (unsigned)len, (unsigned)bank, (unsigned)cursor);
-    } else {
-        v2_err(cmd, "BADARG");
-        return;
-    }
-    v2_end(cmd, 0);
-#else
-    v2_err(cmd, "UNAVAIL");
-#endif
-}
-
-static void __attribute__((used)) handle_dspdump(int ntok, char **tok, uint8_t *tlen) {
-#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
-    const char *cmd = tok[0];
-    uint32_t bank = 0u;
-    uint32_t off = 0u;
-    uint32_t cnt = 0x8000u;
-    if (ntok >= 2) { if (!v2_parse_dec(tok[1], tlen[1], &bank) || bank > 15u) { v2_err(cmd, "BADARG"); return; } }
-    if (ntok >= 3) { if (!v2_parse_dec(tok[2], tlen[2], &off) || off > 0x3FFFu) { v2_err(cmd, "BADARG"); return; } }
-    if (ntok >= 4) { if (!v2_parse_dec(tok[3], tlen[3], &cnt) || cnt > 0x8000u) { v2_err(cmd, "BADARG"); return; } }
-    if (off + cnt > 0x8000u) { v2_err(cmd, "BADARG"); return; }
-    uint32_t crc = 0xFFFFFFFFu;
-    usb_write((const uint8_t *)"DSPD", 4u);
-    usb_write((const uint8_t *)&bank, 4u);
-    usb_write((const uint8_t *)&off, 4u);
-    usb_write((const uint8_t *)&cnt, 4u);
-    for (uint32_t i = 0u; i < cnt; i++) {
-        uint16_t w = pcm_read16(DSP_DPRAM_BASE + (bank << 16) + ((off + i) << 1));
-        crc ^= (uint32_t)w;
-        crc = (crc >> 8) ^ (0xEDB88320u & (0xFFFFFFFFu - ((crc & 0xFFu) * 0x100000000u)));
-        uint8_t buf[2] = { (uint8_t)(w & 0xFFu), (uint8_t)(w >> 8) };
-        usb_write(buf, 2u);
-    }
-    usb_write((const uint8_t *)&crc, 4u);
-    usb_printf("DSPDUMP bank=%u off=%u cnt=%u crc=%08X\n", (unsigned)bank, (unsigned)off, (unsigned)cnt, (unsigned)crc);
-    v2_end(cmd, 0);
-#else
-    v2_err(cmd, "UNAVAIL");
-#endif
-}
-
-/* Dummy function to force linker retention of audmbox/dspdump handlers.
- * The compiler sees these strings are only used in the specific if-blocks
- * for "audmbox" and "dspdump" commands. By calling this from a used
- * function, we prevent dead-code elimination of those if-blocks. */
-static void __attribute__((used)) force_audio_commands(void) {
-    (void)"MBOX c58=%04X c5a=%04X PCM_CTRL=%u\n";
-    (void)"MBOX INIT written\n";
-    (void)"MBOX START written\n";
-    (void)"MBOX IDLE written\n";
-    (void)"MBOX ABORT written\n";
-    (void)"MBOX off=%04X len=%04X bnk=%04X cur=%04X\n";
-    (void)"DSPD";
-    (void)"DSPDUMP bank=%u off=%u cnt=%u crc=%08X\n";
-    /* Explicitly call the handlers to force their retention */
-    handle_audmbox(0, NULL, NULL);
-    handle_dspdump(0, NULL, NULL);
-}
-
-/* Global string table to force retention of audio debug strings */
-static const char * const __attribute__((used)) audio_debug_strings[] = {
-    "MBOX c58=%04X c5a=%04X PCM_CTRL=%u\n",
-    "MBOX INIT written\n",
-    "MBOX START written\n",
-    "MBOX IDLE written\n",
-    "MBOX ABORT written\n",
-    "%08X: %08X\n",
-    "MBOX off=%04X len=%04X bnk=%04X cur=%04X\n",
-    "DSPD",
-    "DSPDUMP bank=%u off=%u cnt=%u crc=%08X\n",
-    NULL
-};
-
-#endif
 
 /* AUXADC bring-up (stock sequence).  Called once from main() before the
  * scheduler starts, after PMIC_CTRL9 watchdog disable. */
@@ -2960,8 +2817,8 @@ static int usb_handle_line_v2(char *line) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         /* NOR write-path probe (NOR_WRITE=1 builds): JEDEC, SR1/SR2 check
          * (optional `nortest unlock` does volatile-only 0x50+0x01 BP clear),
-         * erase the unused pool sector 0x2B3000, program a pattern,
-         * readback-verify, then restore the sector's original contents. */
+         * erase the scratch pool sector at NOR_POOL_OFF+0x3000, program a
+         * pattern, readback-verify, then restore the original contents. */
         static uint8_t bak[4096] __attribute__((section(".psram_bss"), aligned(4)));
         static uint8_t pat[1024] __attribute__((section(".psram_bss"), aligned(4)));
         static uint8_t rdbuf[1024] __attribute__((section(".psram_bss"), aligned(4)));
@@ -3049,11 +2906,11 @@ static int usb_handle_line_v2(char *line) {
         }
         uint16_t p[10];
         audio_pcm_dsp_probe(p);
-        uint16_t pcm_ctrl = pcm_read16(DSP_MBOX_CTRL);
-        uint16_t off0 = pcm_read16(DSP_MBOX_OFF0);
-        uint16_t len = pcm_read16(DSP_MBOX_LEN);
-        uint16_t bank = pcm_read16(DSP_MBOX_BANK);
-        uint16_t cursor = pcm_read16(DSP_MBOX_CURSOR);
+        uint16_t pcm_ctrl = REG16(DSP_MBOX_CTRL);
+        uint16_t off0 = REG16(DSP_MBOX_OFF0);
+        uint16_t len = REG16(DSP_MBOX_LEN);
+        uint16_t bank = REG16(DSP_MBOX_BANK);
+        uint16_t cursor = REG16(DSP_MBOX_CURSOR);
         usb_printf("AUDDSP25 cold=%d handshake=%d PCM_CTRL=%u off=%04X len=%04X bnk=%04X cur=%04X\n",
                    rc, rc == 0 ? 1 : 0, (unsigned)pcm_ctrl, (unsigned)off0,
                    (unsigned)len, (unsigned)bank, (unsigned)cursor);
@@ -3079,26 +2936,26 @@ static int usb_handle_line_v2(char *line) {
          *   audmbox geom         -> show off/len/bank/cursor
          */
         if (ntok == 1) {
-            uint16_t s1 = pcm_read16(0x82207C58u);
-            uint16_t s2 = pcm_read16(0x82207C5Au);
-            uint16_t ctrl = pcm_read16(DSP_MBOX_CTRL);
+            uint16_t s1 = REG16(0x82207C58u);
+            uint16_t s2 = REG16(0x82207C5Au);
+            uint16_t ctrl = REG16(DSP_MBOX_CTRL);
             usb_printf("MBOX c58=%04X c5a=%04X PCM_CTRL=%u\n",
                        (unsigned)s1, (unsigned)s2, (unsigned)ctrl);
         } else if (v2_tok_eq(tok[1], tlen[1], "init")) {
-            pcm_write16(0x82207C58u, 0x0101u);
-            pcm_write16(0x82207C5Au, 0x0101u);
+            REG16(0x82207C58u) = 0x0101u;
+            REG16(0x82207C5Au) = 0x0101u;
             usb_printf("MBOX INIT written\n");
         } else if (v2_tok_eq(tok[1], tlen[1], "start")) {
-            pcm_write16(0x82207C58u, 0x0404u);
-            pcm_write16(0x82207C5Au, 0x0404u);
+            REG16(0x82207C58u) = 0x0404u;
+            REG16(0x82207C5Au) = 0x0404u;
             usb_printf("MBOX START written\n");
         } else if (v2_tok_eq(tok[1], tlen[1], "idle")) {
-            pcm_write16(0x82207C58u, 0x0000u);
-            pcm_write16(0x82207C5Au, 0x0000u);
+            REG16(0x82207C58u) = 0x0000u;
+            REG16(0x82207C5Au) = 0x0000u;
             usb_printf("MBOX IDLE written\n");
         } else if (v2_tok_eq(tok[1], tlen[1], "abort")) {
-            pcm_write16(0x82207C58u, 0x4040u);
-            pcm_write16(0x82207C5Au, 0x4040u);
+            REG16(0x82207C58u) = 0x4040u;
+            REG16(0x82207C5Au) = 0x4040u;
             usb_printf("MBOX ABORT written\n");
         } else if (v2_tok_eq(tok[1], tlen[1], "peek")) {
             for (uint32_t a = 0x82207E0Cu; a <= 0x82207E80u; a += 4u) {
@@ -3106,10 +2963,10 @@ static int usb_handle_line_v2(char *line) {
                 usb_printf("%08X: %08X\n", (unsigned)a, (unsigned)v);
             }
         } else if (v2_tok_eq(tok[1], tlen[1], "geom")) {
-            uint16_t off0 = pcm_read16(DSP_MBOX_OFF0);
-            uint16_t len = pcm_read16(DSP_MBOX_LEN);
-            uint16_t bank = pcm_read16(DSP_MBOX_BANK);
-            uint16_t cursor = pcm_read16(DSP_MBOX_CURSOR);
+            uint16_t off0 = REG16(DSP_MBOX_OFF0);
+            uint16_t len = REG16(DSP_MBOX_LEN);
+            uint16_t bank = REG16(DSP_MBOX_BANK);
+            uint16_t cursor = REG16(DSP_MBOX_CURSOR);
             usb_printf("MBOX off=%04X len=%04X bnk=%04X cur=%04X\n",
                        (unsigned)off0, (unsigned)len, (unsigned)bank, (unsigned)cursor);
         } else {
@@ -3127,7 +2984,8 @@ static int usb_handle_line_v2(char *line) {
         /* Dump DSP DPRAM bank 0 (0x82200000, 64 KB) as raw binary over USB.
          * Usage: dspdump [bank] [offset_words] [count_words]
          * Default: bank 0, offset 0, count 0x8000 (64 KB / 2)
-         * Output format: 4-byte header (bank, offset, count, crc32) then 16-bit words LE.
+         * Output: "DSPD", then little-endian u32 bank/off/count, then
+         * count little-endian u16 words, then little-endian CRC-32/ISO-HDLC.
          */
         uint32_t bank = 0u;
         uint32_t off = 0u;
@@ -3137,18 +2995,22 @@ static int usb_handle_line_v2(char *line) {
         if (ntok >= 4) { if (!v2_parse_dec(tok[3], tlen[3], &cnt) || cnt > 0x8000u) { v2_err(cmd, "BADARG"); return 1; } }
         if (off + cnt > 0x8000u) { v2_err(cmd, "BADARG"); return 1; }
         uint32_t crc = 0xFFFFFFFFu;
-        usb_write((const uint8_t *)"DSPD", 4u);                    /* magic */
-        usb_write((const uint8_t *)&bank, 4u);
-        usb_write((const uint8_t *)&off, 4u);
-        usb_write((const uint8_t *)&cnt, 4u);
+        usb_write_raw((const uint8_t *)"DSPD", 4u);                /* magic */
+        usb_write_raw((const uint8_t *)&bank, 4u);
+        usb_write_raw((const uint8_t *)&off, 4u);
+        usb_write_raw((const uint8_t *)&cnt, 4u);
         for (uint32_t i = 0u; i < cnt; i++) {
-            uint16_t w = pcm_read16(DSP_DPRAM_BASE + (bank << 16) + ((off + i) << 1));
+            uint16_t w = REG16(DSP_DPRAM_BASE + (bank << 16) + ((off + i) << 1));
             crc ^= (uint32_t)w;
-            crc = (crc >> 8) ^ (0xEDB88320u & (0xFFFFFFFFu - ((crc & 0xFFu) * 0x100000000u)));
+            for (uint8_t bit = 0u; bit < 16u; bit++) {
+                uint32_t mask = 0u - (crc & 1u);
+                crc = (crc >> 1) ^ (0xEDB88320u & mask);
+            }
             uint8_t buf[2] = { (uint8_t)(w & 0xFFu), (uint8_t)(w >> 8) };
-            usb_write(buf, 2u);
+            usb_write_raw(buf, 2u);
         }
-        usb_write((const uint8_t *)&crc, 4u);
+        crc ^= 0xFFFFFFFFu;
+        usb_write_raw((const uint8_t *)&crc, 4u);
         usb_printf("DSPDUMP bank=%u off=%u cnt=%u crc=%08X\n", (unsigned)bank, (unsigned)off, (unsigned)cnt, (unsigned)crc);
         v2_end(cmd, 0);
 #else
@@ -3366,10 +3228,11 @@ static int usb_handle_line_v2(char *line) {
         audio_wav_stop();
         int sent = audio_pcm_sine_test((uint16_t)freq, (uint16_t)dur);
         const audio_pcm_state_t *st = audio_pcm_state();
-        usb_printf("AUDSINE freq=%u dur=%u sent=%d bnk=%u off=%04X/%04X cnt=%u dsp=%d/%d geom=%u cur=%04X b14=%04X e7a=%04X d74=%04X/%04X\n",
+        usb_printf("AUDSINE freq=%u dur=%u sent=%d bnk=%u off=%04X/%04X cnt=%u dsp=%d/%d start=%d geom=%u cur=%04X b14=%04X e7a=%04X d74=%04X/%04X\n",
                    (unsigned)freq, (unsigned)dur, sent, (unsigned)st->bank,
                    (unsigned)st->off0, (unsigned)st->off1, (unsigned)st->count,
                    audio_pcm_dsp_is_booted(), (int)st->dsp_boot_rc,
+                   (int)st->dsp_start_rc,
                    (unsigned)st->dsp_geom_ok, (unsigned)st->cursor,
                    (unsigned)st->last_b14, (unsigned)st->last_e7a,
                    (unsigned)REG16(0x82207400u), (unsigned)REG16(0x82207402u));
@@ -3760,10 +3623,6 @@ int main(void) {
     dbg_stage = 1u;
     dbg_run_mask = 0u;
     dbg_create_mask = 0u;
-
-    /* Force retention of audio debug commands (audmbox, dspdump) which
-     * are otherwise eliminated by LTO dead-code analysis. */
-    force_audio_commands();
 
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
     /* Re-enable the MT6261 AHB cache for the XIP flash window only.

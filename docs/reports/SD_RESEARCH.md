@@ -1,11 +1,19 @@
 # Lava A3 (MT6261) — SD / File-System Reverse Engineering & Fix Specification
 
-**Date:** 2026-12-13 · **Scope:** everything needed to complete SD-card support and
+**Research started:** 2026-12-13 · **Current implementation status:** 2026-12-23 · **Scope:** SD-card support and
 file reading/management (SD FAT + internal FTL/FAT12) on the custom firmware, derived
 from the regenerated stock images (`primary.bin`, `alice2_decomp_translated.bin`,
 `secmain.bin`). Disassembly evidence: `/tmp/opencode/re_work/sd_re/sd_disasm.txt`
 (reproducer: `disasm_sd.py`, same dir). Confidence: **V** = verified in disassembly
 this pass, **S** = strong evidence, **U** = still open.
+
+> **Current-state note (2026-12-23):** implementation has moved beyond several early
+> read-only/pending statements below. The owner confirms ordinary SD file writes work.
+> Do not run `sdwtest`, raw-sector writes, or Format SD on the owner's non-spare card.
+> The Files app supports file/folder rename, file delete, and empty-folder delete;
+> non-empty folder deletion is rejected. Format SD is implemented but not currently
+> hardware-verified. Historical reverse-engineering notes and dated probe results are
+> retained as evidence, not current instructions to repeat a destructive probe.
 
 ---
 
@@ -17,13 +25,13 @@ Two separate filesystems exist on this device, and conflating them causes most c
 |---|---|---|
 | Controller | MSDC0 @`0xA0130000`, GDMA @`0xA0070000` | SFI SPI-NOR via XIP @`0x10000000` |
 | Format | FAT32 (our reader); stock FS layer via VFILE/FTC/FMT tasks | Custom FTL → logical sectors → FAT12 volume |
-| Current FW | **PIO + GDMA reads HW-verified**; write path (CMD24 + FAT/dirent) **HW-verified 2026-12-22** on the daily-use card via the `sdwtest` probe (see `docs/HW_PROBES.md` P11 for the two bugs found: `SDC_STA` bit-15 pre-wait mask, post-write programming-busy windows). | **Read-only reader complete** (`nor_ftl_read_file`). No writes (NOR program disabled). |
-| Files UI | Read-only subdir browsing; HEX whole file (u16 page), Reader sliding 4 KiB windows | Not browsable in UI (console only) |
+| Current FW | **PIO + GDMA reads HW-verified**; ordinary file writes are owner-confirmed. Destructive probes and Format SD are not authorized on the connected non-spare card. | **Read-only FTL reader complete** (`nor_ftl_read_file`); internal FTL writes remain unimplemented. |
+| Files UI | Subdirectory browsing; file/folder rename; file and empty-folder deletion; HEX whole file (u16 page); Reader sliding 4 KiB windows | Not browsable in UI (console only) |
 
-The hardware path is solved and the read side is complete: chain-walking streaming
-reads back the Files browser (subdirectories), the HEX inspector (whole file) and the
-Reader (sliding 4 KiB windows). What remains is writes, DMA promotion (one HW verdict), and
-the FTL write protocol (fully mapped in §5, unimplemented).
+The SD read path is complete: chain-walking streaming reads back the Files browser
+(subdirectories), HEX inspector (whole file), and Reader (sliding 4 KiB windows). File
+write support is implemented and owner-confirmed; avoid destructive tests on the
+connected card. Internal FTL write support remains unimplemented.
 
 ---
 
@@ -174,7 +182,8 @@ stock UI behavior is not required for file-management completeness.
 
 ### SD/FAT32 (`hal/sd.c` 633 lines, `hal/sd.h`)
 
-- PIO sector read production path (HW-verified), DMA experiment behind `sddma` (§4).
+- PIO sector reads are the fallback; aligned mounted reads use GDMA ch2. PIO and GDMA
+  results were HW-verified; `sddma` remains a comparison probe (§4).
 - `parse_fat32`: MBR (4 slots, first nonzero wins, no type check) or VBR; BPB validation
   (bps=512, spc≠0, FAT32-only: `fatsz16==0 && fatsz32≠0`, root_clu≥2); root dir **first
   sector only**, ≤12 files (`SD_MAX_ROOT_FILES`), 8.3 or assembled LFN names
@@ -186,67 +195,66 @@ stock UI behavior is not required for file-management completeness.
 
 ### Files UI (`services/ui_shell.c`)
 
-- **Files scene:** read-only browser with a per-depth path (`/SD/...`), 7 visible rows,
-  DIR/BIN tags and size; directories push another Files scene with their own listing;
-  files → HEX inspector.
+- **Files scene:** per-depth path (`/SD/...`), 7 visible rows, directory/type tags and
+  size; directories push another Files scene with their own listing; files → HEX
+  inspector. File and folder rename work; file deletion works; empty-folder deletion
+  works and non-empty folders are rejected.
 - **HEX inspector:** 4 KiB window read from the file's FAT chain on demand, paged by a
   u16 cursor (whole file up to 2 MiB; raw sector-0 mode keeps 16 pages).
 - **Reader scene:** root `.TXT` filter, slides 4 KiB windows through the whole file,
   word-wrap + scroll + footer window/size.
 - Write path: the sheet's **Delete** (confirmed) removes a file and frees its chain,
-  **Rename** (confirmed, via the TEXT prompt) updates the directory entry, **Save Log**
-  (confirmed) creates/replaces `LOG.TXT`, and Settings **Format SD** (confirmed) rebuilds
-  the FAT32 volume. No copy/mkdir, and no internal-storage browsing.
+  **Rename** (confirmed, via the TEXT prompt) updates a file or directory entry, and
+  **Save Log** (confirmed) creates/replaces `LOG.TXT`. Settings **Format SD** is present
+  but intentionally not exercised on the non-spare card. No copy/mkdir or internal
+  storage browsing.
 - Simulator stubs mirror the fake-SD contract (mounted, 5 root entries incl. an AUDIO
   directory), implement the range-read API and a writable store, so browser/HEX/Reader
-  and the write path are exercised by the 87-shot run.
+  and write-path UI flows are exercised by the current 110-shot run.
 
 ### Internal FTL reader (`hal/nor.c`)
 
 - Read-only, complete path walk (§5.1/5.3), host-verified vs `dump.bin`; on-device via
-  `nor`/`btnvr` console. NOR writes disabled; JEDEC stub returns 0; settings pool
-  (`0x2B0000–0x2B4000`) range-checked but unwritten → `ui_power` persistence RAM-only.
+  `nor`/`btnvr` console. Internal FTL writes remain unimplemented. NOR-backed settings
+  persistence is a separate, hardware-verified A/B pool at `0x1FC000–0x200000`;
+  it does not modify the internal FTL data area.
 
 ---
 
 ## 8. Implementation specification — completing SD/file support
 
-Priority order (each step independently shippable):
+The original priority list below is updated to match the current repository state:
 
-1. **Offset-based reads for the remaining UI consumers (Reader, HEX).**
-   The HAL chain walk is done (`sd_fat_next_clus`, `sd_open_path`, `sd_read_next_sector`,
-   `sd_seek_sector`; used by the WAV player). Still to do: an offset read
-   `sd_read_file(file_idx, off, buf, len)` for HEX/Reader (keep 512 B–4 KB buffers; never
-   whole-file), then switch those consumers. Simulator stub: multi-sector fake files +
-   chain test. *No stock transcription needed — standard FAT32 semantics, our parser
-   already validates the BPB fields this needs.*
+1. **Offset-based reads for the remaining UI consumers (Reader, HEX). DONE.** The HAL
+   chain walk (`sd_fat_next_clus`, `sd_open_path`, `sd_read_next_sector`,
+   `sd_seek_sector`, `sd_read_clus_range`) backs the WAV player, Hex pages, Reader
+   windows, and nested Files listings. Simulator coverage includes multi-sector files.
 2. **Deeper polish.** DONE: directory descent (per-depth listing/path in `ui_shell.c`),
    LFN assembly (`hal/fat_lfn.h`, checksum-validated, host test `make -C firmware
    test-lfn`) and full directory cluster-chain walking (`sd_dir_walk`). Remaining:
    non-ASCII LFN translation (currently degrades to `?`), and a root cluster-chain walk
    in the internal FTL reader (sd.c's SD path is complete).
-3. **DMA promotion.** HW: `sddma` sweep → `match=1`; transcribe ctx defaults at caller
-   `0x1000EC24` to hard-code chan/CON; then `sd_read_sector` switches to DMA with PIO
-   fallback on rc≠0. (PIO remains correct fallback forever.)
-4. **SD writes (implemented; HW verdict pending).** CMD24 single-block PIO
+3. **DMA promotion. DONE.** Aligned mounted reads use GDMA ch2 with PIO fallback;
+   `sddma` comparison passes.
+4. **SD writes. IMPLEMENTED; ordinary writes owner-confirmed.** CMD24 single-block PIO
    (`sd_write_sector`), FAT allocation/free kept coherent with the read cache
    (`sd_alloc_cluster`/`sd_free_chain`), directory entry create/update/delete
    (`sd_create_file`/`sd_delete_file`/`sd_rename`) and a quick FAT32 format
-   (`sd_format`: VBR + zeroed FAT + root cluster, MBR kept). All UI actions are behind
-   confirm modals. Still open: mkdir/copy, FAT12/16, and a hardware write test.
-5. **NOR erase/program (unblocks settings + FTL writes).** RE2 supplies the pieces:
+   (`sd_format`: VBR + zeroed FAT + root cluster, MBR kept). UI mutations use
+   confirmation where appropriate. The connected card is not spare; do not run another
+   destructive write probe or Format SD. Still open: mkdir/copy and FAT12/16.
+5. **NOR erase/program for settings. DONE and HW-proven.** Settings writes use the
+   protected A/B pool at `0x1FC000–0x200000`; this does not implement FTL writes. RE2
+   supplied the pieces:
    erase wrapper `0x1003A396` → DAL `0x100BBA34` (range driver `0x100BBA80`, SFI
    primitives `0x100BBD7A/D3C/404`) and the EF7016 DFCONFIG (`DIRECT=0xEB0B57F0`,
-   DeviceID `0x001670EF`; `re2/bromsfi/ef7016_dfconfig.c`). Implement as `.ramfunc`
-   (SRAM-resident, XIP_cache-safe) probe: JEDEC id → sector erase in pool → program →
-   readback-verify, all pool-range-checked (`0x2B0000–0x2B4000` settings pool first;
-   FTL region only after GC protocol below).
+   DeviceID `0x001670EF`; `re2/bromsfi/ef7016_dfconfig.c`).
 6. **FTL writes.** Implement stage protocol (§5.2): pick free block (`0xFF`), program
    header+data, advance type `0x39→0x3D→0x7D→0xBD` via byte programs, invalidate old
    seq copies by `0xFD` marking; GC per `0x100259DA` policy. Only after (5) is HW-proven.
-7. **File-management UI.** Files scene operations on the new streaming API: open (HEX/Reader
-   by type), play (audio), delete (SD write path), properties; internal FTL browsing via
-   `nor_ftl_read_file` directory listing (needs a list API mirroring §5.3 walk).
+7. **File-management UI. IMPLEMENTED for SD.** Files supports type routing, Hex/Reader,
+   file/folder rename, file delete, empty-folder delete, properties, and Save Log. Internal
+   FTL browsing still needs a list API mirroring the §5.3 walk.
 
 ### HW test protocol (existing commands, no new code)
 

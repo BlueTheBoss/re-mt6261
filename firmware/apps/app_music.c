@@ -880,7 +880,8 @@ static void draw_music_now_playing(uint32_t now, const ui_theme_t *th, sys_cfg_t
         ui_txt(46, UI_VIEW_Y + 17, FONT_MICRO, "PICK A SONG", th->muted, 78);
     }
 
-    if (wi->state == AUDIO_WAV_ERROR || pcm->dsp_boot_rc != 0) {
+    if (wi->state == AUDIO_WAV_ERROR || pcm->dsp_boot_rc != 0 ||
+        (pcm->active && pcm->dsp_start_rc != DSP_PCM_CTRL_RUNNING)) {
         dsp_badge = "DSP ERR";
         dsp_col = th->err;
     } else if (!pcm->dsp_geom_ok || !pcm->active) {

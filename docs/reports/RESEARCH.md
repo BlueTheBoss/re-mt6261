@@ -5,6 +5,17 @@ SPI-NOR) + `brom.bin` (64 KB BootROM), the decompression of every embedded image
 inventories of BROM/bootloaders/primary-MAUI, GSM/BT transcription mapping, asset/string
 regeneration, and the hardware-probe plan for remaining runtime unknowns.
 
+> **Current-state correction (2026-12-23):** This report preserves dated
+> reverse-engineering and bring-up snapshots. For current behavior, use the
+> repository [README](../../README.md), [roadmap](../ROADMAP.md), and
+> [hardware probes](../HW_PROBES.md). SD CMD24 writes are implemented and the
+> owner confirms ordinary file writes work; Files supports directory browsing,
+> rename, and safe empty-folder deletion. NOR erase/program and A/B settings
+> are hardware-proven at `0x1FC000–0x200000`. Do not repeat destructive SD
+> probes or format the owner's non-spare card. Older statements below that say
+> SD writes are pending, Files is read-only, or NOR writes are disabled describe
+> earlier snapshots, not the current tree.
+
 This file consolidates `docs/STOCK_RE.md` (waves 1–19, Dec 2026-12-06…09), `docs/HARDWARE_NOTES.md` §10,
 `docs/HARDWARE_NOTES.md`, and the 2026-12-13 eight-track regeneration campaign
 (`TRACKING.md` index in `/tmp/opencode/re_work/`). Where this file and older docs disagree,

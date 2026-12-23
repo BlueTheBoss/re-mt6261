@@ -50,6 +50,7 @@ typedef struct {
     uint8_t  active;      /* 1 while PCM path & AFE route are enabled */
     uint8_t  dsp_geom_ok; /* 1 if DSP mailboxes supplied valid geometry */
     int8_t   dsp_boot_rc; /* last audio_pcm_dsp_cold_boot() result (0=ok) */
+    int8_t   dsp_start_rc; /* last PCM CTRL handshake result (8=RUNNING) */
     uint16_t last_b14;    /* 0x82207B14 snapshot before playback off */
     uint16_t last_e7a;    /* 0x82207E7A snapshot before playback off */
 } audio_pcm_state_t;

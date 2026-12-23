@@ -13,9 +13,9 @@ static void check(const char *what, int ok)
     if (!ok) failures++;
 }
 
-static const scene_ops_t CALC = { SCENE_CALC, "calc", NULL, NULL, NULL, NULL, NULL };
-static const scene_ops_t HOME = { SCENE_HOME, "home", NULL, NULL, NULL, NULL, NULL };
-static const scene_ops_t BAD_ID = { SCENE_COUNT, "bad", NULL, NULL, NULL, NULL, NULL };
+static const scene_ops_t CALC = { SCENE_CALC, "calc", NULL, NULL, NULL, NULL, NULL, NULL };
+static const scene_ops_t HOME = { SCENE_HOME, "home", NULL, NULL, NULL, NULL, NULL, NULL };
+static const scene_ops_t BAD_ID = { SCENE_COUNT, "bad", NULL, NULL, NULL, NULL, NULL, NULL };
 
 int main(void)
 {
@@ -41,7 +41,7 @@ int main(void)
         scene_ops_t *ops = (scene_ops_t *)&filler[id];
         /* filler entries need a valid id; copy into a mutable slot */
         static scene_ops_t slots[SCENE_COUNT];
-        slots[id] = (scene_ops_t){ (uint8_t)id, "f", NULL, NULL, NULL, NULL, NULL };
+        slots[id] = (scene_ops_t){ (uint8_t)id, "f", NULL, NULL, NULL, NULL, NULL, NULL };
         (void)ops;
         if (scene_register(&slots[id]) == 0) added++;
         else break;

@@ -341,9 +341,9 @@ static void pb_save_new(void)
     pb_encode(0u, g_pb.draft_name, g_pb.draft_number, 0u, &g_pb.rec);
     id = store_put(STORE_TYPE_CONTACT, &g_pb.rec);
     if (id != 0u) {
-        (void)store_save();
-        ui_toast("SAVED", 1100u);
-        ui_feedback(FB_CLICK);
+        int ok = (store_save() == 0);
+        ui_toast(ok ? "SAVED" : "SD SAVE ERR", 1100u);
+        ui_feedback(ok ? FB_CLICK : FB_BUMP);
     } else {
         ui_toast("STORE FULL", 1100u);
         ui_feedback(FB_BUMP);
@@ -358,8 +358,9 @@ static void pb_toggle_favourite(void)
     pb_encode(g_pb.sel_id, g_pb.contact.name, g_pb.contact.number,
               g_pb.contact.flags, &g_pb.rec);
     if (store_put(STORE_TYPE_CONTACT, &g_pb.rec) != 0u) {
-        (void)store_save();
-        ui_feedback(FB_CLICK);
+        int ok = (store_save() == 0);
+        ui_toast(ok ? "UPDATED" : "SD SAVE ERR", 1100u);
+        ui_feedback(ok ? FB_CLICK : FB_BUMP);
     } else {
         ui_feedback(FB_BUMP);
     }
@@ -438,9 +439,9 @@ static void pb_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
         if (ev != EV_PRESS) return;
         if (key == KEY_OK || key == KEY_LSK || key == KEY_CALL) {
             if (g_pb.sel_id != 0u && store_delete(STORE_TYPE_CONTACT, g_pb.sel_id)) {
-                (void)store_save();
-                ui_toast("DELETED", 1100u);
-                ui_feedback(FB_CLICK);
+                int ok = (store_save() == 0);
+                ui_toast(ok ? "DELETED" : "SD SAVE ERR", 1100u);
+                ui_feedback(ok ? FB_CLICK : FB_BUMP);
             } else {
                 ui_feedback(FB_BUMP);
             }

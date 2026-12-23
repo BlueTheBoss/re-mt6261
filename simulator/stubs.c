@@ -553,6 +553,8 @@ void torch_toggle(void) { torch_state = (uint8_t)!torch_state; }
 int headset_present(void) { return sim_headset; }
 
 /* ---------------- NOR stub (erased, writes disabled like HAL) ---------------- */
+static uint32_t sim_nor_erase_calls;
+uint32_t sim_nor_erase_count(void) { return sim_nor_erase_calls; }
 int nor_read(uint32_t off, void *buf, uint32_t len)
 {
     (void)off;
@@ -560,7 +562,12 @@ int nor_read(uint32_t off, void *buf, uint32_t len)
     return 0;
 }
 uint32_t nor_jedec(void) { return 0; }
-int nor_sector_erase(uint32_t off) { (void)off; return -1; }
+int nor_sector_erase(uint32_t off)
+{
+    (void)off;
+    sim_nor_erase_calls++;
+    return -1;
+}
 int nor_program(uint32_t off, const void *buf, uint32_t len)
 {
     (void)off; (void)buf; (void)len;

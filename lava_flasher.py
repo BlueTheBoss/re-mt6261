@@ -63,7 +63,7 @@ def detect_usb_state() -> tuple[str, str]:
         except OSError:
             continue
         if vid == "0e8d" and pid == "0003":
-            return ("brom", "CONNECTED: MediaTek BootROM (0e8d:0003)")
+            return ("brom", "CONNECTED: MT6261 USB (BROM or custom console, 0e8d:0003)")
         if vid == "0e8d" and pid == "0002":
             return ("mass", "CONNECTED: Stock Mass Storage (0e8d:0002) - power off for BROM")
     return ("none", "DISCONNECTED: Waiting for 0e8d:0003 (unplug/power off, hold 0 or *)")
@@ -184,12 +184,17 @@ def validate_fw_ram() -> tuple[bool, str]:
                        f"_bss_end=0x{bss_end:08x} and 0x{stack_top:08x} "
                        f"(need >= {MIN_STACK_BYTES}).")
 
-    newest_src = 0.0
-    for path in FW_DIR.rglob("*"):
-        if "build" in path.parts or not path.is_file():
-            continue
-        if path.suffix.lower() in (".c", ".h", ".s", ".ld") or path.name == "Makefile":
-            newest_src = max(newest_src, path.stat().st_mtime)
+    # Mirror the actual `fw_ram.elf` prerequisites. Flash-only app/service
+    # edits must not make a valid SRAM image look stale.
+    ram_inputs = [
+        "boot/start.S", "hal/usb_serial.c", "hal/lcd.c", "hal/torch.c",
+        "hal/nor.c", "main.c", "boot/ram.ld", "Makefile",
+    ]
+    newest_src = max(
+        (FW_DIR.joinpath(rel).stat().st_mtime for rel in ram_inputs
+         if FW_DIR.joinpath(rel).is_file()),
+        default=0.0,
+    )
     if newest_src and FW_RAM.stat().st_mtime < newest_src:
         return False, "fw_ram.bin is older than the firmware sources/linker script. Run [1] Build."
 
@@ -312,6 +317,8 @@ class FlasherTUI:
             ("5", "Flash Bare-Metal to 0x00A000 (Verified)", self.act_flash_custom),
             ("6", "Restore Stock Quick (modified sectors from dump.bin)", self.act_restore_slot),
             ("7", "Restore FULL 4 MB Stock from dump.bin (slow)", self.act_restore_full),
+            ("8", "Self-Update Running Firmware over USB", self.act_self_update),
+            ("9", "Live Version + Short Audio PCM Probe", self.act_live_probe),
             ("c", "Clear Log Pane", self.act_clear_log),
             ("q", "Quit", self.act_quit),
         ]
@@ -658,6 +665,57 @@ class FlasherTUI:
 
     def act_restore_full(self) -> None:
         self._restore_range(0x000000, 0x400000, "FULL 4 MB (0x000000..0x400000)")
+
+    def _dbg_cmd(self, *args: str) -> list[str]:
+        """Run lava_dbg.py, preferring CDC tty with direct USB fallback."""
+        return [sys.executable, str(ROOT / "lava_dbg.py"), *args]
+
+    def act_self_update(self) -> None:
+        ok, msg = validate_flash_image(FW_FLASH)
+        if not ok:
+            self.log(f"BLOCKED: {msg}")
+            return
+        if not self.prompt_confirm(
+            f"Self-update {FW_FLASH.name} from running custom firmware? {msg}",
+            "UPDATE",
+        ):
+            self.log("Self-update aborted.")
+            return
+
+        def job() -> None:
+            self.log("Connect the running custom firmware over USB; do not unplug during apply.")
+            rc = run_streaming_cmd(
+                self._dbg_cmd("--yes", "fwup", str(FW_FLASH)),
+                ROOT,
+                self.log,
+                self.cancel_event,
+            )
+            if rc == 0:
+                self.log("Self-update accepted; wait for the phone to reboot before reconnecting.")
+            else:
+                self.log(f"Self-update failed (rc={rc}).")
+
+        self.start_task("Self-Update Running Firmware", job)
+
+    def act_live_probe(self) -> None:
+        def job() -> None:
+            self.log("Reading running firmware version over USB...")
+            rc = run_streaming_cmd(
+                self._dbg_cmd("ver"), ROOT, self.log, self.cancel_event
+            )
+            if rc != 0:
+                self.log(f"Version query failed (rc={rc}); audio probe skipped.")
+                return
+            self.log("Playing a 440 Hz, 500 ms PCM probe; observe the speaker and start state.")
+            rc = run_streaming_cmd(
+                self._dbg_cmd("--yes", "raw", "audsine", "440", "500"),
+                ROOT,
+                self.log,
+                self.cancel_event,
+            )
+            self.log("Audio probe complete." if rc == 0 else f"Audio probe failed (rc={rc}).")
+
+        self.start_task("Live Device + Audio Probe", job)
 
     def act_clear_log(self) -> None:
         self.logs.clear()

@@ -20,7 +20,8 @@ Outputs in `simulator/out/`:
 - `NN_<scene>.png` — 512×640 (4× nearest-neighbour) per scenario,
   brightness scaled by the recorded backlight level (off = black)
 - `contact_sheet.png` — all shots on one sheet (lexical order, so
-  frame-sequence frames sit together; ~90 shots ≈ 23 rows at 4 cols)
+  frame-sequence frames sit together; current run captures 110 shots
+  (about 28 rows at 4 columns)
 - `index.html` — gallery page
 
 `render.py` deletes stale `*.png` files in `out/` that have no matching
@@ -59,7 +60,10 @@ frame 0.
   Settings, Signal scope, Stopwatch, About, Quick Sheet, Power Menu,
   Lock, headset/low-battery/charging edges, dim/first-click-wake, and
   the boot/deck/transition/pressed/list-glide motion frame sequences
-  above.
+  above. It also exercises the Date Fmt OK action (DMY → MDY), confirms
+  the resulting Home date rendering, opens Last Crash with no record,
+  and asserts that closing untouched Quick Settings makes no NOR erase
+  attempt while a real setting change causes exactly one deferred save.
 - MMIO window: the real `hal/mt6261.h` macros dereference absolute
   `0xA0xxxxxx` addresses; the harness `mmap`s `0xA0000000` (16 MB,
   `MAP_FIXED_NOREPLACE`) anonymously and advances `GPT4_DAT` in
@@ -70,12 +74,15 @@ frame 0.
 Set `SIM_VERBOSE=1` to forward `usb_printf` to stderr.
 
 
-## Coverage (90 shots)
+## Coverage (110 shots)
 
 Scenarios 01–32: home/deck, themes, torch, launcher, Files/Hex,
 Settings, Signal, Stopwatch, About, Quick Sheet, Power Menu, lock,
 headset, low-battery, charging, dim/wake, plus motion sequences
 (boot, deck/settings/list glides, OK-pressed).
 33–44: per-theme home shots, deep settings scroll, lock hold/shake,
-low-battery 15%, charge-done, Files action sheet.
-Stale PNGs from older runs are auto-deleted by render.py.
+low-battery 15%, charge-done, Files action sheet. Later scenarios cover
+calculator/calendar/music/authenticator/alarm/Pomodoro, Files save/delete/
+rename, RTC tabs, Date Fmt and crash-record states, plus the Quick Settings
+NOR-save regression assertions in the run log. Stale PNGs from older runs
+are auto-deleted by render.py.

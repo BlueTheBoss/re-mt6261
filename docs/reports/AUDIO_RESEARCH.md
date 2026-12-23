@@ -452,3 +452,23 @@ python3 /tmp/opencode/re_work/audio_re/disasm_audio.py > /tmp/opencode/re_work/a
 
 Cross-refs: `RESEARCH.md` §4/§6/§8, `docs/STOCK_RE.md` §3/§4.2/§6/§13.1/§13.6,
 `docs/HARDWARE_NOTES.md` §audio, BT/GSM DSP-load context in RESEARCH.md §8–9.
+
+## 11. Current implementation update (2026-12-23)
+
+The earlier Phase 0/1 task list above is historical and is partially implemented:
+
+- `firmware/hal/dsp_audio_init_data.h` now contains the recovered stock DM init
+  blocks (82, 40, and 32 words) and `audio_pcm.c` copies them to the observed
+  DM addresses, after writing the stock audio-table preamble at `0x82207CAA` and
+  `0x82207CAE`.
+- `audio_pcm_init()` now calls `audio_pcm_dsp_start()` after the playback route
+  and ring parameters are configured. `audsine` and the Music UI expose start
+  failure separately from geometry failure.
+- Hardware still reports DSP state INIT (`0x82207B14=0x8000`), no ring geometry,
+  and no sound. The missing AP-side start call and static DM init hypothesis are
+  closed; DSP task execution/dispatch remains the blocker. See `docs/HW_PROBES.md`
+  for the selector, TDMA, and DM init experiments.
+
+The next useful work is to identify what starts or schedules the DSP PCM task in
+the stock boot/runtime sequence. Do not repeat selector sweeps or treat the
+AP-side PCM start request as missing.

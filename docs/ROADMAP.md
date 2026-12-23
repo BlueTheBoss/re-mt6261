@@ -1,6 +1,6 @@
 # Roadmap — re-mt6261 (`KOZO OS` / Lava A3)
 
-Integrated plan combining verified hardware status (`master` @ `d1fd9cf`+) with the **MuditaOS vs re-mt6261 gap analysis** (2026-12-20, @Irfan; updated 2026-12-22).
+Integrated plan combining the current firmware tree and verified hardware status with the **MuditaOS vs re-mt6261 gap analysis** (original analysis 2026-12-20; current-state pass 2026-12-23).
 
 > **Hard constraints (MT6261):** 4,608 B FreeRTOS heap (`864 B` free right now), ~12 KB usable SYSRAM (`432 B` main SVC stack free), cooperative scheduler (`configUSE_PREEMPTION=0`), 4 MB PSRAM (`~2.1 MB` free in `.psram_bss`), 4 MB Winbond W25Q32JV NOR (`0x1FC000–0x200000` writable pool below PSL lock at `0x200000`).
 >
@@ -12,9 +12,9 @@ Integrated plan combining verified hardware status (`master` @ `d1fd9cf`+) with 
 
 - **Boot & fault handling:** separate ARM mode stacks, fault capture, `.noinit` crash record + `prev_crash_info()`, post-reset `ui_panic_show()`, cold-battery boot, watchdog heartbeat.
 - **Storage:** NOR erase/program & A/B CRC32 settings persistence **HW-proven** (`0x1FC000–0x200000`, `nortest match=1`, `seq=6→7`). SD FAT32 + write path + **SD GDMA ch2 promoted** (`ctrl=0x0004001A`, `match=1` on MBR/VBR/root).
-- **Stack & tooling:** `sd_dir_walk` (`−160 B`), `audio_wav_scan` (`−80 B`), and `usb_handle_line_v2` (`−216 B`) moved to `.psram_bss` (`USB hwm 21w → 75w`). Host UI simulator, 6 host tests (`test-*`), `check_layers.py`, `lava_flasher.py`, `lava_dbg.py`.
+- **Stack & tooling:** `sd_dir_walk` (`−160 B`), `audio_wav_scan` (`−80 B`), and `usb_handle_line_v2` (`−216 B`) moved to `.psram_bss` (`USB hwm 21w → 75w`). Host UI simulator, 13 host tests (`test-*`), `check_layers.py`, `lava_flasher.py`, and `lava_dbg.py`.
 - **UI & apps (19):** 20 themes, diff-suppressed flush, T9 + symbol picker, lock screen, battery gauge, Home next-alarm fallback, Auth `/AUTH.TXT` plaintext warning. *(TOTP Authenticator has no MuditaOS counterpart.)*
-- **Recent deltas since the gap analysis snapshot (`07ff8ce` → `b5461ad`):** SD GDMA ch2 promoted, USB/SD stack fixes landed, `dsp_boot_rc` surfaced (`dsp=0/-1`, phase-1 `0x82207400 == 0x5555` timeout, `0x83010800 == 0xA0180800 == 0x44`), WAV fast-path + 8-frame catch-up landed.
+- **Current tool/UI deltas:** the flasher TUI includes USB self-update and a live version/PCM probe; `lava_dbg.py` supports CDC and direct bulk USB. Quick Settings skips NOR writes unless a persistent value changed. Crash-record navigation is exposed in Settings, and the About screen reports crash-record state and retained log count. The simulator covers the Date Fmt click path and Quick Settings save/no-save behavior.
 
 ## Key Adaptation vs. MuditaOS
 
@@ -29,7 +29,7 @@ MuditaOS gives every `Service` its own thread with C++ heap messages and SQLite.
 ## Phased Plan
 
 ### Phase 0 — Zero-Risk Tooling & Hygiene (No HW Blocker) ✅ done 2026-12-20
-- ✅ `make -C firmware check` target runs `check_layers.py` and all 6 host tests (explicit list so skipped tests fail loudly).
+- ✅ `make -C firmware check` runs `check_layers.py` and all 13 host tests (explicit list so skipped tests fail loudly).
 - ✅ GitHub Actions CI (`.github/workflows/ci.yml`): build `fw_ram.bin` + `fw_flash_gfh.bin`, run `make check`, compile `simulator`.
 - ✅ Git commit hash + build date embedded in `ver`, About screen, and boot splash (`firmware/version.h`).
 - ✅ `.clang-format` and `CHANGELOG.md` added.
@@ -61,7 +61,7 @@ Unblocks every later phone feature and retires the 11.1k-line `ui_shell.c` maint
      - **All-in-One Clock app (`app_clock.c`):** World Clock (IST, UTC, London, NY, Dubai, Tokyo, Sydney), Alarm, Stopwatch (laps), Countdown Timer, and Pomodoro in one tabbed hub.
      - **All-in-One Games Hub (`app_games.c`):** Snake, Simon, and 2048 with Easy/Normal/Hard difficulty, audio SFX/soundtracks, and persistent high scores (`/GAMES.DAT`).
      - **Calendar with Indian Holidays (`app_calendar.c`):** month grid, leap-year math, fixed & 2025–2027 Indian festival/national holidays, jump-to-today.
-     - **Better Files (`app_files.c`):** breadcrumbs, SD space badge, sort/filter, type routing, Hex & Text viewers, rename/delete.
+     - **Better Files (`app_files.c`):** breadcrumbs, SD space badge, sort/filter, type routing, Hex & Text viewers, file and folder rename, file deletion, and safe empty-folder deletion.
      - **Enhanced Reader (`app_reader.c`):** `.TXT`/`.MD`/`.CSV`/`.LOG` word-wrap, font size toggle, auto-scroll, progress bar, persistent bookmarks (`/READBM.DAT`).
      - **Enhanced Photos (`app_photos.c`):** cached `.psram_bss` decode, 1:1/2x zoom & pan, 3s slideshow, multi-frame GIF, EXIF/info card.
      - **iPod-inspired Music app (`app_music.c`):** Songs/Folders/Playlists (`.M3U`)/Recent/Now-Playing, `.WAV`/`.PCM`/`.M3U`, volume/seek/shuffle/repeat/EQ.
@@ -70,22 +70,24 @@ Unblocks every later phone feature and retires the 11.1k-line `ui_shell.c` maint
 6. **Logging & crash durability:** ✅ done 2026-12-20
    - Module log levels + ring buffer flushed to SD on clean shutdown and post-crash boot (with build ID + task name). ✅ (`loglevel` console command with per-tag overrides; the ring now lives in `.noinit` so lines survive a crash/reset; clean shutdown writes `LOG.TXT`, the boot after a crash writes `CRASH.TXT` with a `KOZO OS <hash> <date> reason= task=` header; host test `test-log`)
 
-### Phase 2 — Persistent Record Store, Security & Phone Modes *(No Modem Needed)* ✅ code complete (2026-12-22; HW verification deferred to final pass)
+### Phase 2 — Persistent Record Store, Security & Phone Modes *(No Modem Needed)* ✅ finalized (2026-12-23)
 1. **Versioned record store (`services/store.h/.c`):** ✅ fixed 44 B records (96 max, 4,240 B blob), magic + schema version + body CRC32, per-version migration hook, host test (`test-store`, in `make check`). Backend-pluggable; on device `/STORE.DAT` via the SD create-or-replace path (registered in `main.c`; RAM-only in simulator). Single-file export = the blob itself; import = replace file + reboot (no in-app picker yet).
 2. **Core apps on the record store:** ✅
    - **Phonebook** (`apps/app_phonebook.c`): list, detail, favourite toggle, add (T9 name + number), delete w/ confirm, `#` substring search. (One number per contact; groups/SIM import deferred.)
    - **Notes** (`apps/app_notes.c`): list, wrapped body view, add/edit (replace-by-id), delete w/ confirm.
-   - **Calendar events** (`apps/app_calendar.c`, `SCENE_CALEVT`): sorted list, NEXT-30D filter, add via field setters + title entry, delete w/ confirm; repeat once/daily/weekly/yearly. (Reminder hook into Alarm service not wired.)
+   - **Calendar events** (`apps/app_calendar.c`, `SCENE_CALEVT`): sorted list, NEXT-30D filter, add via field setters + title entry, delete w/ confirm; repeat once/daily/weekly/yearly. Calendar reminders now enqueue high-priority popups at the event minute.
    - **Alarm upgrade:** repeat/snooze pre-existing; RTC low-power wake **HW-deferred**; alarm table stays on SD (NOR move not done).
    - **Home notifications:** popup queue (Phase 1 item 4) is the notification surface; a persistent notification-center list is **not** built.
    - **Phone modes:** ✅ cfg `phone_mode` (NORMAL/OFFLINE/DND, Settings › SYSTEM), status-bar indicator, DND gates popups (with silent flag). (No modem exists yet, so OFFLINE is currently indicator-only.)
    - **Meditation** (`apps/app_meditation.c`): duration picker, countdown, cancel, SESSION log records + totals on the pick screen.
 3. **Settings & security additions:**
-   - **Lock code (PIN):** ✅ cfg v2 `pin_enabled`/`pin_hash` (FNV-1a-16 over `"LAVA"`+4 digits, never stored in plaintext), Settings › Lock PIN set/clear flow, lock-screen digit entry with dots + shake-on-mismatch, STAR-hold unlock retained. (No retry backoff; `/AUTH.TXT` itself is still plaintext on SD.)
+   - **Lock code (PIN):** ✅ cfg v2 `pin_enabled`/`pin_hash` (FNV-1a-16 over `"LAVA"`+4 digits, never stored in plaintext), Settings › Lock PIN set/clear flow, lock-screen digit entry with dots + shake-on-mismatch, STAR-hold unlock retained. Three consecutive failures now pause PIN input with progressive 30–300 s delays during the current boot. `/AUTH.TXT` itself is still plaintext on SD.
    - **Settings format v2:** ✅ `SYS_CFG_VERSION` 2 with v1→v2 migration on load (`cfg_migrate_v1`, migrated devices get `onboarded=1`); new fields phone_mode/date_fmt/onboarded/pin. **Timezone** (RTC_SPAR0) pre-existing; **date format** DMY/MDY ✅ (Home applies it); per-app sound selection ✗ deferred; colour/pixel test = existing Diagnostics/LAB screens (partial); **factory reset** ✅ extended to wipe the record store too.
    - **First-run onboarding:** ✅ minimal — fresh configs boot into Settings with a FIRST SETUP toast; SYSTEM › Finish Setup persists `onboarded=1`.
-   - **i18n prep:** ✗ deferred (no string-ID table yet).
-4. **Power & update safety:** ⏳ mostly HW/tooling-deferred — off-charge boot flow pre-existing (charge-done bit still to hunt on HW); vote-based CPU governor ✗ (needs idle measurement); on-device firmware update ✅ (USB self-update: upload → NOR slot rewrite → verify → reset, HW-verified; see HW_PROBES P15) and freeze auto-reboot ✅ (tick-ISR detector → WDT_SWRST, HW-verified; P16); framed USB protocol ✗ (line console + `uidump`/`set` exist today).
+   - **i18n prep:** intentionally deferred to localization work; no user-facing locale feature is claimed in Phase 2.
+4. **Power & update safety:** off-charge boot flow is pre-existing; RTC wake and CPU governor require dedicated hardware power-cycle/idle measurements and remain platform work. On-device firmware update ✅ (USB self-update: upload → NOR slot rewrite → verify → reset, HW-verified; see HW_PROBES P15) and freeze auto-reboot ✅ (tick-ISR detector → WDT_SWRST, HW-verified; P16). The current line protocol has command framing and acknowledgements; a binary framed transport is deferred to USB tooling work.
+
+**Phase 2 closure:** the no-modem user-facing scope is complete. Items requiring a SIM, cryptographic vault design, low-power wake measurements, DSP audio, locale product work, or new USB tooling are explicitly outside this phase. The record-store data file is `/STORE.DAT`; the existing Files app remains the user-facing file manager.
 
 **cfg v2 migration note:** existing devices' v1 NOR slots migrate in RAM and are rewritten as v2 on the next settings save; verify `settings` persistence + PIN lock/unlock on hardware in the final pass.
 
@@ -94,7 +96,7 @@ Unblocks every later phone feature and retires the 11.1k-line `ui_shell.c` maint
 2. **FM Radio:** ✅ **tuner HW-verified 2026-12-23** (headset antenna in): tune word `reg65 = (freq-640)<<1`, ramp-down `reg63 bit8` + ack `reg69`, TUNE `reg63 bit0` / SEEK bit1, poll `reg69 bit0`, channel `reg6F[13:4]` (`freq = 640 + chan/2`), RSSI `reg6C[9:0]` - tuned 100.0 and 89.1 MHz read back exactly. Remaining: FM audio routing to speaker/headset (shares the DSP PCM path), plus porting tune/seek into `fm.c` commands.
 3. **Bluetooth:** `bt_patch_blob.h` is bundled in firmware and `firmware/bt/` holds `btstack_config.h` + `hci_transport_btif.c`. Remaining blocker: crack why BT core returns `acks=0 rxtot=0 sta=0060` even with stock `ALICE_2` power-cycle + `0xA01C0108` EFUSE trim (`reset`, `nozero`, `rxie`, `dma` all tested); then vendor Classic-only `refs/btstack/` and wire HCI → L2CAP/RFCOMM/HFP/A2DP + pairing + `@BT` persistence.
 4. **Camera (`cam10`):** determine why `ID_A`/`ID_B` return `00` and why `I2C_STA0C` ignores ACK (`scanhw` 112/112 even with `CTRL08` bit 5); verify `MCLK`, `CMPDN`/`CMRST`, pinmux; then `hal/camera.c` + viewfinder.
-5. **SD write smoke:** verify Delete / Rename / Save Log / `/ALARMS.TXT` / `/AUTH.TXT` / `Format SD` on a **spare** SD card.
+5. **SD writes:** user confirms file writes work on the connected card. The card is not a spare; do not run destructive `sdwtest` or Format SD probes on it. Delete / Rename / Save Log / `/ALARMS.TXT` / `/AUTH.TXT` remain available for normal use. Format SD remains unverified in this pass.
 
 ### Phase 4 — Cellular / GSM / SIM Stack *(Largest Separate Project)*
 MuditaOS's AT-command layer does **not** apply (MT6261 modem is on-chip):

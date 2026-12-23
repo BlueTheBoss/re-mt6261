@@ -19,10 +19,12 @@ LD_RWX_FLAG := $(shell $(LD) --help 2>/dev/null | grep -q -- '--no-warn-rwx-segm
 GIT_HASH   ?= $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
 BUILD_DATE ?= $(shell date -u +%Y-%m-%d)
 VER_DEFS   := -DGIT_HASH='"$(GIT_HASH)"' -DBUILD_DATE='"$(BUILD_DATE)"'
-CFLAGS  := -march=armv5te -mthumb -mthumb-interwork -Os -Wall -Wextra -ffreestanding -nostdlib -fno-builtin -I. -Ikernel/include $(VER_DEFS)
+CFLAGS  := -march=armv5te -mthumb -mthumb-interwork -Os -flto -Wall -Wextra -ffreestanding -nostdlib -fno-builtin -I. -Ikernel/include $(VER_DEFS)
+# NOR writes are enabled for flash images; SRAM bring-up images pin them off.
+NOR_WRITE ?= 1
 FLASH_CFLAGS := $(CFLAGS) -O2 -fno-strict-aliasing -DNOR_WRITE_ENABLE=$(NOR_WRITE)
 RAM_CFLAGS := $(CFLAGS) -DNOR_WRITE_ENABLE=0
-LDFLAGS := -nostdlib -lgcc $(LD_RWX_FLAG) -Wl,-u,handle_audmbox -Wl,-u,handle_dspdump -Wl,-u,force_audio_commands
+LDFLAGS := -nostdlib -lgcc -flto $(LD_RWX_FLAG)
 RAM_LDFLAGS := $(LDFLAGS)
 
 # Layer 1 + 2 glue: CPU/boot bring-up and the superloop (main.c is

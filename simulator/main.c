@@ -35,6 +35,7 @@ extern uint16_t ui_sim_auth_count(void);
 extern uint32_t ui_sim_auth_code0(void);
 extern uint16_t ui_sim_alarm_count(void);
 extern uint8_t ui_sim_alarm_ringing(void); /* matches ui_shell.c definition */
+extern uint32_t sim_nor_erase_count(void);
 
 uint32_t sim_now_ms = 0;
 
@@ -310,11 +311,32 @@ int main(void)
     sim_tap(KPD_KEY_RSK); /* -> Home */
     sim_advance(300);
 
-    /* Quick Control Sheet: long LSK (>=600 ms LONG event). */
+    /* Quick Control Sheet: open and dismiss without changing anything.
+     * A close must not attempt a NOR erase/program for an unchanged cfg. */
+    uint32_t quick_nor_before = sim_nor_erase_count();
     sim_hold(KPD_KEY_LSK, 750);
     sim_shot("16_quick_sheet");
     sim_tap(KPD_KEY_RSK);
     sim_advance(300);
+    if (sim_nor_erase_count() != quick_nor_before) {
+        printf("FAIL: untouched Quick Settings attempted NOR save (%u -> %u)\n",
+               (unsigned)quick_nor_before,
+               (unsigned)sim_nor_erase_count());
+        return 1;
+    }
+    printf("PASS: untouched Quick Settings close performs no NOR erase\n");
+    quick_nor_before = sim_nor_erase_count();
+    sim_hold(KPD_KEY_LSK, 750);
+    sim_tap(KPD_KEY_RIGHT); /* Bright +1: exactly one deferred save */
+    sim_tap(KPD_KEY_RSK);
+    sim_advance(300);
+    if (sim_nor_erase_count() != quick_nor_before + 1u) {
+        printf("FAIL: changed Quick Settings save count (%u -> %u)\n",
+               (unsigned)quick_nor_before,
+               (unsigned)sim_nor_erase_count());
+        return 1;
+    }
+    printf("PASS: changed Quick Settings performs one deferred NOR save\n");
 
     /* Power menu: END held >=5000 ms. */
     sim_key_down(KPD_KEY_END);
@@ -916,6 +938,32 @@ int main(void)
     sim_tap(KPD_KEY_RSK); /* -> About */
     sim_tap(KPD_KEY_END); /* -> home */
     sim_advance(200);
+
+    /* --- Settings polish: Date Format toggle and empty crash record --- */
+    sim_open_app(9); /* Settings */
+    sim_tap(KPD_KEY_DOWN); sim_tap(KPD_KEY_DOWN); sim_tap(KPD_KEY_DOWN);
+    sim_tap(KPD_KEY_OK); /* Clock group */
+    sim_tap(KPD_KEY_DOWN); sim_tap(KPD_KEY_DOWN); sim_tap(KPD_KEY_DOWN);
+    sim_shot("85_date_format_dmy");
+    sim_tap(KPD_KEY_OK); /* exercise the reported Date Fmt click */
+    sim_advance(300);
+    sim_shot("86_date_format_mdy");
+    sim_tap(KPD_KEY_END); /* back to category picker */
+    sim_tap(KPD_KEY_END); /* return to launcher */
+    sim_tap(KPD_KEY_END); /* home */
+    sim_advance(200);
+    sim_shot("86b_home_date_mdy");
+
+    sim_open_app(9); /* Settings */
+    for (int i = 0; i < 6; i++) sim_tap(KPD_KEY_DOWN); /* System group */
+    sim_tap(KPD_KEY_OK);
+    sim_tap(KPD_KEY_DOWN); /* About -> Last Crash */
+    sim_shot("87_last_crash_row");
+    sim_tap(KPD_KEY_OK);
+    sim_advance(250);
+    sim_shot("88_last_crash_empty");
+    sim_tap(KPD_KEY_END);
+    sim_tap(KPD_KEY_END);
 
     printf("done: t=%ums beeps=%d dpram_writes=%u usb_capture=%u bytes "
            "range_reads=%u audio_dir_lists=%u store_c=%u store_u=%u store_d=%u "

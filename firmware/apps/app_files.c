@@ -706,8 +706,12 @@ static void fs_draw_del_conf(const ui_theme_t *th)
     const sd_file_t *e = fs_selected();
     ui_dim_bayer2x2(0, UI_VIEW_Y, UI_W, UI_VIEW_H, th->bg);
     ui_draw_card_elev(10, 42, 108, 70, th->surface);
-    ui_txt_cx(64, 48, FONT_BODY, "DELETE FILE?", th->err, 96);
+    ui_txt_cx(64, 48, FONT_BODY, (e != NULL && e->is_dir)
+              ? "DELETE FOLDER?" : "DELETE FILE?", th->err, 96);
     fs_txt_trunc_ext(16, 66, FONT_MICRO, e ? e->name : "", th->fg, 96);
+    if (e != NULL && e->is_dir) {
+        ui_txt_cx(64, 78, FONT_MICRO, "EMPTY FOLDERS ONLY", th->muted, 96);
+    }
     ui_txt_cx(64, 86, FONT_MICRO, "OK: YES   RSK: NO", th->muted, 98);
 }
 
@@ -763,13 +767,11 @@ static void fs_exec_menu(uint32_t now)
         ui_request_redraw();
         break;
     case 2u: /* DELETE */
-        if (e->is_dir) { ui_toast("DIR DELETE N/A", 900u); ui_feedback(FB_BUMP); break; }
         g_fs.ui_mode = FILES_UI_DEL_CONF;
         ui_feedback(FB_CLICK);
         ui_request_redraw();
         break;
     case 3u: /* RENAME */
-        if (e->is_dir) { ui_toast("DIR RENAME N/A", 900u); ui_feedback(FB_BUMP); break; }
         ui_text_begin(&g_fs.t9, e->name, 23u);
         g_fs.ui_mode = FILES_UI_RENAME;
         ui_feedback(FB_CLICK);
@@ -893,7 +895,9 @@ static void files_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
             const sd_file_t *e = fs_selected();
             if (e != NULL) {
                 int rc = sd_delete_file(e);
-                ui_toast(rc == 0 ? "DELETED" : "DEL ERR", 1100u);
+                ui_toast(rc == 0 ? "DELETED" :
+                         (rc == -2 && e->is_dir ? "DIR NOT EMPTY" : "DEL ERR"),
+                         1100u);
                 ui_feedback(rc == 0 ? FB_CLICK : FB_BUMP);
                 if (rc == 0) {
                     fs_estimate_free_mb();

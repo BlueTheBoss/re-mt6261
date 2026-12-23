@@ -188,9 +188,9 @@ static void md_finish(void)
 
     id = store_put(STORE_TYPE_SESSION, &g_md.rec);
     if (id != 0u) {
-        (void)store_save();
-        ui_toast("SESSION SAVED", 1100u);
-        ui_feedback(FB_NOTIFY);
+        int ok = (store_save() == 0);
+        ui_toast(ok ? "SESSION SAVED" : "SD SAVE ERR", 1100u);
+        ui_feedback(ok ? FB_NOTIFY : FB_BUMP);
     } else {
         ui_toast("STORE FULL", 1100u);
         ui_feedback(FB_BUMP);

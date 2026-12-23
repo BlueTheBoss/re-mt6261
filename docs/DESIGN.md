@@ -231,8 +231,10 @@ there are no filled toggle pills in settings rows. Bright/Volume
 are stepper rows: `<` + 10-segment bar + `>` with the number kept
 right-aligned. There is no separate DIAGNOSTICS subscene: `Bat
 Diag` (POWER group) opens the About scene in its battery-diag
-variant, and the SYSTEM group holds About/Perf HUD/UART Log/
-Last Crash/Screenshot/Factory/Bootloader inline.
+variant. SYSTEM contains About, Last Crash, Factory Reset,
+Bootloader, Timezone, Reset Apps, Phone Mode, Lock PIN, and
+Finish Setup; Last Crash opens a modal with the previous-boot
+record when available.
 
 **Files** (`draw_files`, `ui_shell.c:2254`): accent path header,
 7 visible rows at 16 px pitch, gliding accent pill. Each row is a
@@ -262,7 +264,7 @@ below are as re-grepped at the end of this docs pass):
 | OSD (`draw_osd_overlay`) | Static (no entrance slide) | Slide-out on expiry: dy+8 over `ui_anim_ms(120)`, then clears |
 | Confirm modal (`draw_confirm_overlay`) | +8 px rise, 140 ms | Cancel paths slide out dy+8 over `ui_anim_ms(120)` via `confirm_close()`; the execute path closes instantly |
 | Info modal (`draw_info_overlay`) | +8 px rise, 140 ms | Slide-out on close (any key): dy+8 over `ui_anim_ms(120)` |
-| Quick sheet (`draw_quick_overlay`) | +8 px rise, pill glide | Cancel paths (RSK/END) slide out dy+8 over `ui_anim_ms(120)` via `quick_close_slide()`; scene-replacing execute paths keep the instant `quick_close()` |
+| Quick sheet (`draw_quick_overlay`) | +8 px rise, pill glide | Cancel paths (RSK/END) slide out dy+8 over `ui_anim_ms(120)` via `quick_close_slide()`; scene-replacing execute paths keep the instant `quick_close()`. Persistent config saves only if a persistent value changed; unchanged opens, torch, and lock do not erase NOR. |
 | Power menu (`draw_power_overlay`) | +8 px rise, pill glide | Slide-out: dy+8 over `ui_anim_ms(120)`, then clears |
 | Shutdown card (`draw_shutdown_card`) | +8 px rise, 140 ms | Entrance only (no closing state; the shutdown proceeds) |
 | Firmware update card (`draw_update_overlay`) | Static card while a USB self-update runs (progress bar + %, then UPDATING / DO NOT POWER OFF) | None: the device resets into the new image when the write completes |
@@ -417,19 +419,22 @@ code — completion is the beep + phase advance only.
   pages whole files, Reader slides 4 KiB windows; the Files
   sheet's Delete/Rename/Save Log write via CMD24 + FAT/dirent
   updates, Alarm/Authenticator create their `.TXT` files, and
-  Settings Format SD rebuilds the FAT32 volume (all behind
-  confirms; HW verdict pending). No copy/mkdir yet. Screenshot
-  still streams BMP over USB CDC.
+  Settings Format SD rebuilds the FAT32 volume (behind a
+  confirmation). The owner confirms ordinary file writes work;
+  the connected card is not spare, so do not run destructive write
+  probes or format it. No copy/mkdir yet. Screenshot still streams
+  BMP over USB CDC.
 - **USB mode** is CDC-only in this firmware (Mass Storage row
   toasts `CDC ONLY ON FW` and stays CDC); stock composite
   CDC+MSC is not reproduced.
 - **Vibration**: FB vibe slots toggle the PMU VIBR LDO rail, but
   no motor is populated on this unit (STOCK_RE P5) — no felt
   effect (alarm/Pomodoro notify is beep-only in practice).
-- **Audio**: the WAV/PCM path (`audio_wav.c` + Music scene)
-  streams to DSP DPRAM but the AFE/DSP verdict is HW-pending;
-  tone/click synthesis (`audio_beep`) remains the fallback. The
-  Home `TRACK` row reflects wav player state only.
+- **Audio**: the WAV/PCM path (`audio_wav.c` + Music scene) replays
+  recovered stock DSP DM init tables and requests the PCM start state
+  after route/ring setup. Hardware still leaves the DSP at INIT with
+  no ring geometry and no music sound; `audio_beep()` remains the
+  fallback. The Home `TRACK` row reflects WAV player state only.
 - **Charge-done** uses a proxy (`charging && filt ≥ 4150 mV`):
   `mt6261.h` names no PMU charge-done bit.
 - **Off-charge screen** renders whenever `ui_power` reports

@@ -8,6 +8,15 @@ Merged 2026-12-13 from the former `COMPREHENSIVE_RESEARCH.md` (Part I) +
 `DEEP_INTERNET_RESEARCH.md` + `INTERNET_SWEEP.md` (Part II); RE2 errata in
 `RE2_CONSOLIDATION.md` win over both parts.
 
+> **Current-state correction (2026-12-23):** This is a dated research snapshot.
+> Current repository behavior is summarized in the [README](../../README.md),
+> [roadmap](../ROADMAP.md), and [hardware probes](../HW_PROBES.md). In
+> particular, the report's SD write-pending and NOR-disabled statements below
+> predate the current implementation and hardware results. Ordinary SD file
+> writes are owner-confirmed; NOR erase/program and A/B settings are
+> hardware-proven. Format SD remains unverified; do not run destructive probes
+> or format on the owner's non-spare card.
+
 **Confidence legend:** **V** = verified in disassembly/dump · **S** = strong
 string/literal evidence · **H** = hardware-probed on the unit in this repo ·
 **U** = unknown/open. Web-marketing claims are flagged as such and cross-checked

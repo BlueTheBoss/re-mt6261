@@ -68,28 +68,26 @@ For each probe: record the exact output and paste it back.
 ## P8 — BTIF idle state
 - `pA00B0014` (STATUS), `pA00B0004` (CTRL). BT off at boot → expect 0s.
 
-## P10 — NOR write probe (settings pool, `make NOR_WRITE=1`)
+## P10 — NOR settings write path (current status)
 
-The driver links without extra SRAM (it runs from PSRAM `.psram_text`),
-so: `make -C firmware NOR_WRITE=1`, flash, and via the USB console erase
-`0x2B2000` (a settings-pool sector, NOT the live A/B slots at
-`0x2B0000/0x2B1000`), program a known pattern, then read it back with
-`nor 2B2000 100`. PASS = readback equals the pattern and the phone still
-boots/saves settings. Also re-run `make -C firmware test-cfg` on the host
-(slot logic is already covered).
+The settings A/B pool is `0x1FC000–0x200000` below the Winbond PSL boundary;
+`NOR_POOL_OFF` is `0x1FC000`. Flash images default to NOR writes enabled, and
+the settings save path and `nortest` were hardware-verified in the prior bring-up
+session. The `nortest` implementation backs up and restores scratch sector
+`NOR_POOL_OFF + 0x3000` (`0x1FF000`), outside the live A/B slots. The historical
+`0x2B2000` address previously printed in this section was wrong and must not be
+used. Re-run destructive NOR probes only against the documented scratch sector
+with a known-good backup and explicit need; `make -C firmware test-cfg` covers
+the host-side slot logic without hardware writes.
 
-## P11 — SD write probe (CMD24 / rename / format)
+## P11 — SD write status (CMD24 / rename / format)
 
-With a **scratch** card (writes are destructive): flash the default image,
-then in Files use Rename on a test file, Save Log, and Delete; in Settings
-run Format SD. PASS = the listing changes as expected and PIO reads still
-work afterwards (`sdsec 0`). `sd_write_sector` is a datasheet
-transcription, so this is the first real verdict.
-- **Result (2026-12-22): PASS on the daily-use card** (no scratch card
-  needed — writes only ever allocate free clusters). Console probe
-  `sdwtest` (create → readback-compare → raw sector write/readback →
-  delete on its own `WRTEST.BIN`) passes every stage; Save Log +
-  alarm/auth/app-order saves share the same `sd_create_file` path.
+- **Current owner confirmation (2026-12-23): ordinary SD file writes work.**
+  The connected card is not spare; do not repeat `sdwtest`, raw-sector
+  writes, or Format SD on it. The historical `sdwtest` notes below record
+  earlier bring-up evidence, not permission to run another destructive probe.
+  Save Log and alarm/auth/app-order saves share the same `sd_create_file`
+  path. Format SD remains unverified in the current pass.
   Bugs found & fixed along the way: (1) write pre-wait masked
   `SDC_STA & 0x8001` — bit 15 is a permanent status bit (live value
   `0x00008000` at idle), so every write timed out pre-CMD24; busy is
@@ -320,6 +318,35 @@ images; needs BT-core-level documentation or a stock bus capture.
   `0x82207E6C..` geometry, and the AP-side mailbox poke
   (`0xF02CD60C`) is only flow-control nibbles on `0x82207C58/5A`,
   not a start command.
+- **Selector 25 HW probe** (2026-12-23, diagnostic build `f49ee54`):
+  `auddsp25` completes cold boot and handshake (`cold=0 handshake=1`),
+  but reports `PCM_CTRL=0`, `off/len/bank/cursor=0`, and zeroed AP mailbox
+  words. A binary dump of DPRAM bank 0 words `0x3E00..0x3FFF` (covering
+  byte addresses `0x7C00..0x7FFF`) has a host-verified CRC. Compared with
+  selector 5, only 23 bytes differed and all were in the unstable
+  `0x7Fxx` region; the PCM mailbox remained unchanged. Selector 25 does
+  not start the PCM service, so further selector sweeps are not the next
+  useful step.
+- **Stock AudioHeader open preamble** (2026-12-23, same build): explicitly
+  ran selector 24 (`DDID_AudioHeader` / `0x18`) after clearing
+  `DP_AUDIO_ASP_COMMON_FLAG_1` at `0x82207E7A`, matching the SDK's
+  `ClearDSPAudioCommonFlag()` -> `DSP_DynamicDownload(DDID_AudioHeader)`
+  prefix. Handshake passes, flag reads back zero, and `PCM_CTRL`, geometry,
+  cursor, and AP mailbox stay zero. This narrows the missing work to
+  `pcmsink_Audio_Dsp_Init()` / boot-time DSP setup, which is not represented
+  by the selector call itself.
+- **PCM start call was missing from the real playback path** (2026-12-23):
+  `audio_pcm_init()` configured the route and playback registers, then polled
+  for geometry, but never called the existing `audio_pcm_dsp_start()` that
+  requests `INIT` and follows `READY -> START -> RUNNING`. It is now called
+  after playback setup and before the geometry poll; `audsine` prints the
+  returned control state as `start=` (8 means RUNNING), and Music reports a
+  failed start as `DSP ERR`. Self-update completed through `fwraw/fwapply`
+  (image FNV `5332A97C`). HW `audsine 440 500` then reported
+  `sent=8000 start=1 geom=0 b14=8000`: the request is now issued, but DSP
+  control stays at INIT and still does not publish ring geometry. This fixes
+  the AP-side omission and confirms the remaining audio blocker is DSP-side
+  startup/response, not a missing PCM start request.
 - **Phase 3 sibling items (2026-12-23 HW state):** FM chip answers
   (`r62=0x6261` healthy, `FMFINALS pass=11/19`, `FM init=1` with the
   headset in); BT still `sta=0060` with no ACKs. Camera `ID_A/ID_B`
@@ -485,12 +512,19 @@ images; needs BT-core-level documentation or a stock bus capture.
   the PCM mailbox service is likely DSP-ROM code, gated by a condition
   the AP cannot see. DSP PM is write-only from the AP (`0x8200xxxx`
   reads 0), so ROM code cannot be read back for offline analysis.
-- **TDMA is not running** (2026-12-23): reading `0x83020000` (TDMA
-  unit) blocks the console - the AP-side read spins waiting for a TDMA
-  event that never comes (GSM_RESEARCH §3.5: `0x1003A410` spins on
-  `[0x83020000]`). Since the DSP is a modem DSP whose tasks are
-  TDMA-frame driven, a parked scheduler (no TDMA) is a plausible reason
-  the PCM service never runs. Starting TDMA is GSM L1 work (Phase 4).
+- **TDMA-only gate tested** (2026-12-23): enabled the documented clock
+  (`wr 83000018 4 1`), frame wrap (`83020004=4999`), event threshold
+  (`8302000C=4939`), and event 0 (`83020150=2`). The live counter at
+  `0x83020000` advanced (`0x293`) and was readable. Running
+  `audsine 440 500` with this frame active still reports `start=1,
+  geom=0`, `0x82207B14=0x8000`; TDMA being off is not the sole startup
+  blocker. Earlier cold-boot reads of the TDMA counter stalled before
+  this clock/frame setup; the later setup resolves that access hang.
+  Post-probe snapshot: PCM control `0x82207E0C=1`, read/write pointers
+  `0x82207E0E/10=0`, and DSP-to-MCU pending status `0x82CA0010=0`.
+  Audio init's DSP frame-sync writes also read back (`0x83020184=0x26F`,
+  `0x830204F0=0x36`). This points beyond basic TDMA clock/frame enable:
+  there is still no DSP PCM task transition or completion interrupt.
 - **DSP PM is write-only from the AP** (re-verified 2026-12-23:
   `0x82041180` and `0x82040000` read 0 after loading sel7) - DSP ROM and
   loaded code cannot be read back for offline analysis.
@@ -503,6 +537,18 @@ images; needs BT-core-level documentation or a stock bus capture.
   and the DSP's SPORT/control register setup; look for the ROM->patch
   entry convention (where PM 0x400/0x460 are called from); TDMA bring-up
   (Phase 4) as the candidate unlock for DSP task scheduling.
+- **Stock audio DM initialization now replayed and HW-verified**
+  (2026-12-23): recovered secmain copies from `0xF026B8DA` and its callees:
+  82 words from `secmain+0x1007ABB8` to `0x82130190`, 40 words from
+  `secmain+0x100678B8` to `0x82130234`, and 32 words from
+  `secmain+0x10067908` to `0x82130284`. Added these exact constants in
+  `firmware/hal/dsp_audio_init_data.h`; device reads match (`0060`,
+  `E342`, `EDBA` at the respective first words). Also replayed the stock
+  preamble writes `0x82207CAA=0x000E` and `0x82207CAE=0x0405`; both read
+  back correctly. `audsine 440 500` still reports `start=1 geom=0` and
+  the DSP remains INIT (`0x82207B14=0x8000`). This closes the missing
+  static DM init hypothesis, but confirms the remaining gate is DSP task
+  execution/startup (TDMA/ROM dispatch or another boot-time service).
 
 ## P15 — Firmware self-update over USB (session 2026-12-22) — WORKING
 

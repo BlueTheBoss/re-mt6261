@@ -72,10 +72,11 @@ int sd_seek_sector(sd_open_file_t *f, uint32_t byte_off);
 /* Create or replace dir_clus/name with len bytes (len 0 = empty file). */
 int sd_create_file(uint32_t dir_clus, const char *name, const uint8_t *data,
                    uint32_t len, sd_file_t *out);
-/* Delete a file entry (directories not supported); frees its chain. */
+/* Delete a file or an empty directory entry; frees its cluster chain.
+ * Non-empty directories are rejected with -2. */
 int sd_delete_file(const sd_file_t *ent);
-/* Rename a file within dir_clus (short-name entry updated; the old LFN
- * run is invalidated). Fails if new_name already exists. */
+/* Rename a file or directory within dir_clus (short-name entry updated;
+ * the old LFN run is invalidated). Fails if new_name already exists. */
 int sd_rename(uint32_t dir_clus, const char *old_name, const char *new_name);
 /* Quick FAT32 format of the mounted partition: new VBR (MBR kept),
  * zeroed FAT and root cluster. Destructive -- callers must confirm. */

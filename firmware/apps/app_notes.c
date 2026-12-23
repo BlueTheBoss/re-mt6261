@@ -316,10 +316,10 @@ static void nt_save(void)
               g_nt.draft_title, g_nt.draft_body, &g_nt.rec);
     id = store_put(STORE_TYPE_NOTE, &g_nt.rec);
     if (id != 0u) {
-        (void)store_save();
+        int ok = (store_save() == 0);
         g_nt.sel_id = id;
-        ui_toast("SAVED", 1100u);
-        ui_feedback(FB_CLICK);
+        ui_toast(ok ? "SAVED" : "SD SAVE ERR", 1100u);
+        ui_feedback(ok ? FB_CLICK : FB_BUMP);
         g_nt.view = NT_VIEW_VIEW;
     } else {
         ui_toast("STORE FULL", 1100u);
@@ -426,9 +426,9 @@ static void nt_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
         if (ev != EV_PRESS) return;
         if (key == KEY_OK || key == KEY_LSK || key == KEY_CALL) {
             if (g_nt.sel_id != 0u && store_delete(STORE_TYPE_NOTE, g_nt.sel_id)) {
-                (void)store_save();
-                ui_toast("DELETED", 1100u);
-                ui_feedback(FB_CLICK);
+                int ok = (store_save() == 0);
+                ui_toast(ok ? "DELETED" : "SD SAVE ERR", 1100u);
+                ui_feedback(ok ? FB_CLICK : FB_BUMP);
             } else {
                 ui_feedback(FB_BUMP);
             }

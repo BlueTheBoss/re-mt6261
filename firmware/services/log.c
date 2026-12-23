@@ -89,7 +89,10 @@ static uint8_t effective_level(const char *tag) {
 
 void os_log_init(void) {
     uint32_t cpsr = hal_irq_save();
-    if (g_log.magic != LOG_MAGIC) {
+    /* .noinit survives warm resets, but a random/corrupted retained
+     * head or count must never be used as a ring index. */
+    if (g_log.magic != LOG_MAGIC || g_log.head >= OS_LOG_CAP ||
+        g_log.cnt > OS_LOG_CAP) {
         g_log.magic = LOG_MAGIC;
         g_log.seq_next = 0u;
         g_log.head = 0u;
