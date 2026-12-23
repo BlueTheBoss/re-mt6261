@@ -350,6 +350,14 @@ images; needs BT-core-level documentation or a stock bus capture.
   gives reg6F=2D01 (exactly 100.0 MHz), reg6C=02F5 (13 dB),
   reg64=000A (tune complete), reg69=0009. The tuner tunes and reports
   RSSI - audio routing to the speaker remains the open part.
+- **Proven FM tune procedure** (2026-12-23, HW-verified to 89.1 MHz
+  too): (1) ramp-down `reg63 = (cur & 0xFFF0) | 0x100`, wait reg69 bit0,
+  ack by writing reg69 |= 1; (2) `reg65 = (cur65 & 0xFC00) |
+  ((freq100k-640)<<1)`; (3) `reg63 = (cur63 & ~1) | 1` (TUNE); (4) wait
+  reg69 bit0; (5) read `reg6F[13:4]` (freq = 640 + chan/2), `reg6C[9:0]`
+  RSSI, `reg64` status; ack reg69. Without the ramp-down a second tune is
+  ignored (verified: retune stuck at the first channel until ramp-down
+  was added). Tune to 100.0 -> 6F=2D01; to 89.1 -> 6F=1F61.
 - **Earlier (wrong-bit) result, kept for the record: the tuner never
   responds.** reg65 and reg67 writes
     stick but the measurement regs show no reproducible frequency
