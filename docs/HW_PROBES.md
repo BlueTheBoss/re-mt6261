@@ -421,12 +421,16 @@ images; needs BT-core-level documentation or a stock bus capture.
   writes PCM_CTRL at all - the stock start sequence (CTRL=1, poll 8,
   set read ptr; READY->START; stop 0/0x40) is not yet ported into
   `audio_pcm.c`.
-- **Loaded-island execution is unproven**: the ROM handshake (0x5555 /
-  0x8888) works with zero islands loaded and the DPRAM publish
-  (`0x82207C50 = 2E80 2F20 2FC0 3100`) is identical after `auddsp 0`,
-  `auddsp 5`, `auddsp 7` and `auddsp 6001` - no observable behavior
-  changes with any loaded image. Next decisive test: a DPRAM checksum
-  command to diff boot states with/without islands.
+- **Loaded-island execution is unproven** (2026-12-23): the ROM
+  handshake (0x5555 / 0x8888) works with zero islands loaded and the
+  DPRAM publish (`0x82207C50 = 2E80 2F20 2FC0 3100`) is identical after
+  `auddsp 0/5/7/6001`. A DPRAM checksum diff was tried as the decisive
+  test and is INCONCLUSIVE by construction: two identical `auddsp 0`
+  boots give different sums (0x82202000: 8DD19 vs 8DF5F; 0x82207000:
+  3007D vs 30039), so the region is nondeterministic per boot and
+  checksums cannot distinguish loaded-image effects from noise. A
+  different test is needed (e.g. a deliberately observable code patch,
+  which requires ISA knowledge).
 - **Next step:** classify opcodes into families (address-carrying vs
   register-field), starting from the two 0x3F06 sites in sel7;
   port the stock start protocol into `audio_pcm.c`; add a DPRAM
