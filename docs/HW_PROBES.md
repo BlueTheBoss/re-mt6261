@@ -381,9 +381,24 @@ images; needs BT-core-level documentation or a stock bus capture.
   DPRAM at address 0 (word-addressed) and memory ops carry a 16-bit
   big-endian address. sel7 also tested with the mailbox command
   nibbles: still no ack, no geometry.
-- **Next step:** decode the opcode families around the two 0x3F06
-  sites in sel7 (opcodes 0x36/0x25/0xD0) to recover the DSP-side PCM
-  service loop.
+- **ISA model v2** (2026-12-23, `tools/dsp_isa.py`): corpus statistics
+  support a mixed field layout, not one uniform format:
+  - Memory-op family: `{op8, addr16 BE}` - e.g. `D0 3FB1`, `D0 3F15`
+    (DPRAM), `90 D707`, `D1 C517`. Operands span a 64K word space with
+    clear regions: 0x0000-0x3FFF DPRAM (0x3F06 = PCM_CTRL verified),
+    0x4000-0x7FFF internal RAM, 0x8000-0xFFFF registers/peripherals
+    (kernel touches 0xEE00-0xEF00 there).
+  - ALU family: small register/immediate fields, e.g. op 0x14
+    operands `5705 5715 7705 7523`, op 0x10 `4705 6705`.
+  - Branch evidence: op 0x14 has repeated identical targets in program
+    space (0x13A3 x5, 0x1A06 x7, 0x1A16 x4, 0x1E1F x4) = loops/calls.
+  - Top-byte histogram has 222 distinct values - the top byte is only an
+    opcode for the memory-op family; other families pack registers there.
+  - DSP core is MediaTek-proprietary (Tech Brief: "single digital signal
+    processor core"); no public ISA documentation exists.
+- **Next step:** classify opcodes into families (address-carrying vs
+  register-field), starting from the two 0x3F06 sites in sel7 and the
+  confirmed DSP handshake write `FB 3A00` (word 592 of sel7 bank 3).
 
 ## P15 — Firmware self-update over USB (session 2026-12-22) — WORKING
 
