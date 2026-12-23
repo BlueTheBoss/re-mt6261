@@ -474,6 +474,11 @@ images; needs BT-core-level documentation or a stock bus capture.
 - **DSP PM is write-only from the AP** (re-verified 2026-12-23:
   `0x82041180` and `0x82040000` read 0 after loading sel7) - DSP ROM and
   loaded code cannot be read back for offline analysis.
+- **Function map pass** (2026-12-23): in-range call targets are sparse
+  (sel7: 5 calls / 25 jumps; sel5: 4/9; 0x1771: 2/9) - most transfers are
+  jumps or indirect, consistent with an overlay-style firmware. sel7 and
+  0x1771 share call targets 0x0564 (x2) and 0x1475, i.e. they are builds
+  of the same code base. Artifact: re2-artifacts/dsp/sel7_functions.csv.
 - **Next step:** recover the DSP code map from sel7's IMASK/jump sites
   and the DSP's SPORT/control register setup; look for the ROM->patch
   entry convention (where PM 0x400/0x460 are called from); TDMA bring-up
