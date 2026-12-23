@@ -437,10 +437,27 @@ images; needs BT-core-level documentation or a stock bus capture.
   observable DPRAM effect beyond boot noise. A different test is
   needed (e.g. a deliberately observable code patch, which requires
   ISA knowledge).
-- **Next step:** classify opcodes into families (address-carrying vs
-  register-field), starting from the two 0x3F06 sites in sel7;
-  port the stock start protocol into `audio_pcm.c`; add a DPRAM
-  checksum command for the island-execution diff.
+- **DSP core identified as ADSP-21xx-compatible** (2026-12-23, major):
+  the MTK DSP is Analog Devices ADSP-2100-family compatible (precedent:
+  osmocom's MT6235 research says MTK DSPs are ADSP-218x). Evidence
+  matched against the public ADSP-2100 Family User's Manual opcode tables
+  and MAME's adsp2100 core:
+  - 24-bit instructions, 14-bit address spaces - exactly matches the
+    16K-word (32 KB) DPRAM window.
+  - Type 3 (DM read/write immediate): top bits 100, D=bit20 (0 read,
+    1 write), RGP=bits[19:18], ADDR=bits[17:4], REG=bits[3:0]. Our sel7
+    Type-3 address fields cluster in real memory regions (0x1000-0x1FFF,
+    0x3000-0x3FFF, 0x7000) instead of spreading uniformly.
+  - Jump/call family (top byte 0x18-0x1F, ADDR=bits[17:4], COND=bits[3:0]):
+    110 candidates in sel7, 74 targeting the firmware's own loaded range,
+    with repeated targets (0x1961 many times) and same target with
+    different condition codes (`19961C`/`199614`) = compiled control flow.
+  - NOP = 0x000000 (matches ADSP) - 21 in sel7 including the 18-word pad
+    after the entry vectors.
+- **Next step:** build an ADSP-2100 disassembler for the corpora (MAME's
+  adsp2100 core + manual Appendix A as the reference), recover the DSP
+  code map and the PCM service from sel7/sel1771, and re-check the
+  island-execution question with a real disassembly.
 
 ## P15 — Firmware self-update over USB (session 2026-12-22) — WORKING
 
