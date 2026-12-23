@@ -370,8 +370,20 @@ images; needs BT-core-level documentation or a stock bus capture.
   main loop runs (handshake 0x5555 works) but its PCM service is not
   started by any mailbox command we can send; the service gate lives
   in DSP firmware we cannot decode yet.
-- **Next step:** decode the DSP firmware's mailbox service loop (ISA
-  work) or find the DSP-side task-start doorbell in DSP code.
+- **DSP ISA encoding clue from the mailbox refs** (2026-12-23):
+  scanning the loaded segments for DPRAM word offsets
+  (`(0x82200000+n) -> n/2`) found two PCM_CTRL refs in sel7 only:
+  word 2214 `363F06` and word 2228 `253F06` (low 16 bits = 0x3F06 =
+  DSP_PCM_CTRL). Reading them as big-endian `{8-bit opcode, 16-bit
+  address}` gives op 0x36 / 0x25 @ 0x3F06; the frequent `D03FB1`
+  words then decode as op 0xD0 @ 0x3FB1, `D03F15` as op 0xD0 @
+  0x3F15 - a consistent memory-op family. So DSP data space puts
+  DPRAM at address 0 (word-addressed) and memory ops carry a 16-bit
+  big-endian address. sel7 also tested with the mailbox command
+  nibbles: still no ack, no geometry.
+- **Next step:** decode the opcode families around the two 0x3F06
+  sites in sel7 (opcodes 0x36/0x25/0xD0) to recover the DSP-side PCM
+  service loop.
 
 ## P15 — Firmware self-update over USB (session 2026-12-22) — WORKING
 
