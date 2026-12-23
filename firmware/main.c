@@ -2439,6 +2439,57 @@ static int usb_handle_line_v2(char *line) {
 #endif
         return 1;
     }
+    if (V2_IS("fmseek")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        V2_NEED(1);
+        if (!v2_parse_dec(tok[1], tlen[1], &a)) { v2_err(cmd, "BADARG"); return 1; }
+        if (a == 0u) a = 32u;
+        if (a > 256u) a = 256u;
+        static struct fm_seek_sample seek_buf[256] __attribute__((section(".psram_bss"), aligned(4)));
+        if (!fm_init()) {
+            usb_printf("FMSEEK init failed\n");
+            v2_end(cmd, -1);
+            return 1;
+        }
+        int rc = fm_seek(seek_buf, a);
+        uint32_t nfill = (rc > 0) ? (uint32_t)rc : 0u;
+        for (uint32_t si = 0u; si < nfill; si++) {
+            usb_printf("FMSEEK %u chan=%u rssi=%u raw=%04X\n", (unsigned)si,
+                       (unsigned)seek_buf[si].chan, (unsigned)seek_buf[si].rssi,
+                       (unsigned)seek_buf[si].raw82);
+        }
+        usb_printf("FMSEEK rc=%d n=%u\n", rc, (unsigned)a);
+        v2_end(cmd, rc >= 0 ? 0 : -1);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
+    if (V2_IS("fmtune")) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+        V2_NEED(1);
+        if (!v2_parse_dec(tok[1], tlen[1], &a) || a < 0x2A0u || a > 0x438u) { v2_err(cmd, "BADARG"); return 1; }
+        if (!fm_init()) {
+            usb_printf("FMTUNE init failed\n");
+            v2_end(cmd, -1);
+            return 1;
+        }
+        int rc = fm_chip_on();
+        if (rc == 0) rc = fm_tune((uint16_t)a);
+        struct fm_meas m;
+        fm_settle_ms(100u);            /* 100 ms PLL settle */
+        fm_measure(&m);
+        uint16_t r82 = fspi_read(0x82u);
+        usb_printf("FMTUNE freq=%u rc=%d r82=%04X 6C=%04X B4=%04X B5=%04X BC=%04X BD=%04X 83=%04X 84=%04X 85=%04X\n",
+                   (unsigned)a, rc, (unsigned)r82, (unsigned)m.r6c, (unsigned)m.rb4,
+                   (unsigned)m.rb5, (unsigned)m.rbc, (unsigned)m.rbd,
+                   (unsigned)m.r83, (unsigned)m.r84, (unsigned)m.r85);
+        v2_end(cmd, rc == 0 ? 0 : -1);
+#else
+        v2_err(cmd, "UNAVAIL");
+#endif
+        return 1;
+    }
     if (V2_IS("btstat") || V2_IS("btinit")) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
         if (V2_IS("btinit")) btif_init();

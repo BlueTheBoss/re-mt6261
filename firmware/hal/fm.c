@@ -252,3 +252,155 @@ int fm_init(void) {
     }
     return (polls_ok == 2) ? 1 : 0;
 }
+
+/* ---- Seek / RSSI (stock alice2 helpers, THUMB-verified) ----
+ * 0x103CAF1C converts the reg82 RSSI field: 10 bits, wrap at 0x27F,
+ * *6/16 (floor) + 0x71, clamp at 0.
+ * 0x103CAF66 reads reg82 into {chan = bits[10:1] + 0x280, rssi, raw}.
+ * 0x103CAFA2 is one seek step: reg63 |= 8, wait reg69 bit0 (1 ms
+ * ticks, 6 tries per round), wait reg69 bit5, ack reg69 |= 0x21.
+ * 0x103CAE32 scans: clear reg63[2:0] and reg6A bit5, then per step
+ * collect 16 samples, restoring reg6A bit5 at the end.
+ * 0x102FB554 chip reset pulse: reg63 low nibble clear, bit8 pulse,
+ * wait reg69 bit0 (200 ms), clear bit8, ack reg69 |= 1.
+ * 0x103C9E88 tail chip-on: reset pulse, reg61 |= 0x2000, reg67 low
+ * 10 bits = 0x1D6 (87.5 MHz), reg66 = keep 0x8C00 | 0x2370,
+ * reg63 |= 4 (tuner on).
+ * 0x1033A4F0 tune (apply): caller sets reg61 |= 0x4000, then reset
+ * pulse and reg65 = freq100k*2 - 0x500 | (band-flags & 0x6C00).
+ * 0x103CAA38 measurement: 8 accumulations of regs 6C/B4/B5/BC/BD/
+ * 83/84/85, averaged. */
+static uint16_t fm_rssi_convert(uint16_t raw82) {
+    int32_t v = (int32_t)(raw82 & 0x03FFu);
+    if (v > 0x27F) v -= 0x400;
+    v *= 6;
+    if (v < 0) v += 15;          /* stock sign correction before asrs 4 */
+    v >>= 4;                    /* arithmetic: floor for negatives */
+    v += 0x71;
+    if (v < 0) v = 0;
+    return (uint16_t)v;
+}
+
+int fm_rssi_read(uint16_t *chan, uint16_t *rssi, uint16_t *raw82) {
+    uint16_t r = 0u;
+    if (fspi_read_ex(0x82u, &r) != 0) return -1;
+    if (chan != NULL) *chan = (uint16_t)(((r >> 1) & 0x03FFu) + 0x280u);
+    if (rssi != NULL) *rssi = fm_rssi_convert(r);
+    if (raw82 != NULL) *raw82 = r;
+    return 0;
+}
+
+static int fm_wait_event(uint32_t tries_ms, uint16_t *out) {
+    uint16_t v = 0u;
+    for (uint32_t i = 0u; i < tries_ms; i++) {
+        if (fspi_read_ex(0x69u, &v) != 0) return -1;
+        if ((v & 0x0001u) != 0u) { if (out) *out = v; return 0; }
+        fm_delay(1000u);
+    }
+    return -1;
+}
+
+/* Stock 0x102FB554. */
+int fm_chip_reset(void) {
+    uint16_t v = 0u;
+    if (fspi_read_ex(0x63u, &v) != 0) return -1;
+    if (fspi_write(0x63u, (uint16_t)(v & (uint16_t)~0x000Fu)) != 0) return -1;
+    if (fspi_read_ex(0x63u, &v) != 0) return -1;
+    if (fspi_write(0x63u, (uint16_t)(v | 0x0100u)) != 0) return -1;
+    if (fm_wait_event(200u, &v) != 0) return -1;   /* wait reg69 bit0 */
+    if (fspi_read_ex(0x63u, &v) != 0) return -1;
+    if (fspi_write(0x63u, (uint16_t)(v & (uint16_t)~0x0100u)) != 0) return -1;
+    if (fspi_read_ex(0x69u, &v) != 0) return -1;
+    return fspi_write(0x69u, (uint16_t)(v | 0x0001u));
+}
+
+/* Stock tail chip-on (0x103C9E88) register writes. */
+int fm_chip_on(void) {
+    uint16_t v = 0u;
+    if (fm_chip_reset() != 0) return -1;
+    if (fspi_read_ex(0x61u, &v) != 0) return -1;
+    if (fspi_write(0x61u, (uint16_t)(v | 0x2000u)) != 0) return -1;
+    if (fspi_read_ex(0x67u, &v) != 0) return -1;
+    if (fspi_write(0x67u, (uint16_t)((v & (uint16_t)~0x03FFu) | 0x01D6u)) != 0) return -1;
+    if (fspi_read_ex(0x66u, &v) != 0) return -1;
+    if (fspi_write(0x66u, (uint16_t)((v & 0x8C00u) | 0x2370u)) != 0) return -1;
+    if (fspi_read_ex(0x63u, &v) != 0) return -1;
+    return fspi_write(0x63u, (uint16_t)(v | 0x0004u));
+}
+
+/* Stock tune (0x1033A4F0 with the 0x1033A99C caller). */
+void fm_settle_ms(uint32_t ms) {
+    fm_delay(ms * 1000u);
+}
+
+int fm_tune(uint16_t freq100k) {
+    uint16_t v = 0u;
+    if (freq100k < 0x2A0u || freq100k > 0x438u) return -2;
+    if (fspi_read_ex(0x61u, &v) != 0) return -1;
+    if (fspi_write(0x61u, (uint16_t)(v | 0x4000u)) != 0) return -1;
+    if (fm_chip_reset() != 0) return -1;
+    return fspi_write(0x65u, (uint16_t)(freq100k * 2u - 0x500u));
+}
+
+/* Stock measurement registers (0x103CAA38); one sample, not averaged. */
+void fm_measure(struct fm_meas *m) {
+    if (m == NULL) return;
+    m->r6c = fspi_read(0x6Cu);
+    m->rb4 = fspi_read(0xB4u);
+    m->rb5 = fspi_read(0xB5u);
+    m->rbc = fspi_read(0xBCu);
+    m->rbd = fspi_read(0xBDu);
+    m->r83 = fspi_read(0x83u);
+    m->r84 = fspi_read(0x84u);
+    m->r85 = fspi_read(0x85u);
+}
+
+static int fm_seek_step(void) {
+    uint16_t v = 0u;
+    if (fspi_read_ex(0x63u, &v) != 0) return -1;
+    if (fspi_write(0x63u, (uint16_t)(v | 0x0008u)) != 0) return -1;
+    /* Stock loops forever; bound each round and the whole step. */
+    for (uint32_t round = 0u; round < 100u; round++) {
+        int ready = 0;
+        for (uint32_t k = 0u; k < 6u; k++) {
+            if (fspi_read_ex(0x69u, &v) != 0) return -1;
+            if ((v & 0x0001u) != 0u) { ready = 1; break; }
+            fm_delay(1000u);
+        }
+        if (!ready) continue;
+        if (fspi_read_ex(0x69u, &v) != 0) return -1;
+        if ((v & 0x0020u) != 0u) {
+            return fspi_write(0x69u, (uint16_t)(v | 0x0021u));
+        }
+    }
+    return -1;
+}
+
+int fm_seek(struct fm_seek_sample *out, uint32_t nsamples) {
+    if (out == NULL || nsamples == 0u) return -2;
+    if (fm_chip_on() != 0) return -1;
+    uint16_t v = 0u;
+    if (fspi_read_ex(0x63u, &v) != 0) return -1;
+    if (fspi_write(0x63u, (uint16_t)(v & (uint16_t)~7u)) != 0) return -1;
+    if (fspi_read_ex(0x6Au, &v) != 0) return -1;
+    if (fspi_write(0x6Au, (uint16_t)(v & (uint16_t)~0x20u)) != 0) return -1;
+    int rc = 0;
+    uint32_t i = 0u;
+    while (i < nsamples) {
+        if (fm_seek_step() != 0) { rc = -1; break; }
+        uint32_t n = nsamples - i;
+        if (n > 16u) n = 16u;
+        for (uint32_t k = 0u; k < n; k++) {
+            if (fm_rssi_read(&out[i].chan, &out[i].rssi, &out[i].raw82) != 0) {
+                rc = -1;
+                break;
+            }
+            i++;
+        }
+        if (rc != 0) break;
+    }
+    if (fspi_read_ex(0x6Au, &v) == 0) {
+        (void)fspi_write(0x6Au, (uint16_t)(v | 0x20u));
+    }
+    return (rc != 0) ? -1 : (int)i;
+}

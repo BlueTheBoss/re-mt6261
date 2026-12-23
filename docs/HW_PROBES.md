@@ -321,10 +321,33 @@ images; needs BT-core-level documentation or a stock bus capture.
   (`0xF02CD60C`) is only flow-control nibbles on `0x82207C58/5A`,
   not a start command.
 - **Phase 3 sibling items (2026-12-23 HW state):** FM chip answers
-  (`r62=0x6261` healthy, `FMFINALS pass=11/19`); `fmstat` wedges only
-  after `fm_init` in the same boot, and RF verification needs the
-  headset antenna plugged. BT still `sta=0060` with no ACKs. Camera
-  `ID_A/ID_B` still `00` (no I2C ACK).
+  (`r62=0x6261` healthy, `FMFINALS pass=11/19`, `FM init=1` with the
+  headset in); BT still `sta=0060` with no ACKs. Camera `ID_A/ID_B`
+  still `00` (no I2C ACK).
+- **FM seek/tune decode + HW result** (2026-12-23, alice2 Thumb):
+  - reg 0x65 is the tune register: `freq100k*2 - 0x500` (87.5 MHz =
+    0x1D6, 104.0 = 0x370); reg 0x67 mirrors the same encoding (init
+    0x1D6 = 87.5 MHz). Stock tune = 0x1033A4F0, caller sets reg61
+    bit14 first (0x1033A99C).
+  - reg 0x82 = {bits[10:1] chan = freq100k, bits[9:0] raw RSSI};
+    RSSI = clamp(floor(v*6/16)+0x71) with 10-bit wrap at 0x27F.
+  - measurement regs (0x103CAA38, 8 accumulations averaged):
+    0x6C, 0xB4/B5, 0xBC/BD, 0x83/84/85.
+  - chip reset pulse 0x102FB554 (reg63 low nibble clear, bit8 pulse,
+    wait reg69 bit0 <=200 ms, clear bit8, ack reg69 |= 1); tail
+    chip-on 0x103C9E88 (reg61 |= 0x2000, reg67 low10 = 0x1D6,
+    reg66 = keep 0x8C00 | 0x2370, reg63 |= 4). reg63 bit8/bit4 stick;
+    bit3 (seek start) self-clears. reg69 bit0 = acked event; bit3
+    stays set; stock's seek-done bit5 never comes.
+  - **HW result: the tuner never responds.** reg65 and reg67 writes
+    stick but the measurement regs show no reproducible frequency
+    dependence (875 twice differs as much as 875 vs 950; stable
+    fields 6C=0x313, B4=0x1DC, 84=0x75). reg82 chan stays 640
+    (64 MHz default). Writes to 0x21/0x70/0x0F never read back.
+    The FM RF core needs stock's secmain power/clock/audio-route
+    stack (fm_on veneers 0xF035FC1E, 0xF0307FD6/FEC, 0xF03059E8,
+    0xF027D42C/D394), which is proprietary. Console: `fmtune <freq100k>`,
+    `fmseek <n>` (stock scan loop, fills {rssi,chan,raw} per sample).
 - **Next step:** reverse the AP-side `PcmSink` start sequence in
   secmain (ring geometry in ctx `0xF00AC94C` +0/+0xA/+0xC, command
   bits at `0x82207C58/5A`, status nibbles read back) and port it,
