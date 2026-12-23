@@ -19,30 +19,10 @@ LD_RWX_FLAG := $(shell $(LD) --help 2>/dev/null | grep -q -- '--no-warn-rwx-segm
 GIT_HASH   ?= $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
 BUILD_DATE ?= $(shell date -u +%Y-%m-%d)
 VER_DEFS   := -DGIT_HASH='"$(GIT_HASH)"' -DBUILD_DATE='"$(BUILD_DATE)"'
-CFLAGS  := -march=armv5te -mthumb -mthumb-interwork -Os -flto -Wall -Wextra -ffreestanding -nostdlib -fno-builtin -I. -Ikernel/include $(VER_DEFS)
-# SFI NOR write driver. Its code runs from PSRAM (.psram_text), so
-# NOR_WRITE=1 costs no SRAM. Enabled by default so settings persist
-# (ui_power A/B slots); writes stay pool-range-checked, and a failed
-# SFI sequence fails safe (save reports NOT SAVED, RAM stays in charge).
-# Override for read-only builds: make NOR_WRITE=0
-# NOTE: the define lives in the per-image CFLAGS below, not in CFLAGS:
-# (:= capture meant a post-capture CFLAGS += silently never reached the
-# compile). Flash-window images (flash.ld: PSRAM region + irq_init copy
-# path + mem.S) take NOR_WRITE_ENABLE=$(NOR_WRITE). RAM-window images
-# (ram.ld, fw_ram/fw_ram_sched) pin it to 0: they have no PSRAM
-# mapping/copy path, and with =1 LTO inlines sfi_ensure_init (via the
-# nor_jedec() call in main.c) into .text -- dragging in a memcpy the
-# RAM link cannot resolve and ~0.8 KB that blows the 512 B SVC stack
-# assert. Their NOR probes are FLASH_BUILD-guarded; nor_read works and
-# nor_jedec() returns the stub 0 there, as before.
-NOR_WRITE ?= 1
-# Flash (XIP) images get -O2: the slot has ~2 MB spare and uncached XIP
-# makes instruction count matter. The 10 KB SRAM bring-up images stay
-# -Os (they overflow at -O2); RAM-sched appends -Oz.
-# -fno-strict-aliasing: the HAL does register/pointer casts.
+CFLAGS  := -march=armv5te -mthumb -mthumb-interwork -Os -Wall -Wextra -ffreestanding -nostdlib -fno-builtin -I. -Ikernel/include $(VER_DEFS)
 FLASH_CFLAGS := $(CFLAGS) -O2 -fno-strict-aliasing -DNOR_WRITE_ENABLE=$(NOR_WRITE)
 RAM_CFLAGS := $(CFLAGS) -DNOR_WRITE_ENABLE=0
-LDFLAGS := -nostdlib -lgcc -flto $(LD_RWX_FLAG)
+LDFLAGS := -nostdlib -lgcc $(LD_RWX_FLAG) -Wl,-u,handle_audmbox -Wl,-u,handle_dspdump -Wl,-u,force_audio_commands
 RAM_LDFLAGS := $(LDFLAGS)
 
 # Layer 1 + 2 glue: CPU/boot bring-up and the superloop (main.c is
