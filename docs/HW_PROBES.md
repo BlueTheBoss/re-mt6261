@@ -454,10 +454,20 @@ images; needs BT-core-level documentation or a stock bus capture.
     different condition codes (`19961C`/`199614`) = compiled control flow.
   - NOP = 0x000000 (matches ADSP) - 21 in sel7 including the 18-word pad
     after the entry vectors.
-- **Next step:** build an ADSP-2100 disassembler for the corpora (MAME's
-  adsp2100 core + manual Appendix A as the reference), recover the DSP
-  code map and the PCM service from sel7/sel1771, and re-check the
-  island-execution question with a real disassembly.
+- **ADSP disassembly progress** (2026-12-23): `tools/adsp_dasm.py` now
+  implements the documented families faithfully (MAME 2100dasm field
+  extraction). Findings: sel5 has 22 MODE CONTROL instructions; sel7
+  sets `IMASK = $2DC8` then `$3DC8` at words 6073/6078 (real interrupt
+  setup) and contains `DO $0518 UNTIL 3`, `IF FLAG_IN JUMP $34B0`;
+  the kernel prologue decodes as repeated DM/PM reads via fixed DAG
+  registers. No island sets any DAG pointer into the mailbox
+  (`0x3E00-0x3F40`): I-register loads cluster at 0x15xx-0x1Dxx only, so
+  the PCM mailbox service is likely DSP-ROM code, gated by a condition
+  the AP cannot see. DSP PM is write-only from the AP (`0x8200xxxx`
+  reads 0), so ROM code cannot be read back for offline analysis.
+- **Next step:** recover the DSP code map from sel7's IMASK/jump sites
+  and the DSP's SPORT/control register setup; look for the ROM->patch
+  entry convention (where PM 0x400/0x460 are called from).
 
 ## P15 — Firmware self-update over USB (session 2026-12-22) — WORKING
 
