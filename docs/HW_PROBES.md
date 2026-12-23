@@ -415,10 +415,22 @@ images; needs BT-core-level documentation or a stock bus capture.
   transitions 1 -> 2 -> 8). So even the largest stock DSP image does
   not start the PCM service from the AP-visible state; the remaining
   gate is DSP-internal (or an IPC interrupt the AP must raise).
+- **Geometry + CTRL together still ignored** (2026-12-23): ring preload
+  `0x82207E6C/6E/70 = 1000/0400/0000` reads back correctly, then
+  `PCM_CTRL=1` stays 1 (no 2, no 8) for seconds. Our own firmware never
+  writes PCM_CTRL at all - the stock start sequence (CTRL=1, poll 8,
+  set read ptr; READY->START; stop 0/0x40) is not yet ported into
+  `audio_pcm.c`.
+- **Loaded-island execution is unproven**: the ROM handshake (0x5555 /
+  0x8888) works with zero islands loaded and the DPRAM publish
+  (`0x82207C50 = 2E80 2F20 2FC0 3100`) is identical after `auddsp 0`,
+  `auddsp 5`, `auddsp 7` and `auddsp 6001` - no observable behavior
+  changes with any loaded image. Next decisive test: a DPRAM checksum
+  command to diff boot states with/without islands.
 - **Next step:** classify opcodes into families (address-carrying vs
-  register-field), starting from the two 0x3F06 sites in sel7 and the
-  confirmed DSP handshake write `FB 3A00` (word 592 of sel7 bank 3);
-  find the IPC interrupt the AP uses to wake the DSP service.
+  register-field), starting from the two 0x3F06 sites in sel7;
+  port the stock start protocol into `audio_pcm.c`; add a DPRAM
+  checksum command for the island-execution diff.
 
 ## P15 — Firmware self-update over USB (session 2026-12-22) — WORKING
 
