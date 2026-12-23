@@ -339,7 +339,19 @@ images; needs BT-core-level documentation or a stock bus capture.
     reg66 = keep 0x8C00 | 0x2370, reg63 |= 4). reg63 bit8/bit4 stick;
     bit3 (seek start) self-clears. reg69 bit0 = acked event; bit3
     stays set; stock's seek-done bit5 never comes.
-  - **HW result: the tuner never responds.** reg65 and reg67 writes
+  - **CORRECTED 2026-12-23 (tuner WORKS): the earlier "dead tuner" result
+  used the wrong trigger bit.** From the public MT6261FM driver
+  (MT6250FM_drv.c): reg63 bit0 = TUNE, bit1 = SEEK, bit2 = SCAN
+  (bit3 is SCAN_INFO, not seek); poll reg69 bit0 = STC_DONE; status in
+  reg64 (bit1 scan done, bit2 seek done, bit3 tune done); channel =
+  reg6F[13:4] (freq100k = 640 + chan/2); RSSI = reg6C[9:0] (stereo
+  bit12), dB = rssi>511 ? (rssi-1024)*6/16+113 : rssi*6/16+113; reg82
+  is the RDS data register. HW: `fmw 65 02D0` (100.0 MHz) + `fmw 63 1`
+  gives reg6F=2D01 (exactly 100.0 MHz), reg6C=02F5 (13 dB),
+  reg64=000A (tune complete), reg69=0009. The tuner tunes and reports
+  RSSI - audio routing to the speaker remains the open part.
+- **Earlier (wrong-bit) result, kept for the record: the tuner never
+  responds.** reg65 and reg67 writes
     stick but the measurement regs show no reproducible frequency
     dependence (875 twice differs as much as 875 vs 950; stable
     fields 6C=0x313, B4=0x1DC, 84=0x75). reg82 chan stays 640
