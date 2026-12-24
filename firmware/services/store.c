@@ -46,7 +46,7 @@
 
 #define STORE_HDR_SIZE 16u
 #define STORE_BODY_LEN (STORE_MAX_RECORDS * sizeof(store_record_t))
-#define STORE_BLOB_LEN (STORE_HDR_SIZE + STORE_BODY_LEN)
+#define STORE_BLOB_LEN STORE_BLOB_SIZE
 
 typedef struct {
     uint32_t magic;
@@ -74,7 +74,7 @@ static store_record_t *rec_at(uint32_t i)
                               i * sizeof(store_record_t));
 }
 
-static uint32_t store_crc32(const uint8_t *data, uint32_t len)
+uint32_t store_crc32(const uint8_t *data, uint32_t len)
 {
     uint32_t crc = 0xFFFFFFFFu;
     uint32_t i;
@@ -263,9 +263,10 @@ int store_init(void)
     if (g_read == NULL) {
         return 0; /* RAM-only start */
     }
-    if (g_read(g_backend_ctx, g_blob, STORE_BLOB_LEN) != 0) {
-        zero_store(); /* backend may have scribbled; missing != error */
-        return 0;
+    int rc = g_read(g_backend_ctx, g_blob, STORE_BLOB_LEN);
+    if (rc != 0) {
+        zero_store();
+        return rc == STORE_READ_ERROR ? -1 : 0;
     }
 
     h = hdr();

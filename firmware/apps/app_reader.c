@@ -64,12 +64,16 @@ typedef struct {
     uint8_t     has_bm;         /* current file has a saved bookmark */
     uint8_t     opened_direct;  /* opened via app_reader_open_file() */
     uint8_t     eof;
+    uint8_t     scan_error;
+    uint8_t     read_error;
+    uint8_t     bookmarks_ready;
     uint16_t    win_len;
     uint16_t    scroll_line;
     uint32_t    file_clus;
     uint32_t    file_size;
     uint32_t    win_base;
     uint32_t    auto_last_ms;
+    uint32_t    initial_offset;
     char        cur_name[64];
     sd_file_t   files[READ_MAX_FILES];
     sd_file_t   scan_tmp[16];
@@ -186,26 +190,29 @@ static void rd_draw_scrollbar(uint16_t first, uint16_t total, uint16_t visible)
 
 static void rd_bm_load_all(void)
 {
-    sd_file_t ent;
-    uint8_t i;
+    sd_file_t *ent = &g_rd.scan_tmp[0];
+    g_rd.bookmarks_ready = 0u;
     memset(g_rd.bms, 0, sizeof(g_rd.bms));
     if (!g_sd.mounted) return;
-    if (sd_find_entry(0u, "READBM.DAT", &ent) != 0) return;
-    if (ent.is_dir || ent.size < sizeof(reader_bm_t)) return;
-    {
-        uint32_t to_read = ent.size;
-        if (to_read > sizeof(g_rd.bms)) to_read = sizeof(g_rd.bms);
-        if (sd_read_clus_range(ent.first_clus, ent.size, 0u,
-                               (uint8_t *)g_rd.bms, to_read) < 0) {
-            memset(g_rd.bms, 0, sizeof(g_rd.bms));
-            return;
-        }
+    int found = sd_find_entry(0u, "READBM.DAT", ent);
+    if (found == -3) {
+        g_rd.bookmarks_ready = 1u;
+        return;
     }
-    for (i = 0u; i < READ_MAX_BM; i++) {
-        if (g_rd.bms[i].magic != READ_BM_MAGIC) {
-            memset(&g_rd.bms[i], 0, sizeof(reader_bm_t));
-        }
+    if (found != 0 || ent->is_dir || ent->size % sizeof(reader_bm_t) != 0u) return;
+    uint32_t to_read = ent->size;
+    if (to_read > sizeof(g_rd.bms)) to_read = sizeof(g_rd.bms);
+    if (to_read != 0u && sd_read_clus_range(ent->first_clus, ent->size, 0u,
+                                          (uint8_t *)g_rd.bms, to_read) != (int)to_read) {
+        memset(g_rd.bms, 0, sizeof(g_rd.bms));
+        return;
     }
+    for (uint8_t i = 0u; i < READ_MAX_BM; i++) {
+        reader_bm_t *bm = &g_rd.bms[i];
+        if (bm->magic != READ_BM_MAGIC) memset(bm, 0, sizeof(*bm));
+        else bm->name[sizeof(bm->name) - 1u] = '\0';
+    }
+    g_rd.bookmarks_ready = 1u;
 }
 
 static uint32_t rd_bm_find(const char *name, uint32_t file_size, bool *found)
@@ -228,7 +235,8 @@ static bool rd_bm_save_cur(uint32_t byte_off)
 {
     uint8_t i;
     int8_t slot = -1;
-    if (!g_sd.mounted || g_rd.cur_name[0] == '\0') return false;
+    if (!g_sd.mounted || !g_rd.bookmarks_ready || g_rd.read_error ||
+        byte_off >= g_rd.file_size || g_rd.cur_name[0] == '\0') return false;
     for (i = 0u; i < READ_MAX_BM; i++) {
         if (g_rd.bms[i].magic == READ_BM_MAGIC &&
             rd_streq_ci(g_rd.bms[i].name, g_rd.cur_name)) {
@@ -250,9 +258,11 @@ static bool rd_bm_save_cur(uint32_t byte_off)
     g_rd.bms[slot].offset = byte_off;
     g_rd.bms[slot].file_size = g_rd.file_size;
     ui_scopy(g_rd.bms[slot].name, (uint8_t)sizeof(g_rd.bms[slot].name), g_rd.cur_name);
+    if (sd_create_file(0u, "READBM.DAT", (const uint8_t *)g_rd.bms,
+                       (uint32_t)sizeof(g_rd.bms), NULL) != 0) return false;
     g_rd.has_bm = 1u;
-    return sd_create_file(0u, "READBM.DAT", (const uint8_t *)g_rd.bms,
-                          (uint32_t)sizeof(g_rd.bms), NULL) == 0;
+    g_rd.initial_offset = byte_off;
+    return true;
 }
 
 /* ---- SD directory scanning ---- */
@@ -262,7 +272,7 @@ static void rd_scan_folder(uint32_t dir_clus, const char *tag)
     int n, i;
     if (g_rd.file_cnt >= READ_MAX_FILES) return;
     n = sd_list_dir(dir_clus, g_rd.scan_tmp, 16u);
-    if (n <= 0) return;
+    if (n < 0) g_rd.scan_error = 1u;
     for (i = 0; i < n && g_rd.file_cnt < READ_MAX_FILES; i++) {
         if (g_rd.scan_tmp[i].is_dir) continue;
         if (!rd_is_readable_ext(g_rd.scan_tmp[i].name)) continue;
@@ -277,13 +287,14 @@ static void rd_scan_all(void)
     static const char *const dirs[3] = { "DOCS", "BOOKS", "NOTES" };
     uint8_t d;
     g_rd.file_cnt = 0u;
+    g_rd.scan_error = 0u;
     if (!g_sd.mounted) return;
     rd_scan_folder(0u, "");
-    for (d = 0u; d < 3u; d++) {
-        sd_file_t dent;
-        if (sd_find_entry(0u, dirs[d], &dent) == 0 && dent.is_dir) {
-            rd_scan_folder(dent.first_clus, dirs[d]);
-        }
+    for (d = 0u; d < 3u && !g_rd.scan_error; d++) {
+        sd_file_t *dent = &g_rd.scan_tmp[0];
+        int rc = sd_find_entry(0u, dirs[d], dent);
+        if (rc == 0 && dent->is_dir) rd_scan_folder(dent->first_clus, dirs[d]);
+        else if (rc != 0 && rc != -3) g_rd.scan_error = 1u;
     }
     if (g_rd.list_cursor >= g_rd.file_cnt) {
         g_rd.list_cursor = (g_rd.file_cnt > 0u) ? (uint8_t)(g_rd.file_cnt - 1u) : 0u;
@@ -317,15 +328,17 @@ static void rd_load_window(uint32_t base)
     g_rd.win_base = base;
     g_rd.win_len = 0u;
     g_rd.eof = 1u;
-    memset(g_rd.buf, 0, sizeof(g_rd.buf));
-    if (g_rd.file_size == 0u || base >= g_rd.file_size || !g_sd.mounted) {
-        return;
-    }
-    rc = sd_read_clus_range(g_rd.file_clus, g_rd.file_size, base,
-                            g_rd.buf, READ_BUF_SZ);
-    if (rc > 0) {
-        g_rd.win_len = (uint16_t)rc;
-        g_rd.eof = ((base + (uint32_t)rc) >= g_rd.file_size) ? 1u : 0u;
+    g_rd.read_error = 0u;
+    if (base >= g_rd.file_size) return;
+    uint32_t expected = g_rd.file_size - base;
+    if (expected > READ_BUF_SZ) expected = READ_BUF_SZ;
+    rc = sd_read_clus_range(g_rd.file_clus, g_rd.file_size, base, g_rd.buf, expected);
+    if (rc == (int)expected) {
+        g_rd.win_len = (uint16_t)expected;
+        g_rd.eof = (base + expected == g_rd.file_size);
+    } else {
+        g_rd.read_error = 1u;
+        g_rd.auto_mode = READ_AUTO_OFF;
     }
 }
 
@@ -511,10 +524,11 @@ static void rd_open_clus(uint32_t first_clus, uint32_t size,
     g_rd.has_bm = found ? 1u : 0u;
     if (found && bm_off > 0u) {
         rd_seek_byte(bm_off);
-        ui_toast("RESUMED BM", 900u);
+        if (!g_rd.read_error) ui_toast("RESUMED BM", 900u);
     } else {
         rd_load_window(0u);
     }
+    g_rd.initial_offset = rd_current_byte_offset();
 }
 
 static void rd_ensure_init(void)
@@ -546,14 +560,19 @@ static void reader_enter(uint32_t arg, uint32_t now)
     g_rd.opened_direct = 0u;
     g_rd.mode = READ_MODE_LIST;
     g_rd.auto_mode = READ_AUTO_OFF;
-    rd_bm_load_all();
     rd_scan_all();
+}
+
+static void rd_save_progress(void)
+{
+    uint32_t offset = rd_current_byte_offset();
+    if (offset != g_rd.initial_offset) (void)rd_bm_save_cur(offset);
 }
 
 static void reader_leave(void)
 {
     if (g_rd_magic_sram == READ_MAGIC && g_rd.mode == READ_MODE_TEXT) {
-        (void)rd_bm_save_cur(rd_current_byte_offset());
+        rd_save_progress();
         g_rd.auto_mode = READ_AUTO_OFF;
     }
 }
@@ -572,6 +591,10 @@ static void draw_reader_list(const ui_theme_t *th)
         return;
     }
 
+    if (g_rd.scan_error && g_rd.file_cnt == 0u) {
+        ui_txt_cx(64, 70, FONT_BODY, "SD READ ERROR", th->err, 112);
+        return;
+    }
     ui_fmt_u32(cnt_str, (uint8_t)sizeof(cnt_str), g_rd.file_cnt);
     ui_scat(cnt_str, (uint8_t)sizeof(cnt_str), " FILES");
     ui_txt_right(118, 18, FONT_MICRO, cnt_str, th->accent_fg, 54);
@@ -637,7 +660,7 @@ static void draw_reader_text(uint32_t now, const ui_theme_t *th)
             uint32_t before = rd_current_byte_offset();
             g_rd.auto_last_ms = now;
             rd_scroll_by(1);
-            if (rd_current_byte_offset() == before && g_rd.eof) {
+            if (!g_rd.read_error && rd_current_byte_offset() == before && g_rd.eof) {
                 g_rd.auto_mode = READ_AUTO_OFF;
                 ui_toast("END OF BOOK", 900u);
             }
@@ -673,8 +696,9 @@ static void draw_reader_text(uint32_t now, const ui_theme_t *th)
             }
             end_off = nxt;
         } else {
-            ui_txt(8, y, FONT_MICRO, g_rd.eof ? "- END -" : "- MORE -",
-                   th->muted, 114);
+            ui_txt(8, y, FONT_MICRO, g_rd.read_error ? "SD READ ERROR" :
+                   g_rd.eof ? "- END -" : "- MORE -",
+                   g_rd.read_error ? th->err : th->muted, 114);
             break;
         }
     }
@@ -724,6 +748,15 @@ static void reader_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
     if (g_rd.mode == READ_MODE_LIST) {
         if (key == KEY_RSK && ev == EV_PRESS) {
             ui_scene_pop(now);
+            return;
+        }
+        if (key == KEY_LSK && ev == EV_PRESS && (!g_sd.mounted || g_rd.scan_error)) {
+            rd_scan_all();
+            if (!g_sd.mounted || g_rd.scan_error) {
+                (void)sd_init();
+                rd_scan_all();
+            }
+            ui_request_redraw();
             return;
         }
         if (!g_sd.mounted || g_rd.file_cnt == 0u) return;
@@ -776,10 +809,12 @@ static void reader_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
 
     /* READ_MODE_TEXT */
     if (key == KEY_RSK && ev == EV_PRESS) {
-        (void)rd_bm_save_cur(rd_current_byte_offset());
+        bool had_error = g_rd.read_error != 0u;
+        rd_save_progress();
         g_rd.auto_mode = READ_AUTO_OFF;
         g_rd.mode = READ_MODE_LIST;
         rd_scan_all();
+        if (had_error) g_rd.scan_error = 1u; /* expose Retry after a failed file read */
         ui_feedback(FB_BACK);
         ui_request_redraw();
         return;
@@ -856,12 +891,13 @@ static const char *reader_soft(uint8_t which)
 {
     rd_ensure_init();
     if (g_rd.mode == READ_MODE_TEXT) {
+        if (g_rd.read_error) return which == 2u ? "LIST" : NULL;
         if (which == 0u) return "BM";
         if (which == 1u) return "MARK";
         if (which == 2u) return "LIST";
         return NULL;
     }
-    if (which == 0u) return "OPEN";
+    if (which == 0u) return (!g_sd.mounted || g_rd.scan_error) ? "RETRY" : "OPEN";
     if (which == 1u) return "READ";
     if (which == 2u) return "BACK";
     return NULL;

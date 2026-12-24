@@ -71,6 +71,13 @@ History before this file started is recorded in `git log` and `docs/reports/`.
 
 ### Fixed
 
+- **Settings-triggered device crashes:** replaced erase-on-every-save NOR
+  settings writes with a two-sector append journal. Persistent changes now
+  program a CRC-protected record without sector erase; rotation erases only a
+  full inactive sector while the current config remains valid. Added torn
+  record recovery, sequence-wrap handling, and simulator coverage for reload
+  and sector rotation.
+
 - **Photos app stack overflow** (`img_dec.c`): moved `sd_file_t raw[32]`
   (`>2 KB`) out of the `1536 B` UI stack into `.psram_bss`.
 - **Authenticator crash on open** (`sha1.c`, `auth2fa.c`, `ui_shell.c`):

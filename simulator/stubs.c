@@ -163,8 +163,15 @@ const uint8_t *lcd_font5x7_glyph(char c)
 
 /* ---------------- SD stub (fake card, root dir only) ---------------- */
 sd_info_t g_sd;
+static uint32_t sim_media_generation;
+static uint8_t sim_sd_export;
+static uint8_t sim_sd_scan_failed;
+static uint32_t sim_fail_read_cluster;
+void sim_sd_fail_next_file_read(uint32_t cluster) { sim_fail_read_cluster = cluster; }
+void sim_sd_fail_next_scan(void) { sim_sd_scan_failed = 1u; }
 
-void sd_boot_reset(void) { memset(&g_sd, 0, sizeof(g_sd)); }
+void sd_boot_reset(void) { sim_media_generation++; memset(&g_sd, 0, sizeof(g_sd)); }
+uint32_t sd_media_generation(void) { return sim_media_generation; }
 
 int sd_init(void)
 {
@@ -172,7 +179,7 @@ int sd_init(void)
      * DEMO.TXT is > 4 KiB so the Reader has windows to slide through. */
     static const char *names[6] = { "DEMO.TXT", "MUSIC002.WAV", "README.TXT", "PHOTO001.BIN", "AUDIO", "VERYLONGNAME.TXT" };
     static const uint32_t sizes[6] = { 20000u, 204800u, 512u, 40960u, 0u, 321u };
-    memset(&g_sd, 0, sizeof(g_sd));
+    sd_boot_reset();
     g_sd.present = 1;
     g_sd.mounted = 1;
     g_sd.sdhc = 1;
@@ -222,17 +229,20 @@ int sd_read_file_head(uint8_t file_idx, uint8_t *buf512)
 }
 
 #define SIM_STORE_N  8u
-#define SIM_STORE_SZ 1024u
+#define SIM_STORE_SZ 32768u
 typedef struct {
     char name[16];
     uint32_t size;
     uint8_t data[SIM_STORE_SZ];
-    uint8_t used;
+    uint8_t used, is_dir;
+    uint32_t parent;
 } sim_store_t;
 static sim_store_t sim_store[SIM_STORE_N];
 uint32_t sim_store_creates = 0;
 uint32_t sim_store_updates = 0;
 uint32_t sim_store_deletes = 0;
+static uint8_t sim_sd_write_torn;
+void sim_sd_tear_next_write(void) { sim_sd_write_torn = 1u; }
 uint32_t sim_renames = 0;
 uint32_t sim_formats = 0;
 char sim_rename_from[16];
@@ -248,6 +258,10 @@ int sd_read_clus_range(uint32_t first_clus, uint32_t size, uint32_t off,
     (void)size;
     (void)first_clus;
     sim_range_calls++;
+    if (sim_fail_read_cluster && first_clus == sim_fail_read_cluster) {
+        sim_fail_read_cluster = 0u;
+        return -4;
+    }
     if (first_clus >= 100u && first_clus < 100u + SIM_STORE_N &&
         sim_store[first_clus - 100u].used) {
         uint32_t idx = first_clus - 100u;
@@ -305,9 +319,12 @@ int sd_write_sector(uint32_t lba, const uint8_t *buf512) {
 int sd_create_file(uint32_t dir_clus, const char *name, const uint8_t *data,
                    uint32_t len, sd_file_t *out) {
     int idx = -1;
-    (void)dir_clus;
+    if (sim_sd_export) return SD_FILE_READ_ONLY;
     if (name == NULL) return -2;
-    idx = sim_store_find(name);
+    for (unsigned i = 0u; i < SIM_STORE_N; i++) {
+        if (sim_store[i].used && sim_store[i].parent == dir_clus &&
+            strcmp(sim_store[i].name, name) == 0) idx = (int)i;
+    }
     if (idx >= 0) {
         sim_store_updates++;
     } else {
@@ -316,10 +333,17 @@ int sd_create_file(uint32_t dir_clus, const char *name, const uint8_t *data,
         }
         if (idx < 0) return -1;
         sim_store[idx].used = 1;
+        sim_store[idx].is_dir = 0u;
+        sim_store[idx].parent = dir_clus;
         strncpy(sim_store[idx].name, name, sizeof(sim_store[idx].name) - 1);
         sim_store_creates++;
     }
     sim_store[idx].size = (len > SIM_STORE_SZ) ? SIM_STORE_SZ : len;
+    if (sim_sd_write_torn) {
+        sim_sd_write_torn = 0u;
+        memcpy(sim_store[idx].data, data, sim_store[idx].size / 2u);
+        return -6;
+    }
     if (data != NULL) {
         memcpy(sim_store[idx].data, data, sim_store[idx].size);
     }
@@ -413,6 +437,7 @@ uint32_t sd_fat_next_clus(uint32_t clus) { (void)clus; return 0u; }
 
 int sd_list_dir(uint32_t dir_clus, sd_file_t *out, uint8_t max_out)
 {
+    if (sim_sd_scan_failed) { sim_sd_scan_failed = 0u; return -2; }
     if (!g_sd.mounted || !out || max_out == 0u) return -1;
     sim_ensure_wav();
     if (dir_clus == 200u) {
@@ -430,15 +455,16 @@ int sd_list_dir(uint32_t dir_clus, sd_file_t *out, uint8_t max_out)
         }
         return 1;
     }
-    uint8_t n = (g_sd.file_cnt < max_out) ? g_sd.file_cnt : max_out;
+    uint8_t n = (dir_clus == 0u || dir_clus == g_sd.root_clus)
+                ? ((g_sd.file_cnt < max_out) ? g_sd.file_cnt : max_out) : 0u;
     for (uint8_t i = 0u; i < n; i++) out[i] = g_sd.files[i];
     for (uint32_t i = 0u; i < SIM_STORE_N && n < max_out; i++) {
-        if (!sim_store[i].used) continue;
+        if (!sim_store[i].used || sim_store[i].parent != dir_clus) continue;
         memset(&out[n], 0, sizeof(out[n]));
         strncpy(out[n].name, sim_store[i].name, sizeof(out[n].name) - 1);
         out[n].size = sim_store[i].size;
         out[n].first_clus = 100u + i;
-        out[n].is_dir = 0u;
+        out[n].is_dir = sim_store[i].is_dir;
         n++;
     }
     return (int)n;
@@ -469,15 +495,16 @@ int sd_find_entry(uint32_t dir_clus, const char *name_83, sd_file_t *out)
                 return 0;
             }
         }
-        for (uint32_t i = 0u; i < SIM_STORE_N; i++) {
-            if (sim_store[i].used && strcmp(sim_store[i].name, name_83) == 0) {
-                memset(out, 0, sizeof(*out));
-                strncpy(out->name, sim_store[i].name, sizeof(out->name) - 1);
-                out->size = sim_store[i].size;
-                out->first_clus = 100u + i;
-                out->is_dir = 0u;
-                return 0;
-            }
+    }
+    for (uint32_t i = 0u; i < SIM_STORE_N; i++) {
+        if (sim_store[i].used && sim_store[i].parent == dir_clus &&
+            sim_name_eq(sim_store[i].name, name_83)) {
+            memset(out, 0, sizeof(*out));
+            strncpy(out->name, sim_store[i].name, sizeof(out->name) - 1);
+            out->size = sim_store[i].size;
+            out->first_clus = 100u + i;
+            out->is_dir = sim_store[i].is_dir;
+            return 0;
         }
     }
     return -3;
@@ -552,30 +579,65 @@ void torch_toggle(void) { torch_state = (uint8_t)!torch_state; }
 
 int headset_present(void) { return sim_headset; }
 
-/* ---------------- NOR stub (erased, writes disabled like HAL) ---------------- */
+/* ---------------- Persistent settings NOR model ---------------- */
+#define SIM_NOR_BASE 0x1FC000u
+#define SIM_NOR_SIZE 0x2000u
+static uint8_t sim_nor[SIM_NOR_SIZE];
+static uint8_t sim_nor_ready;
 static uint32_t sim_nor_erase_calls;
+static uint32_t sim_nor_program_calls;
+static uint8_t sim_nor_program_torn;
+void sim_nor_tear_next_program(void) { sim_nor_program_torn = 1u; }
 uint32_t sim_nor_erase_count(void) { return sim_nor_erase_calls; }
+uint32_t sim_nor_program_count(void) { return sim_nor_program_calls; }
+static void sim_nor_init(void)
+{
+    if (!sim_nor_ready) {
+        memset(sim_nor, 0xFF, sizeof(sim_nor));
+        sim_nor_ready = 1u;
+    }
+}
 int nor_read(uint32_t off, void *buf, uint32_t len)
 {
-    (void)off;
-    memset(buf, 0xFF, len);
+    sim_nor_init();
+    if (!buf || off < SIM_NOR_BASE || len > SIM_NOR_SIZE ||
+        off - SIM_NOR_BASE > SIM_NOR_SIZE - len) return -1;
+    memcpy(buf, sim_nor + (off - SIM_NOR_BASE), len);
     return 0;
 }
 uint32_t nor_jedec(void) { return 0; }
 int nor_sector_erase(uint32_t off)
 {
-    (void)off;
+    sim_nor_init();
+    if (off < SIM_NOR_BASE || ((off - SIM_NOR_BASE) & 0xFFFu) != 0u ||
+        off - SIM_NOR_BASE > SIM_NOR_SIZE - 0x1000u) return -1;
     sim_nor_erase_calls++;
-    return -1;
+    memset(sim_nor + (off - SIM_NOR_BASE), 0xFF, 0x1000u);
+    return 0;
 }
 int nor_program(uint32_t off, const void *buf, uint32_t len)
 {
-    (void)off; (void)buf; (void)len;
-    return -1;
+    sim_nor_init();
+    if (!buf || off < SIM_NOR_BASE || len > SIM_NOR_SIZE ||
+        off - SIM_NOR_BASE > SIM_NOR_SIZE - len) return -1;
+    const uint8_t *src = (const uint8_t *)buf;
+    uint8_t *dst = sim_nor + (off - SIM_NOR_BASE);
+    for (uint32_t i = 0u; i < len; i++) {
+        if ((dst[i] & src[i]) != src[i]) return -1;
+    }
+    if (sim_nor_program_torn) {
+        sim_nor_program_torn = 0u;
+        for (uint32_t i = 0u; i < len / 2u; i++) dst[i] &= src[i];
+        return -1;
+    }
+    for (uint32_t i = 0u; i < len; i++) dst[i] &= src[i];
+    sim_nor_program_calls++;
+    return 0;
 }
 
 /* ---------------- USB stub ---------------- */
 void usb_serial_init(void) { }
+void usb_set_function(uint8_t function) { sim_sd_export = function == USB_FUNCTION_STORAGE; }
 void usb_service(void) { }
 int usb_is_connected(void) { return sim_usb_connected; }
 int usb_is_configured(void) { return sim_usb_connected; }
@@ -658,3 +720,55 @@ const char *pmu_state_name(pmu_chg_state_t st)
 int btif_tx_ready(void) { return 1; }
 int btif_rx_avail(void) { return 0; }
 uint32_t btif_rx_total_count(void) { return 0u; }
+
+int sd_make_dir(uint32_t parent, const char *name)
+{
+    sd_file_t entry;
+    if (!sd_short_name_valid(name)) return SD_FILE_BAD_NAME;
+    if (sd_find_entry(parent, name, &entry) == 0) return SD_FILE_EXISTS;
+    int rc = sd_create_file(parent, name, NULL, 0u, &entry);
+    if (!rc) sim_store[entry.first_clus - 100u].is_dir = 1u;
+    return rc;
+}
+
+static struct {
+    sd_file_t source;
+    uint32_t dest, pos;
+    char name[13];
+    int status;
+    uint8_t data[SIM_STORE_SZ];
+} sim_copy;
+
+int sd_copy_start(const sd_file_t *source, uint32_t dest, const char *name)
+{
+    sd_file_t entry;
+    if (sim_sd_export) return SD_FILE_READ_ONLY;
+    if (!sd_short_name_valid(name)) return SD_FILE_BAD_NAME;
+    if (sd_find_entry(dest, name, &entry) == 0) return SD_FILE_EXISTS;
+    if (!source || source->is_dir || source->size > sizeof(sim_copy.data)) return SD_FILE_ERROR;
+    sim_copy.source = *source;
+    sim_copy.dest = dest;
+    sim_copy.pos = 0u;
+    strcpy(sim_copy.name, name);
+    sim_copy.status = 1;
+    return 0;
+}
+
+void sd_copy_poll(void)
+{
+    if (sim_copy.status != 1) return;
+    uint32_t rem = sim_copy.source.size - sim_copy.pos;
+    if (!rem) {
+        sim_copy.status = sd_create_file(sim_copy.dest, sim_copy.name,
+                                         sim_copy.data, sim_copy.pos, NULL);
+        return;
+    }
+    int got = sd_read_clus_range(sim_copy.source.first_clus, sim_copy.source.size,
+                                 sim_copy.pos, sim_copy.data + sim_copy.pos,
+                                 rem > 512u ? 512u : rem);
+    if (got > 0) sim_copy.pos += (unsigned)got;
+    else sim_copy.status = SD_FILE_ERROR;
+}
+int sd_copy_status(void) { return sim_copy.status; }
+void sd_copy_cancel(void) { sim_copy.status = SD_FILE_ERROR; }
+uint32_t sd_copy_bytes(void) { return sim_copy.pos; }

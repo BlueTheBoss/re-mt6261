@@ -40,6 +40,7 @@ typedef struct {
     uint8_t  alarm_cursor;
     uint8_t  alarm_scroll;
     uint8_t  alarm_editing;
+    uint8_t  alarm_adding;
     uint8_t  alarm_edit_field; /* 0=hr, 1=min, 2..8=Mon..Sun, 9=en */
     alarm_entry_t alarm_draft;
     uint8_t  alarm_io_buf[CLK_ALARM_BUF];
@@ -263,6 +264,7 @@ static bool clk_alarm_save(void)
 static void clk_alarm_save_feedback(void)
 {
     bool ok = clk_alarm_save();
+    if (ok) ui_alarm_reload();
     ui_toast(ok ? "SAVED" : "SD SAVE ERR", 1100u);
     ui_feedback(ok ? FB_CLICK : FB_BUMP);
 }
@@ -629,11 +631,16 @@ static void key_alarm_tab(ui_key_t key, ui_key_ev_t ev)
             ui_feedback(FB_CLICK);
         } else if (key == KEY_OK || key == KEY_LSK) {
             if (g_clk.alarm_draft.days == 0u) g_clk.alarm_draft.days = 0x7Fu;
+            if (g_clk.alarm_adding) {
+                g_clk.alarm_cursor = g_clk.alarm_count++;
+                g_clk.alarm_adding = 0u;
+            }
             g_clk.alarms[g_clk.alarm_cursor] = g_clk.alarm_draft;
             g_clk.alarm_editing = 0u;
             clk_alarm_save_feedback();
         } else if (key == KEY_RSK) {
             g_clk.alarm_editing = 0u;
+            g_clk.alarm_adding = 0u;
             ui_feedback(FB_BACK);
         }
         return;
@@ -673,16 +680,14 @@ static void key_alarm_tab(ui_key_t key, ui_key_ev_t ev)
         ui_feedback(FB_CLICK);
     } else if (key == KEY_RSK || (key == KEY_LSK && g_clk.alarm_count == 0u)) {
         if (g_clk.alarm_count < ALARM_MAX) {
-            alarm_entry_t *e = &g_clk.alarms[g_clk.alarm_count];
+            alarm_entry_t *e = &g_clk.alarm_draft;
             memset(e, 0, sizeof(*e));
             e->hour = 7u;
             e->minute = 0u;
             e->days = 0x7Fu;
             e->enabled = 1u;
             ui_scopy(e->label, ALARM_LABEL_MAX, "ALARM");
-            g_clk.alarm_cursor = g_clk.alarm_count;
-            g_clk.alarm_count++;
-            g_clk.alarm_draft = *e;
+            g_clk.alarm_adding = 1u;
             g_clk.alarm_edit_field = 0u;
             g_clk.alarm_editing = 1u;
             ui_feedback(FB_CLICK);
@@ -818,6 +823,7 @@ static void clk_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
     if (key == KEY_END && ev == EV_PRESS) {
         if (g_clk.tab == CLK_TAB_ALARM && g_clk.alarm_editing) {
             g_clk.alarm_editing = 0u;
+            g_clk.alarm_adding = 0u;
             ui_feedback(FB_BACK);
             ui_request_redraw();
         } else {
@@ -883,6 +889,7 @@ static void clk_enter_alarm(uint32_t arg, uint32_t now)
     clk_ensure_init();
     g_clk.tab = CLK_TAB_ALARM;
     g_clk.alarm_editing = 0u;
+    g_clk.alarm_adding = 0u;
     clk_alarm_load();
 }
 
@@ -973,6 +980,11 @@ static uint8_t clk_home_timer(char *dst, uint8_t cap, uint32_t now)
 void app_clock_register_home_timer(void) { ui_home_timer_provider_set(clk_home_timer); }
 
 #ifdef UI_HOST_SIM
+uint8_t ui_sim_stopwatch_running(void)
+{
+    return g_clk.tab == CLK_TAB_STOP && g_clk.sw_running;
+}
+
 uint16_t ui_sim_alarm_count(void) { return (uint16_t)g_clk.alarm_count; }
 uint8_t ui_sim_alarm_hour0(void)
 {

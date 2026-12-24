@@ -3,6 +3,9 @@
 
 #include <stdint.h>
 
+/* A different task currently owns the SD controller. Callers may retry. */
+#define SD_IO_BUSY (-7)
+
 #define SD_MAX_ROOT_FILES 12u
 
 typedef struct {
@@ -84,5 +87,49 @@ int sd_format(void);
 /* Raw single-block write (exposed for tests/probes; normally used
  * through the file layer above). */
 int sd_write_sector(uint32_t lba, const uint8_t *buf512);
+
+/* New entries use FAT short names. No existing entry is replaced. */
+enum {
+    SD_FILE_ERROR = -1, SD_FILE_BAD_NAME = -2, SD_FILE_EXISTS = -3,
+    SD_FILE_NO_SPACE = -4, SD_FILE_READ_ONLY = -5
+};
+static inline int sd_short_name_valid(const char *name)
+{
+    unsigned base = 0u, ext = 0u;
+    int dotted = 0;
+    if (!name) return 0;
+    for (; *name; name++) {
+        char c = *name;
+        if (c == '.' && !dotted && base != 0u) {
+            dotted = 1;
+        } else {
+            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                  (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '~')) return 0;
+            if (dotted) {
+                if (++ext > 3u) return 0;
+            } else if (++base > 8u) {
+                return 0;
+            }
+        }
+    }
+    return base != 0u && (!dotted || ext != 0u);
+}
+
+int sd_make_dir(uint32_t parent, const char *name);
+uint32_t sd_media_generation(void);
+
+/* Copy one file over successive UI ticks. Step returns 1 while working
+ * (including cancellation cleanup), 0 on completion, or a negative error. */
+int sd_copy_start(const sd_file_t *source, uint32_t dest, const char *name);
+void sd_copy_poll(void);
+int sd_copy_status(void);
+void sd_copy_cancel(void);
+uint32_t sd_copy_bytes(void);
+
+/* Freeze phone-side writes while a computer can cache the volume. */
+int sd_export_begin(void);
+void sd_export_end(void);
+uint32_t sd_export_blocks(void);
+int sd_export_read(uint32_t lba, uint8_t *data);
 
 #endif /* SD_H */

@@ -179,6 +179,12 @@ int main(void) {
     make_slot(&s[1], 7u, 4u);
     check("equal sequence: slot 0 (documented tie-break)", cfg_slot_pick(s) == 0);
 
+    make_slot(&s[0], 0xFFFFFFFEu, 3u);
+    make_slot(&s[1], 1u, 4u);
+    check("sequence wrap: 1 newer than 0xFFFFFFFE", cfg_slot_pick(s) == 1);
+    check("sequence wrap comparator rejects older value",
+          !cfg_seq_newer(0xFFFFFFFEu, 1u));
+
     make_slot(&s[0], 1u, 3u);
     make_slot(&s[1], 2u, 4u);
     s[0].crc32 ^= 1u;

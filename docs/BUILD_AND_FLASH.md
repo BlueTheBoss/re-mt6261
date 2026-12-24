@@ -113,6 +113,10 @@ UPDATING / DO NOT POWER OFF while writing (USB is dead during the write; the
 phone reboots itself when done, in a few seconds). A failed write restores the
 previous image; if everything fails, `lava_flasher.py` recovers the phone.
 
+The current image is larger than the staging buffer in older builds that
+only accept 512 KiB. Those builds require the interactive flasher for the
+first upgrade. The current device and host updater accept up to 576 KiB.
+
 Console probes for the write path: `fwtest <sector>` erases, programs, verifies
 and restores one spare 4 KB sector; `fwsafe <base>` runs the same apply routine
 in the same IRQ-off context against a spare region and prints a status bitmask.

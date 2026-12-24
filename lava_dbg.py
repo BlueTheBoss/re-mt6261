@@ -105,18 +105,21 @@ class Link:
                 raise DbgError(f"direct USB console unavailable: {exc}", code=3) from exc
             self.buf = bytearray()
             return
-        self.fd = os.open(self.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-        attrs = termios.tcgetattr(self.fd)
-        raw = termios.tcgetattr(self.fd)
-        raw[0] = 0
-        raw[1] = 0
-        raw[3] = 0
-        raw[2] = termios.B115200 | termios.CREAD | termios.CLOCAL
-        raw[6][termios.VMIN] = 0
-        raw[6][termios.VTIME] = 0
-        termios.tcsetattr(self.fd, termios.TCSANOW, raw)
-        termios.tcflush(self.fd, termios.TCIOFLUSH)
-        self.buf = bytearray()
+        try:
+            self.fd = os.open(self.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+            raw = termios.tcgetattr(self.fd)
+            raw[0] = 0
+            raw[1] = 0
+            raw[3] = 0
+            raw[2] = termios.B115200 | termios.CREAD | termios.CLOCAL
+            raw[6][termios.VMIN] = 0
+            raw[6][termios.VTIME] = 0
+            termios.tcsetattr(self.fd, termios.TCSANOW, raw)
+            termios.tcflush(self.fd, termios.TCIOFLUSH)
+            self.buf = bytearray()
+        except (OSError, termios.error) as exc:
+            self.close()
+            raise DbgError(f"could not open serial port {self.port}: {exc}", code=3) from exc
 
     def close(self):
         if self.usb is not None:
@@ -143,9 +146,11 @@ class Link:
         try:
             data = os.read(self.fd, 4096)
         except BlockingIOError:
-            return True
+            return False
         except OSError as e:
             raise DbgError(f"device gone (EIO): {e}", code=3)
+        if not data:
+            raise DbgError("serial stream closed", code=3)
         self.buf += data
         return True
 
@@ -174,16 +179,16 @@ class Link:
         time.sleep(0.15)
         self._drain(0.3)
         self._write(b"ver\r\n")
-        lines, ok = self._read_until_end("ver", 2.0)
-        if ok:
+        lines, status = self._read_until_end("ver", 2.0)
+        if status is not None:
             self.legacy = False
             return lines
         # Legacy firmware has no END framing: resync with `i`, retry ver once.
         self._write(b"i\r\n")
         self._drain(1.0)
         self._write(b"ver\r\n")
-        lines, ok = self._read_until_end("ver", 2.0)
-        self.legacy = not ok
+        lines, status = self._read_until_end("ver", 2.0)
+        self.legacy = status is None
         if self.legacy:
             print("warning: legacy firmware (no END framing); idle-gap mode",
                   file=sys.stderr)
@@ -230,17 +235,20 @@ class Link:
                     if self.verbose_async:
                         print(ln, file=sys.stderr)
                     continue
-                if ln.startswith(f"END {name}") or ln == f"END {name}":
-                    return lines, True
-                if ln.startswith("END ") and not ln.startswith("END " + name):
-                    # terminator for another/unknown command: treat as end
-                    return lines, True
+                if ln.startswith("END "):
+                    parts = ln.split()
+                    if len(parts) >= 3 and parts[1] == name and parts[2].startswith("rc="):
+                        try:
+                            return lines, int(parts[2][3:])
+                        except ValueError:
+                            pass
+                    continue
                 lines.append(ln)
             if self.legacy and lines and (time.time() - last_rx) > 0.3:
-                return lines, False
+                return lines, None
             if not self.legacy and not lines and (time.time() - last_rx) > timeout:
                 break
-        return lines, False
+        return lines, None
 
     def read_exact(self, n, timeout=3.0):
         end = time.time() + timeout
@@ -333,13 +341,9 @@ class Link:
             self._open()
         self._write(line.encode() + b"\r\n")
         name = line.split()[0] if line.split() else ""
-        lines, _ended = self._read_until_end(name, timeout)
+        lines, status = self._read_until_end(name, timeout)
         time.sleep(0.03)  # >=30 ms inter-command gap (3x device poll)
-        rc = 0
-        for ln in lines:
-            if ln.startswith("ERR "):
-                rc = -1
-        if not _ended and not self.legacy:
+        if status is None and not self.legacy:
             if write:
                 raise DbgError(
                     f"no response to write command {line!r} — device may "
@@ -347,10 +351,12 @@ class Link:
             # one resync retry for read-only commands
             self.sync()
             self._write(line.encode() + b"\r\n")
-            lines, _ended = self._read_until_end(name, timeout)
-            if not _ended:
+            lines, status = self._read_until_end(name, timeout)
+            if status is None:
                 raise DbgError(f"timeout waiting for response to {line!r}", code=3)
-        return lines, rc
+        if any(ln.startswith("ERR ") for ln in lines) and not status:
+            status = -1
+        return lines, status or 0
 
 
 def find_port(explicit):
@@ -382,7 +388,10 @@ class Ctx:
                 print(ln)
 
     def run(self, line, timeout=2.0, write=False):
-        lines, _rc = self.link.cmd(line, timeout=timeout, write=write)
+        lines, rc = self.link.cmd(line, timeout=timeout, write=write)
+        if rc:
+            detail = " ".join(lines) or f"device returned {rc}"
+            raise DbgError(f"{line.split()[0]} failed: {detail}")
         return lines
 
 
@@ -868,8 +877,8 @@ def cmd_fwup(ctx):
     if hdr_len != len(data):
         raise DbgError(f"GFH file_len=0x{hdr_len:x} != file size 0x{len(data):x}",
                        code=2)
-    if len(data) > 0x80000:
-        raise DbgError("image larger than the 0x80000 staging buffer", code=2)
+    if len(data) > 0x90000:
+        raise DbgError("image larger than the 0x90000 staging buffer", code=2)
     if not ctx.args.yes:
         raise DbgError("fwup writes NOR flash; pass --yes", code=2)
     link = ctx.link

@@ -40,4 +40,6 @@ void ui_toast(const char *msg, uint16_t dur_ms);
 typedef uint8_t (*ui_home_timer_fn_t)(char *dst, uint8_t cap, uint32_t now);
 void ui_home_timer_provider_set(ui_home_timer_fn_t fn);
 
+void ui_alarm_reload(void);
+
 #endif /* UI_INTERNAL_H */

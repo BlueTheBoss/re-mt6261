@@ -6,7 +6,7 @@
 #include <stdbool.h>
 
 /*
- * UI power domain: persistent sys_cfg_t (A/B NOR slots), battery
+ * UI power domain: persistent sys_cfg_t (NOR append journal), battery
  * gauging (EMA + OCV LUT + directional hysteresis), screen timeout
  * state machine, first-click wake / key-lock filtering, off-mode
  * charging states, safe mode, and clean shutdown.
@@ -24,13 +24,10 @@
  *   The shell draws the charge screen continuously for as long
  *   as ui_power_state() is one of those states (screen timeout
  *   does not apply there); there is no 5 s peek timer in here.
- * - Persistence: nor_program() in hal/nor.c currently returns
- *   -1 -- NOR writes are disabled by design until the SFI write
- *   path is proven on hardware. sys_cfg_save() therefore
- *   returns false, ui_cfg_save_failed() reads true, and the RAM
- *   copy (ui_cfg()) remains authoritative. Seq/CRC/slot logic
- *   is complete, so enabling writes in the HAL makes this path
- *   live with no changes here.
+ * - Persistence: settings use two append journals in the proven NOR
+ *   pool. Normal changes program one CRC-protected record without erase;
+ *   a full journal is rotated while the other retains a valid record.
+ *   RAM remains authoritative if a NOR operation fails.
  * - Clean shutdown: ui_power_clean_shutdown() never returns.
  *   It only clears the RTC power-latch bits main.c set at boot;
  *   bootloaders are untouched, so holding 0 / attaching USB
@@ -71,14 +68,14 @@
 #define SYS_CFG_FLAG_24H      (1u << 6)
 
 /* EXACT layout per spec section 8, format v2. CRC covers bytes
- * [0, offsetof(sys_cfg_t, crc32)) = 36 bytes; slots live at the
- * start of successive 4 KB sectors inside the NOR settings pool.
+ * [0, offsetof(sys_cfg_t, crc32)) = 36 bytes; records are appended
+ * at 40-byte offsets in two 4 KB sectors inside the NOR settings pool.
  * Offsets (sizeof(sys_cfg_t) == 40, no padding): 0 magic,
  * 4 version, 8 seq_num, 12..23 settings bytes (brightness..
  * flags), 24..27 dpad_shortcut, 28 phone_mode, 29 date_fmt,
  * 30 onboarded, 31 pin_enabled, 32 pin_hash (uint16_t),
  * 34 reserved[2], 36 crc32. Format v1 was 32 bytes with crc32
- * at offset 28; sys_cfg_load() migrates v1 slots (see
+ * at offset 28; sys_cfg_load() migrates v1 records (see
  * cfg_slot.h). */
 typedef struct {
     uint32_t magic, version, seq_num;
@@ -102,21 +99,16 @@ void ui_cfg_defaults(sys_cfg_t *out);
 /* Live internal config (loaded by ui_power_init()). */
 sys_cfg_t *ui_cfg(void);
 
-/* A/B load from NOR pool slots NOR_POOL_OFF+0x0000/+0x1000.
- * A v2 slot is valid iff magic, version and CRC32 all match.
- * A v1 slot (32-byte image, CRC over its first 28 bytes) is
- * migrated to v2 in RAM -- new fields get defaults with
- * onboarded=1, so existing devices skip first-run setup --
- * and then competes by seq_num like a v2 slot. The valid slot
- * with the higher seq_num wins (tie -> slot 0) and is copied
- * to *out and to the internal config. With no valid slot,
- * defaults go to both. Returns true iff a valid slot was found. */
+/* Load the newest valid config record from the two 4 KB NOR journal
+ * sectors at NOR_POOL_OFF+0x0000/+0x1000. Records carry magic, version,
+ * sequence and CRC; v1 records are migrated in RAM. A failed/torn record
+ * is ignored. Returns true iff a valid record was found. */
 bool sys_cfg_load(sys_cfg_t *out);
 
-/* Persist *cfg to the inactive slot with seq_num+1 and a fresh
- * CRC32, copying it into the internal config first. Returns
- * false while HAL NOR writes are disabled (see header note):
- * ui_cfg_save_failed() then reads true and RAM stays in charge. */
+/* Append *cfg with seq_num+1 and a fresh CRC32. Normal saves program one
+ * unused record and do not erase; when a sector fills, the other sector is
+ * erased only while a newer valid record remains in the active sector.
+ * RAM stays authoritative if persistence fails. */
 bool sys_cfg_save(const sys_cfg_t *cfg);
 bool ui_cfg_save_failed(void);
 

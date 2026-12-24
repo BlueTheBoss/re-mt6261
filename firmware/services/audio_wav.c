@@ -223,9 +223,9 @@ static inline int wav_read_mono_sample(int16_t *out_s) {
             *out_s = (int16_t)l;
         }
     } else {
-        int32_t l = ((int32_t)raw[0] - 128) << 8;
+        int32_t l = ((int32_t)raw[0] - 128) * 256;
         if (g_wav.info.channels == 2u) {
-            int32_t r = ((int32_t)raw[1] - 128) << 8;
+            int32_t r = ((int32_t)raw[1] - 128) * 256;
             *out_s = (int16_t)((l + r) >> 1);
         } else {
             *out_s = (int16_t)l;

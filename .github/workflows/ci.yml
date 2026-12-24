@@ -14,15 +14,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-arm-none-eabi
-      - name: Build firmware images
-        run: make -C firmware clean all
+      - name: Build read-only flash firmware
+        run: make -C firmware NOR_WRITE=0 build/fw_flash_gfh.bin
+      - name: Build firmware variants
+        run: make -C firmware all build/fw_ram_sched.bin build/fw_superloop_gfh.bin build/fw_dump_gfh.bin
       - name: Run host checks (layer boundaries + unit tests)
         run: make -C firmware check
+      - name: Test host console and flasher
+        run: python3 tools/test_host_tools.py
 
   simulator:
-    name: UI simulator compile
+    name: UI simulator scenarios
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Compile host simulator
-        run: make -C simulator run_sim
+      - name: Run host simulator
+        run: make -C simulator check

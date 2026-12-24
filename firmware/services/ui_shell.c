@@ -435,6 +435,7 @@ static uint8_t  g_prev_pwr = 0xFFu;
 static uint8_t  g_prev_charger = 0xFFu;
 static uint8_t  g_prev_headset = 0xFFu;
 static uint8_t  g_prev_sd_mounted = 0xFFu;
+static uint32_t g_prev_sd_generation;
 static uint8_t  g_prev_pct = 0xFFu;
 static uint16_t g_prev_mv = 0xFFFFu;
 static uint32_t g_prev_minute_key = 0xFFFFFFFFu;
@@ -1181,6 +1182,7 @@ static void apply_cfg(void)
     if (c->anim_mode > 2u) c->anim_mode = 2u;
     if (c->volume > 10u) c->volume = 10u;
     if (c->brightness > 10u) c->brightness = 10u;
+    usb_set_function(c->usb_mode);
     ui_theme_set((int)c->theme_idx);
     g_remount = 1u; /* theme colors affect every pixel */
     ui_set_anim_mode(c->anim_mode);
@@ -2196,22 +2198,19 @@ static void flip_flag(uint8_t bit)
     cfg->flags = (uint8_t)(cfg->flags ^ bit);
 }
 
-/* usb cycle order: CHARGE(0) -> CDC(2) -> MASS(1, attempt only) */
-static uint8_t usb_step(uint8_t cur, int8_t dir, uint8_t *attempted_mass)
+/* Cycle through charge, CDC console and read-only SD export. */
+static uint8_t usb_step(uint8_t cur, int8_t dir)
 {
-    static const uint8_t order[3] = { 0u, 2u, 1u };
-    uint8_t pos = 0u, i;
-    *attempted_mass = 0u;
-    for (i = 0u; i < 3u; i++) if (order[i] == cur) pos = i;
-    pos = (uint8_t)((pos + (dir > 0 ? 1 : 2)) % 3u);
-    if (order[pos] == 1u) { *attempted_mass = 1u; return 2u; }
-    return order[pos];
+    static const uint8_t order[3] = { USB_FUNCTION_CHARGE, USB_FUNCTION_CDC, USB_FUNCTION_STORAGE };
+    uint8_t pos = 0u;
+    for (uint8_t i = 0u; i < 3u; i++) if (order[i] == cur) pos = i;
+    return order[(pos + (dir > 0 ? 1u : 2u)) % 3u];
 }
 
 static void settings_adjust(uint8_t id, int8_t dir, ui_key_ev_t ev)
 {
     sys_cfg_t *cfg = ui_cfg();
-    uint8_t att = 0u, v;
+    uint8_t v;
     ensure_kpdled_mode(cfg);
     switch (id) {
     case SR_BRIGHT:
@@ -2244,9 +2243,9 @@ static void settings_adjust(uint8_t id, int8_t dir, ui_key_ev_t ev)
     case SR_BATRO: cfg->bat_readout = (uint8_t)((cfg->bat_readout + (dir > 0 ? 1u : 2u)) % 3u); break;
     case SR_PWRSAVE: flip_flag((uint8_t)SYS_CFG_FLAG_PWR_SAVE); break;
     case SR_USBMODE:
-        cfg->usb_mode = usb_step(cfg->usb_mode, dir, &att);
+        cfg->usb_mode = usb_step(cfg->usb_mode, dir);
         apply_and_save();
-        if (att) toast_show("CDC ONLY ON FW", 1400u);
+        if (cfg->usb_mode == USB_FUNCTION_STORAGE) toast_show("SD USB READ ONLY", 1400u);
         return;
     case SR_SILENT: flip_flag((uint8_t)SYS_CFG_FLAG_SILENT); break;
     case SR_CLICKS: flip_flag((uint8_t)SYS_CFG_FLAG_CLICKS); break;
@@ -2298,9 +2297,9 @@ static uint8_t factory_reset(void)
     g_numql[0] = g_numql[1] = g_numql[2] = g_numql[3] = g_numql[4] = 0xFFu;
     apply_and_save();
     ok = ui_cfg_save_failed() ? 0u : 1u;
-    /* factory reset also wipes user records (contacts/notes/events) */
+    /* Write the empty store to both persistent copies. */
     store_wipe(STORE_TYPE_ANY);
-    if (store_save() != 0) ok = 0u;
+    if (store_save() != 0 || store_save() != 0) ok = 0u;
     return ok;
 }
 
@@ -7112,7 +7111,8 @@ static uint8_t g_alarm_ring_idx;
 static uint8_t g_alarm_snooze_idx = 0xFFu;
 static uint32_t g_snooze_at_ms;
 static uint32_t g_ring_last_beep_ms;
-static int32_t g_alarm_last_sod = -1;
+static int32_t g_alarm_last_minute = -1;
+static int32_t g_alarm_checked_minute = -1;
 
 static auth_entry_t g_auth_entries[AUTH_MAX_ENTRIES] __attribute__((section(".psram_bss"), aligned(4)));
 static auth_entry_t g_auth_tmp[AUTH_MAX_ENTRIES] __attribute__((section(".psram_bss"), aligned(4)));
@@ -7212,7 +7212,7 @@ static void alarm_load(void)
 
     g_alarm_count = 0u;
     g_alarm_loaded = 1u;
-    g_alarm_last_sod = -1; /* fresh set: evaluate current time next tick */
+    g_alarm_checked_minute = -1;
     if (len == 0u) return;
     while (*p != '\0' && g_alarm_count < ALARM_MAX) {
         char *eol = p;
@@ -7221,6 +7221,13 @@ static void alarm_load(void)
         if (alarm_parse_line(p, &g_alarms[g_alarm_count])) g_alarm_count++;
         p = eol;
     }
+}
+
+void ui_alarm_reload(void)
+{
+    alarm_load();
+    g_alarm_snooze_idx = 0xFFu;
+    g_redraw = 1u;
 }
 
 static uint8_t home_next_alarm_str(uint32_t now, uint8_t is24, char *buf, uint8_t cap)
@@ -8206,9 +8213,9 @@ static void calendar_event_reminder_tick(uint32_t now)
 
 static void alarm_tick(uint32_t now)
 {
-    uint32_t hh, mm, dd, mo, yy, sec;
+    uint32_t hh, mm, dd, mo, yy;
     uint8_t v, i;
-    int32_t sod, wd;
+    int32_t day, minute, wd;
 
     calendar_event_reminder_tick(now);
 
@@ -8226,19 +8233,19 @@ static void alarm_tick(uint32_t now)
     }
     if (!g_alarm_loaded) return;
     rtc_parts(now, &hh, &mm, &dd, &mo, &yy, &v);
-    if (!v) { g_alarm_last_sod = -1; return; }
-    sec = rtc_field(RTC_TC_SEC, 0x3Fu, 59u);
-    sod = (int32_t)(hh * 3600u + mm * 60u + sec);
-    if (sod == g_alarm_last_sod) return;
-    g_alarm_last_sod = sod;
-    if (mo < 1u || mo > 12u || dd < 1u || dd > 31u) return;
-    wd = ((days_from_civil((int32_t)(2000u + yy), mo, dd) + 4) % 7 + 7) % 7; /* 0=Sun */
+    if (!v || mo < 1u || mo > 12u || dd < 1u || dd > 31u) return;
+    day = days_from_civil((int32_t)(2000u + yy), mo, dd);
+    minute = day * 1440 + (int32_t)(hh * 60u + mm);
+    if (minute == g_alarm_last_minute || minute == g_alarm_checked_minute) return;
+    g_alarm_checked_minute = minute;
+    wd = ((day + 4) % 7 + 7) % 7; /* 0=Sun */
     wd = (wd + 6) % 7; /* 0=Mon */
     for (i = 0u; i < g_alarm_count; i++) {
         alarm_entry_t *e = &g_alarms[i];
         if (!e->enabled) continue;
         if (!(e->days & (uint8_t)(1u << wd))) continue;
         if (e->hour == hh && e->minute == mm) {
+            g_alarm_last_minute = minute;
             alarm_fire(i, now);
             break;
         }
@@ -8922,7 +8929,6 @@ static void draw_sheet_overlay(const ui_theme_t *th)
 static void quick_adjust_preview(uint8_t row, int8_t dir)
 {
     sys_cfg_t *cfg = ui_cfg();
-    uint8_t att = 0u;
     switch (row) {
     case 0: /* brightness */
         {
@@ -8953,10 +8959,10 @@ static void quick_adjust_preview(uint8_t row, int8_t dir)
     case 5: /* usb mode */
         {
         uint8_t before = cfg->usb_mode;
-        cfg->usb_mode = usb_step(cfg->usb_mode, dir, &att);
+        cfg->usb_mode = usb_step(cfg->usb_mode, dir);
         if (cfg->usb_mode != before) g_quick_dirty = 1u;
         apply_cfg();
-        if (att) toast_show("CDC ONLY ON FW", 1400u);
+        if (cfg->usb_mode == USB_FUNCTION_STORAGE) toast_show("SD USB READ ONLY", 1400u);
         break;
         }
     default:
@@ -10302,8 +10308,10 @@ static void execute_confirm(uint32_t now)
     }
     case PEND_FORMAT:
         if (sd_format() == 0) {
-            (void)sd_init(); /* re-mount the fresh volume */
-            toast_show("FORMAT DONE", 1400u);
+            int mounted = sd_init();
+            (void)store_init();
+            ui_alarm_reload();
+            toast_show(mounted == 0 ? "FORMAT DONE" : "FORMAT OK, MOUNT ERR", 1400u);
         } else {
             toast_show("FORMAT FAIL", 1400u);
         }
@@ -11209,11 +11217,17 @@ static void tick_edges(uint32_t now)
     }
     g_prev_headset = hs;
 
+    uint32_t sd_generation = sd_media_generation();
     if (g_prev_sd_mounted != 0xFFu && sd != g_prev_sd_mounted) {
         banner_show(sd ? "SD MOUNTED" : "SD REMOVED");
+    }
+    if (sd != g_prev_sd_mounted || sd_generation != g_prev_sd_generation) {
+        if (sd && store_init() < 0) os_log("STORE", "load failed");
+        ui_alarm_reload();
         if (top_id() == SCENE_FILES) g_redraw = 1u;
     }
     g_prev_sd_mounted = sd;
+    g_prev_sd_generation = sd_generation;
 
     /* low battery: peer flag is consume-on-read */
     if (ui_power_lowbat_banner()) {
@@ -11528,6 +11542,12 @@ void ui_app_init(void)
     memset(&g_pomo, 0, sizeof(g_pomo));
     memset(&g_alarm_edit, 0, sizeof(g_alarm_edit));
     ui_power_init(); /* loads cfg, applies theme/anim/backlight */
+    /* Always boot with the CDC console available. Mass storage can be
+     * selected again from Settings after the UI and SD card are ready. */
+    if (ui_cfg() != NULL) {
+        ui_cfg()->usb_mode = USB_FUNCTION_CDC;
+        (void)settings_set(SET_USB, USB_FUNCTION_CDC);
+    }
     apply_cfg();
 
     /* g_sd lives in NOLOAD .psram_bss: zero it explicitly on boot before
@@ -11537,6 +11557,7 @@ void ui_app_init(void)
         g_sd_tried = 1u;
         (void)sd_init();
     }
+    if (store_init() < 0) os_log("STORE", "load failed");
 
     g_depth = 1u;
     g_stack[0].id = SCENE_HOME;
@@ -11573,6 +11594,7 @@ void ui_app_init(void)
     g_prev_charger = g_charger;
     g_prev_headset = headset_present() ? 1u : 0u;
     g_prev_sd_mounted = g_sd.mounted ? 1u : 0u;
+    g_prev_sd_generation = sd_media_generation();
     g_prev_pct = bat_pct();
     g_prev_mv = bat_filt();
     g_prev_minute_key = clock_minute_key(now);
@@ -11609,6 +11631,7 @@ void ui_app_tick(void)
 
     ui_input_tick(now);
     drain_keys(now);
+    sd_copy_poll();
     ui_power_tick(now);
     ui_core_tick(now);
 
@@ -11729,6 +11752,11 @@ const char *ui_app_debug_dump(void)
 
     if (top_id() == SCENE_SETTINGS && s->cursor < SET_ROW_COUNT) {
         dump_set_window(SET_ROWS, SET_ROW_COUNT, s->cursor);
+    } else if (top_id() == SCENE_TEXT) {
+        scat(g_dump_buf, cap, " target=");
+        dump_u32(g_text_target);
+        scat(g_dump_buf, cap, " value=");
+        scat(g_dump_buf, cap, ui_text_value(&g_text));
     } else if (top_id() == SCENE_DIAG && s->cursor < DIAG_ROW_COUNT) {
         dump_set_window(DIAG_ROWS, DIAG_ROW_COUNT, s->cursor);
     } else if (top_id() == SCENE_LAUNCHER && s->cursor < APP_COUNT) {

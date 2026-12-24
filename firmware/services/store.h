@@ -42,8 +42,11 @@ typedef struct {
     uint8_t  data[STORE_RECORD_DATA]; /* app-owned payload layout */
 } store_record_t;                     /* 44 bytes */
 
+#define STORE_BLOB_SIZE (16u + STORE_MAX_RECORDS * sizeof(store_record_t))
+#define STORE_READ_ERROR (-2)
+
 /* Whole-blob backend. Return 0 on success. A read of a missing blob
- * returns nonzero; store_init() then starts empty (not an error). */
+ * returns -1; return STORE_READ_ERROR for an I/O or validation failure. */
 typedef int (*store_read_fn)(void *ctx, uint8_t *buf, uint32_t len);
 typedef int (*store_write_fn)(void *ctx, const uint8_t *buf, uint32_t len);
 
@@ -65,6 +68,7 @@ int store_save(void);
 
 /* Total stored blob size in bytes (header + max records). */
 uint32_t store_blob_size(void);
+uint32_t store_crc32(const uint8_t *data, uint32_t len);
 
 uint16_t store_count(uint8_t type); /* STORE_TYPE_ANY = all */
 bool store_get(uint8_t type, uint16_t idx, store_record_t *out);

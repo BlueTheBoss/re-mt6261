@@ -35,7 +35,7 @@ RAM_SRCS := boot/start.S hal/usb_serial.c hal/lcd.c hal/torch.c hal/nor.c main.c
 FLASH_SRCS := $(RAM_SRCS) \
               hal/pmu.c hal/headset.c \
               hal/keypad.c hal/i2c.c hal/btif.c hal/fm.c \
-              hal/sd.c hal/audio.c hal/audio_pcm.c hal/irq.c services/log.c services/bus.c services/settings.c services/scene.c services/lapdm.c services/store.c \
+              hal/sd.c hal/usb_msc.c hal/audio.c hal/audio_pcm.c hal/irq.c services/log.c services/bus.c services/settings.c services/scene.c services/lapdm.c services/store.c services/store_sd.c \
               services/audio_wav.c services/inflate.c services/img_dec.c \
               services/ui_core.c services/ui_input.c services/ui_power.c services/ui_shell.c \
               services/widgets.c services/popup.c \
@@ -45,6 +45,8 @@ FLASH_SRCS := $(RAM_SRCS) \
               apps/app_phonebook.c apps/app_notes.c apps/app_meditation.c \
               apps/app_reader.c apps/app_photos.c apps/app_music.c \
               kernel/port/port.c kernel/port/port_arm.S kernel/port/mem.S kernel/tasks.c kernel/queue.c kernel/semaphore.c
+
+FW_HEADERS := $(wildcard *.h boot/*.h hal/*.h kernel/include/*.h services/*.h apps/*.h)
 
 # RAM scheduler test: FLASH_BUILD code linked into the SRAM window with a
 # trimmed heap/log so it fits 10 KB.  Excludes sd/audio/fonts/queue stubs.
@@ -56,12 +58,12 @@ RAM_SCHED_CFLAGS := $(CFLAGS) -DFLASH_BUILD -DRAM_SCHED_TEST -DENABLE_SCHEDULER 
 # that streams the LZMA preset-dict history buffer over USB. Not in `all`.
 DUMP_SRCS := boot/start.S hal/usb_serial.c dump_main.c
 
-.PHONY: all clean check check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings test-log test-scene test-widgets test-sci-math test-store
+.PHONY: FORCE all clean check check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings test-log test-scene test-widgets test-sci-math test-store test-sd-files test-usb-msc
 
 # One gate for CI and local use. The tests are listed explicitly (not via
 # a wildcard) so a renamed or skipped test fails loudly instead of
 # silently disappearing from the run.
-check: check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings test-log test-scene test-widgets test-sci-math test-store
+check: check-layers test-lfn test-cfg test-ftl test-img test-apps test-totp test-bus test-settings test-log test-scene test-widgets test-sci-math test-store test-sd-files test-usb-msc
 
 HOSTCC ?= gcc
 # Host unit test for the LFN assembler (hal/fat_lfn.h) -- runs on the PC,
@@ -143,6 +145,15 @@ test-store: | build
 		services/store.c -o build/test_store
 	./build/test_store
 
+test-sd-files: | build
+	$(HOSTCC) -std=c99 -Wall -Wextra -DSD_HOST_TEST -ffunction-sections -fdata-sections -I. \
+		tools/test_sd_files.c hal/sd.c -Wl,--gc-sections -o build/test_sd_files
+	./build/test_sd_files
+
+test-usb-msc: | build
+	$(HOSTCC) -std=c99 -Wall -Wextra -I. tools/test_usb_msc.c hal/usb_msc.c -o build/test_usb_msc
+	./build/test_usb_msc
+
 all: check-layers build/fw_ram.bin build/fw_flash_gfh.bin
 
 build:
@@ -151,23 +162,29 @@ build:
 check-layers:
 	python3 tools/check_layers.py .
 
-build/fw_ram.elf: $(RAM_SRCS) boot/ram.ld | build
+# Build identity and NOR mode are compiler inputs. Preserve the stamp time
+# when they stay the same so an ordinary make stays incremental.
+build/flags: FORCE | build
+	@printf '%s\n' '$(GIT_HASH)' '$(BUILD_DATE)' '$(NOR_WRITE)' > $@.tmp
+	@cmp -s $@.tmp $@ && rm -f $@.tmp || mv -f $@.tmp $@
+
+build/fw_ram.elf: $(RAM_SRCS) boot/ram.ld $(FW_HEADERS) build/flags | build
 	$(CC) $(RAM_CFLAGS) -T boot/ram.ld $(RAM_SRCS) -o $@ $(RAM_LDFLAGS)
 
 build/fw_ram.bin: build/fw_ram.elf
 	$(OBJCOPY) -O binary $< $@
 
-build/fw_ram_sched.elf: $(RAM_SCHED_SRCS) boot/ram.ld | build
+build/fw_ram_sched.elf: $(RAM_SCHED_SRCS) boot/ram.ld $(FW_HEADERS) build/flags | build
 	$(CC) $(RAM_SCHED_CFLAGS) -T boot/ram.ld $(RAM_SCHED_SRCS) -o $@ $(RAM_LDFLAGS)
 
 build/fw_ram_sched.bin: build/fw_ram_sched.elf
 	$(OBJCOPY) -O binary $< $@
 
-build/fw_flash.elf: $(FLASH_SRCS) boot/flash.ld | build
+build/fw_flash.elf: $(FLASH_SRCS) boot/flash.ld $(FW_HEADERS) build/flags | build
 	$(CC) $(FLASH_CFLAGS) -DFLASH_BUILD -DENABLE_SCHEDULER -T boot/flash.ld $(FLASH_SRCS) -o $@ $(LDFLAGS)
 
 # Retained fallback: pre-scheduler superloop image (same sources, no define).
-build/fw_superloop.elf: $(FLASH_SRCS) boot/flash.ld | build
+build/fw_superloop.elf: $(FLASH_SRCS) boot/flash.ld $(FW_HEADERS) build/flags | build
 	$(CC) $(CFLAGS) -DNOR_WRITE_ENABLE=$(NOR_WRITE) -DFLASH_BUILD -T boot/flash.ld $(FLASH_SRCS) -o $@ $(LDFLAGS)
 
 build/fw_superloop.bin: build/fw_superloop.elf
@@ -182,7 +199,7 @@ build/fw_flash.bin: build/fw_flash.elf
 build/fw_flash_gfh.bin: build/fw_flash.bin ../dump.bin boot/mk_gfh.py
 	python3 boot/mk_gfh.py ../dump.bin $< $@
 
-build/fw_dump.elf: $(DUMP_SRCS) boot/flash.ld | build
+build/fw_dump.elf: $(DUMP_SRCS) boot/flash.ld $(FW_HEADERS) build/flags | build
 	$(CC) $(FLASH_CFLAGS) -DFLASH_BUILD -DDUMP_BUILD -T boot/flash.ld $(DUMP_SRCS) -o $@ $(LDFLAGS)
 
 build/fw_dump.bin: build/fw_dump.elf

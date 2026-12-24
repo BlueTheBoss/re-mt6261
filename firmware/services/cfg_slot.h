@@ -7,10 +7,9 @@
 
 #include "services/ui_power.h"
 
-/* Pure A/B settings-slot logic, shared by ui_power.c and the host test
- * (tools/test_cfg_slot.c). Slot validity is magic + version + CRC32
- * over [0, offsetof(sys_cfg_t, crc32)); the newest valid sequence wins
- * (a tie prefers slot 0, as before).
+/* Pure NOR settings-record logic, shared by ui_power.c and the host test
+ * (tools/test_cfg_slot.c). Record validity is magic + version + CRC32
+ * over [0, offsetof(sys_cfg_t, crc32)); sequence comparison is wrap-safe.
  *
  * cfg_slot_valid()/cfg_slot_pick() operate on v2 in-memory structs
  * only: cfg_slot_pick() is the v2-vs-v2 picker used by sys_cfg_load()
@@ -25,6 +24,11 @@
 #define SYS_CFG_V1_SIZE      32u
 #define SYS_CFG_V1_CRC_OFF   28u
 #define SYS_CFG_V1_VERSION   1u
+
+static inline bool cfg_seq_newer(uint32_t candidate, uint32_t current)
+{
+    return (int32_t)(candidate - current) > 0;
+}
 
 static inline uint32_t cfg_crc32(const uint8_t *data, uint32_t len)
 {
@@ -51,15 +55,15 @@ static inline int cfg_slot_valid(const sys_cfg_t *c)
                      (uint32_t)offsetof(sys_cfg_t, crc32)) == c->crc32;
 }
 
-/* Index of the newest valid slot, or -1 when neither is valid.
+/* Index of the newest valid record, or -1 when neither is valid.
  * v2 in-memory structs only (see header note); callers migrate
- * any v1 raw slot first. */
+ * any v1 raw record first. Equal sequences preserve the first. */
 static inline int cfg_slot_pick(const sys_cfg_t slot[2])
 {
     int v0 = cfg_slot_valid(&slot[0]);
     int v1 = cfg_slot_valid(&slot[1]);
     if (v0 && v1) {
-        return (slot[1].seq_num > slot[0].seq_num) ? 1 : 0;
+        return cfg_seq_newer(slot[1].seq_num, slot[0].seq_num) ? 1 : 0;
     }
     if (v0) {
         return 0;

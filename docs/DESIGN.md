@@ -18,13 +18,13 @@ docs pass; parallel agents were still editing `ui_shell.c` and
 |---|---|
 | `ui_core.h/.c` | Renderer: PSRAM backbuffer (40,960 B) + snapshot + on-screen mirror in `.psram_bss`, dirty-rect coalescer (max 4, >65% collapses), **diff-suppressed flush** (`ui_flush_dirty_diff`: unchanged frames cost zero bus time; changed frames push only differing row runs in yielding bands), clip stack (depth 4), view offset for transitions, **20 themes** (`UI_THEME_COUNT 20`, `ui_core.h:22`; table at `ui_core.c:151`, Mono Ice first), MICRO/BODY/HERO bitmap fonts (see §Fonts), hard-shadow card/button primitives, chamfer/Bayer/2-bit-AA primitives, gamma backlight fade, FB audio/haptic sequencer, motion core (ease-out/inout/spring Q8 curves, `ui_glide_t` focus glide, `ui_press_step` press physics, boot timing API, progress/segment bars) |
 | `ui_input.h/.c` | Key FSM (PRESS/REPEAT/LONG/RELEASE, 12 s stuck guard, 16-slot ring) + multi-tap T9 engine with symbol picker |
-| `ui_power.h/.c` | Battery gauge (2 s samples, EMA `(7f+r)/8`, −120 mV charge offset, OCV LUT 3400–4180 mV, directional hysteresis), ACTIVE/DIMMED/SLEEP timeouts, sequenced panel sleep/wake, first-click wake/swallow law, lock flag, clean shutdown, safe mode, A/B CRC `sys_cfg_t` (factory defaults: `theme_idx = 0` at `ui_power.c:113`, 12-hour clock — see §Clock), **KPLED single owner** (`ui_set_kpd_led_mode` AUTO/ON/OFF) |
+| `ui_power.h/.c` | Battery gauge (2 s samples, EMA `(7f+r)/8`, −120 mV charge offset, OCV LUT 3400–4180 mV, directional hysteresis), ACTIVE/DIMMED/SLEEP timeouts, sequenced panel sleep/wake, first-click wake/swallow law, lock flag, clean shutdown, safe mode, two-sector CRC `sys_cfg_t` append journal (factory defaults: `theme_idx = 0`, 12-hour clock — see §Clock), **KPLED single owner** (`ui_set_kpd_led_mode` AUTO/ON/OFF) |
 | `ui_shell.c` + `ui_app.h` | Scene stack (max 8, 140 ms slides with incoming-strip masking), chrome (status bar / 130 px viewport / softkeys), all screens incl. H3 Home, S4 boot-log, `SCENE_THEME` switcher, Alarm/Authenticator/Pomodoro scenes, overlays (toast, banner, OSD, firmware-update card, modals, Files sheet, quick sheet, power menu), background services (torch/wav state read by Home; the Clock Hub registers the Home TIMER row provider for stopwatch/countdown/Pomodoro), USB screenshot (yielding), panic screen. Keeps the `ui_app_init/tick/on_kpd` glue `main.c` calls |
 | `alarm.h/.c` | Alarm entries + next-fire computation (pure logic, host-testable; see §Alarm) |
 | `auth2fa.h/.c`, `sha1.h/.c` | TOTP authenticator entries: base32 decode, RFC 4226 HOTP / RFC 6238 TOTP (SHA-1, 30 s step, 6 digits) over hand-rolled SHA-1/HMAC (see §Authenticator) |
 | `pomodoro.h/.c` | Pomodoro phase machine (pure logic, caller-supplied ms clock; see §Pomodoro) |
 | `bus.h/.c` | Static message bus + cooperative service registry: fixed-size PSRAM message pool, channel multicast/unicast, topological service init/deinit (§Message bus below) |
-| `settings.h/.c` | Keyed get/set over `sys_cfg_t` with UI-matched clamps, A/B NOR persistence and `BUS_CH_CFG` change broadcasts |
+| `settings.h/.c` | Keyed get/set over `sys_cfg_t` with UI-matched clamps, append-only NOR persistence and `BUS_CH_CFG` change broadcasts |
 | `firmware/tools/gen_font.py` | Host-only generator that rasterizes JetBrains Mono Bold into the `font_micro`/`font_body`/`font_hero` tables in `ui_core.c` — regenerate, never hand-edit the tables |
 
 Rules honored in the UI files: zero `float`/`double`, zero
@@ -58,7 +58,7 @@ heap messages.
   is cooperative, so publish/pump need no locks.
 - **First user:** the keyed settings service. `settings_set()` clamps
   to the Settings-UI range, skips unchanged values, persists through
-  the A/B NOR slots and broadcasts `BUS_CFG_CHANGED` (a = key,
+  the NOR config journal and broadcasts `BUS_CFG_CHANGED` (a = key,
   b = value); the shell subscribes and reapplies the config, which
   also makes the USB `set`/`get` commands live.
 
@@ -74,7 +74,7 @@ heap messages.
   shell dispatch consults the registry *before* its own switch
   (`top_app()` in `ui_shell.c`), so a registered app needs no edits in
   the shell. `soft(which)` labels the three softkeys.
-- **Registry:** `services/scene.c` holds up to 8 registered ops
+- **Registry:** `services/scene.c` has room for `SCENE_COUNT` registered ops
   (`scene_register` rejects duplicates/invalid ids). It is fed by the
   app manifest `apps/apps.c` (`apps_register_all()`, called from
   `main.c` after `scene_init()` and by the simulator).
@@ -302,7 +302,7 @@ has a FONT_HERO time with hour/minute focus underlines, an AM/PM
 pill, a label field (opens the text scene), Mon–Sun weekday chips
 and an ENABLE pill; LSK `SAVE` (or OK on the enable field) writes
 the file. Firing (`alarm_tick`/`alarm_fire`): checks enabled +
-weekday + hh:mm once per RTC second, breaks through any scene or
+weekday + hh:mm once per RTC minute, breaks through any scene or
 the lock overlay (ring screen outranks lock in `draw_frame`),
 wakes the panel/backlight if not ACTIVE, beeps 880 Hz every
 1.8 s + `FB_NOTIFY`, and shows a full-screen ring screen
@@ -399,9 +399,15 @@ code — completion is the beep + phase advance only.
 
 ## Known deviations / not-yet-possible
 
-- **NOR-backed settings persistence is HW-PROVEN (2026-12-20)**:
-  `sys_cfg_save()` (`ui_power.c:184`) does the full A/B-slot + CRC
-  write (`nor_sector_erase` + `nor_program`) into `0x1FC000–0x200000`
+- **NOR-backed settings persistence** uses the NOR driver and A/B
+  sector layout verified on hardware on 2026-12-20. The newer append
+  journal has simulator coverage for rotation and interrupted writes.
+  `sys_cfg_save()` appends a CRC-protected record in one of two 4 KB sectors
+  in `0x1FC000–0x1FE000`; ordinary setting changes call `nor_program` only.
+  When the active journal fills, rotation erases the other sector only when
+  it also has no free records, while the latest valid config remains in the
+  active sector.
+  The pool remains within `0x1FC000–0x200000`
   (relocated below the Winbond W25Q32JV PSL block-protect boundary at
   `0x200000`, `SR1=0x94`/`SR2=0x03`). With `.psram_text` placement on
   all write/unlock paths, single-SPI `sfi_go()` cleanup, and
@@ -422,11 +428,17 @@ code — completion is the beep + phase advance only.
   Settings Format SD rebuilds the FAT32 volume (behind a
   confirmation). The owner confirms ordinary file writes work;
   the connected card is not spare, so do not run destructive write
-  probes or format it. No copy/mkdir yet. Screenshot still streams
-  BMP over USB CDC.
-- **USB mode** is CDC-only in this firmware (Mass Storage row
-  toasts `CDC ONLY ON FW` and stays CDC); stock composite
-  CDC+MSC is not reproduced.
+  probes or format it. Files › Options includes **Copy**, **Paste**,
+  and **New Folder**. Select a file and copy it, browse to the destination,
+  then paste under an 8.3 name. Paste also works in the original folder
+  with a different name. Existing names are protected. File copy runs
+  in the background of the Files screen and can be cancelled.
+- **USB mode** offers charge-only, CDC, and read-only SD mass storage.
+  Choose Settings › Power › USB Mode › Mass Storage to expose the
+  mounted FAT32 card to a computer. Switch back to CDC for the debug
+  console and screenshots. Phone-side SD writes pause while storage
+  mode is selected, including when the cable is unplugged. On-device
+  enumeration and transfer still need testing.
 - **Vibration**: FB vibe slots toggle the PMU VIBR LDO rail, but
   no motor is populated on this unit (STOCK_RE P5) — no felt
   effect (alarm/Pomodoro notify is beep-only in practice).
@@ -437,10 +449,10 @@ code — completion is the beep + phase advance only.
   fallback. The Home `TRACK` row reflects WAV player state only.
 - **Charge-done** uses a proxy (`charging && filt ≥ 4150 mV`):
   `mt6261.h` names no PMU charge-done bit.
-- **Off-charge screen** renders whenever `ui_power` reports
-  `PWR_OFF_CHARGING`/`PWR_NO_POWER_TRICKLE`, but nothing enables
-  off-charge mode yet (boot-flow work); no pulse/peek interaction
-  beyond the tick-managed session in the shell.
+- **Off-charge screen** can start with a charger attached and a
+  low battery. The shell dims the panel after the initial charging
+  screen, relights it on a key press, and powers down if the charger
+  is unplugged while the battery is still below the exit threshold.
 - **Last Crash** in the shell now reads the previous-boot snapshot
   via `prev_crash_info()` (exposed by `main.c` from `g_prev_crash_*`
   after clearing `.noinit` `crash_rec.magic`, so a crash is shown on

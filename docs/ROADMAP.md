@@ -11,10 +11,47 @@ Integrated plan combining the current firmware tree and verified hardware status
 ## Verified Baseline (Already Done)
 
 - **Boot & fault handling:** separate ARM mode stacks, fault capture, `.noinit` crash record + `prev_crash_info()`, post-reset `ui_panic_show()`, cold-battery boot, watchdog heartbeat.
-- **Storage:** NOR erase/program & A/B CRC32 settings persistence **HW-proven** (`0x1FC000–0x200000`, `nortest match=1`, `seq=6→7`). SD FAT32 + write path + **SD GDMA ch2 promoted** (`ctrl=0x0004001A`, `match=1` on MBR/VBR/root).
+- **Storage:** NOR erase/program & A/B CRC32 settings persistence **HW-proven** (`0x1FC000–0x200000`, `nortest match=1`, `seq=6→7`). SD FAT32 + PIO reads and writes. GDMA ch2 passed single-sector probes and remains available through the diagnostic command.
 - **Stack & tooling:** `sd_dir_walk` (`−160 B`), `audio_wav_scan` (`−80 B`), and `usb_handle_line_v2` (`−216 B`) moved to `.psram_bss` (`USB hwm 21w → 75w`). Host UI simulator, 13 host tests (`test-*`), `check_layers.py`, `lava_flasher.py`, and `lava_dbg.py`.
 - **UI & apps (19):** 20 themes, diff-suppressed flush, T9 + symbol picker, lock screen, battery gauge, Home next-alarm fallback, Auth `/AUTH.TXT` plaintext warning. *(TOTP Authenticator has no MuditaOS counterpart.)*
 - **Current tool/UI deltas:** the flasher TUI includes USB self-update and a live version/PCM probe; `lava_dbg.py` supports CDC and direct bulk USB. Quick Settings skips NOR writes unless a persistent value changed. Crash-record navigation is exposed in Settings, and the About screen reports crash-record state and retained log count. The simulator covers the Date Fmt click path and Quick Settings save/no-save behavior.
+
+## Next priority — SD disappears after opening Reader
+
+The handset symptom still needs a trace. In the current build, Reader scans on entry and redraws its list from memory. A failed sector read leaves the mount flag set. A list that changes to **NO SD CARD** while idle therefore warrants checking who cleared the mount flag. Files can also display **EMPTY** after a failed directory read.
+
+### 1. Capture the first failure
+
+Use USB Serial mode. Run these checks once before opening Reader, then again as soon as the list disappears, before Retry or reboot. Stay on the list to avoid bookmark saves. The commands only inspect state and read data.
+
+```sh
+python3 lava_dbg.py sd info
+python3 lava_dbg.py log --tail 64
+python3 lava_dbg.py sd read 0
+```
+
+Record the exact screen message. Capture logs first because the live sector read can trigger recovery. Check for 512 bytes and compare the checksum with the baseline. `sd ls` prints the cached root listing. A successful sector-zero read alone cannot establish that the directory is readable.
+
+Add the media generation, last reset caller, clock divider, first failing sector and error, and retry outcome to `sd info`. Keep the first failure in RAM through Retry. Capture controller status already read by the driver to avoid clearing flags with extra register reads.
+
+| Observation | Next check |
+| --- | --- |
+| Mount cleared and generation advanced | Trace the caller of `sd_boot_reset()` and the stage where initialization failed. |
+| Mount cleared without a generation change while idle | Check for unexpected writes around `g_sd` and measure UI task stack headroom. |
+| Mounted but live reads fail | Repeat with PIO fixed at divider 32. Compare command, FIFO, and data errors with the normal clock selection. |
+| Mounted and sector zero reads correctly | Read the failing directory or FAT sector and trace the Reader scan result and scene transitions. |
+
+### 2. Protect files during recovery
+
+- Make FAT traversal distinguish end of chain, invalid clusters, and I/O errors. Stop directory extension and chain changes on failed traversal. Check every allocation link and both FAT writes. Invalidate the cache and block further writes if the copies may disagree.
+- Surface directory errors in Files and use a shared, bounded Retry flow. Rescan first, remount once if needed, and report busy during a copy or USB export. Discard stale directory entries, open clusters, and pending bookmark saves on media generation changes.
+- Scan the root once for documents and the three Reader folders. Apply the document limit after filtering so a book after the first 16 unrelated entries can appear.
+
+### 3. Verify before closing
+
+- In the in-memory FAT tests, inject a failed chain lookup in a full directory and failures on each FAT write. Require no successful operation on an error, no severed existing directory chain, and no writes after an uncertain mirror update.
+- In the simulator, cover Files read errors, Retry during export and copy, remount while a book is open, and a document beyond entry 16.
+- On the handset, repeat Reader → idle → Files 20 times, then check read-only USB export and return to Files. Require consistent listings, no unexplained mount changes, and recovery from a transient fault without reboot. Test bookmark writes and interrupted copies on a disposable FAT32 image or spare card only.
 
 ## Key Adaptation vs. MuditaOS
 
@@ -71,7 +108,7 @@ Unblocks every later phone feature and retires the 11.1k-line `ui_shell.c` maint
    - Module log levels + ring buffer flushed to SD on clean shutdown and post-crash boot (with build ID + task name). ✅ (`loglevel` console command with per-tag overrides; the ring now lives in `.noinit` so lines survive a crash/reset; clean shutdown writes `LOG.TXT`, the boot after a crash writes `CRASH.TXT` with a `KOZO OS <hash> <date> reason= task=` header; host test `test-log`)
 
 ### Phase 2 — Persistent Record Store, Security & Phone Modes *(No Modem Needed)* ✅ finalized (2026-12-23)
-1. **Versioned record store (`services/store.h/.c`):** ✅ fixed 44 B records (96 max, 4,240 B blob), magic + schema version + body CRC32, per-version migration hook, host test (`test-store`, in `make check`). Backend-pluggable; on device `/STORE.DAT` via the SD create-or-replace path (registered in `main.c`; RAM-only in simulator). Single-file export = the blob itself; import = replace file + reboot (no in-app picker yet).
+1. **Versioned record store (`services/store.h/.c`):** fixed 44 B records (96 max), body CRC32, and a migration hook. Firmware loads after mounting SD. Saves alternate between `/STORE.DAT` and `/STORE.BAK`, using a generation and checksum to select the latest complete copy. A legacy single-file store loads when present. Keep both files together when backing up or restoring a current store. The simulator exercises boot and interrupted-write recovery. Device verification is pending.
 2. **Core apps on the record store:** ✅
    - **Phonebook** (`apps/app_phonebook.c`): list, detail, favourite toggle, add (T9 name + number), delete w/ confirm, `#` substring search. (One number per contact; groups/SIM import deferred.)
    - **Notes** (`apps/app_notes.c`): list, wrapped body view, add/edit (replace-by-id), delete w/ confirm.
@@ -87,7 +124,7 @@ Unblocks every later phone feature and retires the 11.1k-line `ui_shell.c` maint
    - **i18n prep:** intentionally deferred to localization work; no user-facing locale feature is claimed in Phase 2.
 4. **Power & update safety:** off-charge boot flow is pre-existing; RTC wake and CPU governor require dedicated hardware power-cycle/idle measurements and remain platform work. On-device firmware update ✅ (USB self-update: upload → NOR slot rewrite → verify → reset, HW-verified; see HW_PROBES P15) and freeze auto-reboot ✅ (tick-ISR detector → WDT_SWRST, HW-verified; P16). The current line protocol has command framing and acknowledgements; a binary framed transport is deferred to USB tooling work.
 
-**Phase 2 closure:** the no-modem user-facing scope is complete. Items requiring a SIM, cryptographic vault design, low-power wake measurements, DSP audio, locale product work, or new USB tooling are explicitly outside this phase. The record-store data file is `/STORE.DAT`; the existing Files app remains the user-facing file manager.
+**Phase 2 verification:** local checks cover the no-modem user-facing features. The record-store boot and interrupted-write changes still need device verification. Items requiring a SIM, cryptographic vault design, low-power wake measurements, DSP audio, locale product work, or new USB tooling are explicitly outside this phase. The Files app can browse both record-store copies.
 
 **cfg v2 migration note:** existing devices' v1 NOR slots migrate in RAM and are rewritten as v2 on the next settings save; verify `settings` persistence + PIN lock/unlock on hardware in the final pass.
 

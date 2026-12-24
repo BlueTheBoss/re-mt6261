@@ -27,7 +27,7 @@
 #include "services/bus.h"
 #include "services/settings.h"
 #include "services/scene.h"
-#include "services/store.h"
+#include "services/store_sd.h"
 #include "services/img_dec.h"
 #include "apps/apps.h"
 #endif
@@ -109,6 +109,7 @@ static uint8_t kpled_on = 0u;   /* diag mirror; live backlight level is lcd_bl_l
  * and this only reads its decision -- main.c never writes the
  * register there. RAM diag builds link no ui_power, so they keep
  * the heartbeat variable/blink below. */
+#ifndef RAM_SCHED_TEST
 static uint8_t kpd_led_diag(void) {
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
     return ui_kpd_led_should_be_on() ? 1u : 0u;
@@ -116,6 +117,8 @@ static uint8_t kpd_led_diag(void) {
     return kpled_on;
 #endif
 }
+
+#endif
 
 extern uint32_t _stack_svc_top;
 extern uint32_t _noinit_end;
@@ -153,31 +156,6 @@ static uint32_t stack_low_water __attribute__((section(".noinit"), used));
  * `wdt dis` clears enable bit0 (key retained). */
 static uint8_t g_wdt_armed = 0u;
 static uint32_t g_wdt_deadline = 0u;   /* GPT4 ticks */
-#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
-/* Record-store SD backend: whole blob <-> /STORE.DAT in the root
- * directory (same create-or-replace path as the LOG.TXT flush).
- * The owner reports SD writes working on the connected card. Keep
- * sdwtest/format probes off non-disposable cards; until a store write
- * succeeds, RAM remains authoritative for the current session. */
-static int store_sd_read(void *ctx, uint8_t *buf, uint32_t len)
-{
-    sd_file_t ent;
-    int got;
-    (void)ctx;
-    if (!g_sd.mounted || buf == NULL || len == 0u) return -1;
-    if (sd_find_entry(g_sd.root_clus, "STORE.DAT", &ent) != 0) return -1;
-    if (ent.is_dir || ent.size < len) return -1;
-    got = sd_read_clus_range(ent.first_clus, ent.size, 0u, buf, len);
-    return (got == (int)len) ? 0 : -1;
-}
-
-static int store_sd_write(void *ctx, const uint8_t *buf, uint32_t len)
-{
-    (void)ctx;
-    if (!g_sd.mounted || buf == NULL) return -1;
-    return sd_create_file(g_sd.root_clus, "STORE.DAT", buf, len, NULL);
-}
-#endif /* FLASH_BUILD && !RAM_SCHED_TEST: store SD backend */
 
 static void wdt_kick(void) {
     if (g_wdt_armed == 0u) return;
@@ -628,13 +606,15 @@ static void usb_print_diag(void) {
 #else
     int sch = 0;
 #endif
+#ifdef RAM_SCHED_TEST
+    usb_printf("DIAG PSTG=%u PRUN=%u CSTG=%u RUN=%u SCH=%d TICK=%u CPC=%08X\n",
+               (uint32_t)g_prev_stage, (uint32_t)g_prev_run,
+               (uint32_t)dbg_stage, (uint32_t)dbg_run_mask,
+               sch, g_sw_tick, (uint32_t)g_prev_crash_pc);
+#else
     uint32_t tick = g_sw_tick;
-#ifndef RAM_SCHED_TEST
     char batt[16];
     ug_batt_label(batt, sizeof(batt));
-#else
-    const char *batt = "--mV";
-#endif
     usb_printf("DIAG PSTG=%u PRUN=%u PCRE=%u CSTG=%u RUN=%u SCH=%d LED=%u TICK=%u BAT=%s CHG=%u BBPU=%04X CLR=%08X CPC=%08X CSPSR=%08X CSP=%08X\n",
                (uint32_t)g_prev_stage, (uint32_t)g_prev_run, (uint32_t)g_prev_create,
                (uint32_t)dbg_stage, (uint32_t)dbg_run_mask,
@@ -642,6 +622,7 @@ static void usb_print_diag(void) {
                tick, batt, (uint32_t)g_charger, (uint32_t)RTC_BBPU,
                (uint32_t)g_prev_crash_lr, (uint32_t)g_prev_crash_pc,
                (uint32_t)g_prev_crash_spsr, (uint32_t)g_prev_crash_sp);
+#endif
 #if defined(FLASH_BUILD)
     usb_printf("IRQ gpt=%u\n", (uint32_t)gpt_irq_cnt);
 #ifndef RAM_SCHED_TEST
@@ -1033,11 +1014,12 @@ static uint32_t v2_fnv_buf(const uint8_t *p, uint32_t len) {
 }
 #endif
 
-#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST) && NOR_WRITE_ENABLE
 /* Self-update staging (fwraw/fwapply): the new firmware image is
  * uploaded here over USB, verified, then programmed into the NOR slot. */
-static uint8_t fw_stage[0x80000] __attribute__((section(".psram_bss"), aligned(4)));
-static uint8_t fw_bak[0x80000] __attribute__((section(".psram_bss"), aligned(4)));
+#define FW_STAGE_SIZE 0x90000u
+static uint8_t fw_stage[FW_STAGE_SIZE] __attribute__((section(".psram_bss"), aligned(4)));
+static uint8_t fw_bak[FW_STAGE_SIZE] __attribute__((section(".psram_bss"), aligned(4)));
 
 #define FW_SLOT_OFF 0x00A000u
 /* Survives the warm reset (SRAM keeps its contents): post-boot
@@ -3093,12 +3075,12 @@ static int usb_handle_line_v2(char *line) {
         return 1;
     }
     if (V2_IS("fwraw")) {
-#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+#if NOR_WRITE_ENABLE
         /* Self-update upload: capture exactly len raw CDC bytes at the
          * given staging offset (no line-ring limit), verify FNV, ack.
          * Stateless so the host can retry any chunk. */
         V2_NEED(4);
-        uint32_t off = 0u, len = 0u, want = 0u, total = 0x80000u;
+        uint32_t off = 0u, len = 0u, want = 0u, total = sizeof(fw_stage);
         if (!v2_parse_hex(tok[1], tlen[1], &off) || !v2_parse_hex(tok[2], tlen[2], &len) ||
             !v2_parse_hex(tok[3], tlen[3], &want) ||
             len == 0u || len > 0x10000u || off > sizeof(fw_stage) - len ||
@@ -3132,7 +3114,7 @@ static int usb_handle_line_v2(char *line) {
         return 1;
     }
     if (V2_IS("fwapply")) {
-#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+#if NOR_WRITE_ENABLE
         /* Verify the staged GFH image, then erase/program the NOR slot
          * from PSRAM (interrupts off) and reset. The device disappears;
          * a failed write is recovered with lava_flasher.py.
@@ -3170,7 +3152,7 @@ static int usb_handle_line_v2(char *line) {
         return 1;
     }
     if (V2_IS("fwtest")) {
-#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+#if NOR_WRITE_ENABLE
         /* Exercise the exact self-update NOR write path on one spare
          * sector (default 0x7C000, past the running image): erase,
          * program a pattern, verify, restore. Bitmask in the reply. */
@@ -3191,12 +3173,12 @@ static int usb_handle_line_v2(char *line) {
         return 1;
     }
     if (V2_IS("fwsafe")) {
-#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+#if NOR_WRITE_ENABLE
         /* Same apply routine, same IRQ-off context, same length, but
          * targeting a spare region inside the slot: a hang cannot brick
          * the device and the NOR content records how far it got.
          * The console is silent for the whole run. */
-        uint32_t base = 0x080000u;
+        uint32_t base = 0x0A0000u;
         if (ntok >= 2 && !v2_parse_hex(tok[1], tlen[1], &base)) { v2_err(cmd, "BADARG"); return 1; }
         uint32_t len = *(const uint32_t *)(const void *)(0x1000A020u);
         if ((base & 0xFFFu) != 0u || base < 0x00A000u || len < 0x5B4u ||
@@ -3533,7 +3515,11 @@ static void usb_handle_line(char *line) {
 #endif
     } else {
         if (line[0] != '\0') {
+#ifdef RAM_SCHED_TEST
+            usb_puts("cmds: i diag, k kpd, log, p<addr>\n");
+#else
             usb_printf("cmds: i diag, v vbat/aux, k kpd, l kpled, log, p<addr>, w<addr>=<val>, scan, cam9, vb0/1, sd, t torch, n nor\n");
+#endif
         }
     }
 }
@@ -3544,7 +3530,12 @@ static void usb_handle_line(char *line) {
 #define USB_CMD_LINE_MAX 64u
 #endif
 static void handle_usb_cmd(void) {
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+    /* The length is kept in SRAM. Each byte is assigned before parsing. */
+    static char line[USB_CMD_LINE_MAX] __attribute__((section(".psram_bss")));
+#else
     static char line[USB_CMD_LINE_MAX];
+#endif
     static uint8_t len = 0u;
     static uint8_t overflow = 0u;
     if (usb_rx_take_reset()) {
@@ -3585,7 +3576,9 @@ static void handle_usb_cmd(void) {
 int main(void) {
     /* Boot-time stamp (GPT4, 26 MHz): logged once the homescreen is up
      * so any future boot optimization is measured, not guessed. */
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
     uint32_t boot_t0 = GPT4_DAT;
+#endif
     /* Preserve previous-boot diagnostics for the next boot's USB
      * `i` diag (PSTG/PRUN fields), then reset. */
     g_prev_stage = dbg_stage;
@@ -3803,8 +3796,7 @@ int main(void) {
     bus_init();     /* static message bus + service registry */
     scene_init();   /* scene/app registry */
     apps_register_all(); /* app manifest: apps/ register their scenes */
-    store_set_backend(store_sd_read, store_sd_write, NULL);
-    (void)store_init();  /* /STORE.DAT load; empty store when absent */
+    store_sd_bind();
     ui_app_init();  /* also registers the shell service on the bus */
     /* The crash record cleared itself in main(); a retained OS-log ring
      * from the crashed boot is still in .noinit -- flush it once. */
@@ -3893,6 +3885,9 @@ int main(void) {
             wdt_kick();
             dbg_run_mask |= 8u;
             usb_service();
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
+            usb_storage_poll();
+#endif
             handle_usb_cmd();
             now = gpt4_now();
 #if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST)
@@ -3979,7 +3974,9 @@ static __attribute__((noinline)) void hb_log_sample(void) {
 static void vHeartbeatTask(void *pvParameters) {
     (void)pvParameters;
     TickType_t last_wake = xTaskGetTickCount();
+#ifndef RAM_SCHED_TEST
     uint32_t wedged_logged = 0u;
+#endif
     uint16_t sample_div = 0u;
 #ifdef RAM_SCHED_TEST
     (void)last_wake;
@@ -4073,9 +4070,17 @@ static void vUSBTask(void *pvParameters) {
         g_run_usb++;
         dbg_run_mask |= 8u;
         usb_service();
+#ifndef RAM_SCHED_TEST
+        usb_storage_poll();
+#endif
         handle_usb_cmd();
         TASK_LOOP_END();
-        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(10u));
+#ifndef RAM_SCHED_TEST
+        TickType_t interval = usb_storage_active() ? 1u : pdMS_TO_TICKS(10u);
+#else
+        TickType_t interval = pdMS_TO_TICKS(10u);
+#endif
+        vTaskDelayUntil(&last_wake, interval);
     }
 }
 #endif /* FLASH_BUILD && ENABLE_SCHEDULER */

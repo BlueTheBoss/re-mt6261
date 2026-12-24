@@ -18,7 +18,9 @@ extern uint8_t  g_chg_hw_done;
 /* Freestanding memcpy (kernel/port/mem.S), as in ui_core.c. */
 void *memcpy(void *dst, const void *src, size_t n);
 
-#define SYS_CFG_SLOT_SIZE   0x1000u /* one 4 KB pool sector per slot */
+#define SYS_CFG_SECTOR_SIZE 0x1000u
+#define SYS_CFG_RECORD_SIZE ((uint32_t)sizeof(sys_cfg_t))
+#define SYS_CFG_RECORDS_PER_SECTOR (SYS_CFG_SECTOR_SIZE / SYS_CFG_RECORD_SIZE)
 #define BAT_SAMPLE_MS       2000u
 #ifdef UI_HOST_SIM
 #define BAT_PCT_STEP_MS     10000u  /* simulator timing budget */
@@ -43,7 +45,8 @@ static const uint8_t s_timeout_s[5] = { 10u, 15u, 30u, 60u, 0u };
 
 static sys_cfg_t       s_cfg;
 static uint32_t        s_last_seq;
-static int             s_last_slot; /* -1 = none valid */
+static int             s_last_sector; /* -1 = none valid */
+static uint16_t        s_next_record[2];
 static bool            s_save_failed;
 
 static battery_state_t s_bat;
@@ -155,56 +158,61 @@ sys_cfg_t *ui_cfg(void)
 
 bool sys_cfg_load(sys_cfg_t *out)
 {
-    sys_cfg_t slot[2];
-    int       best;
-    int       i;
+    uint8_t raw[sizeof(sys_cfg_t)];
+    uint32_t best_seq = 0u;
+    uint8_t found = 0u;
+    int best_sector = -1;
 
-    for (i = 0; i < 2; i++) {
-        /* Read the whole v2-sized image raw: a v1 slot's first
-         * 32 bytes are its genuine image (bytes beyond are
-         * ignored by the migration), a v2 slot copies across. */
-        uint8_t  buf[sizeof(sys_cfg_t)];
-        uint32_t off = NOR_POOL_OFF + (uint32_t)i * SYS_CFG_SLOT_SIZE;
-        uint32_t version;
+    s_next_record[0] = s_next_record[1] = 0u;
+    for (int sector = 0; sector < 2; sector++) {
+        uint16_t last_used = 0u;
+        uint8_t have_used = 0u;
+        uint32_t base = NOR_POOL_OFF + (uint32_t)sector * SYS_CFG_SECTOR_SIZE;
+        for (uint16_t index = 0u; index < SYS_CFG_RECORDS_PER_SECTOR; index++) {
+            uint32_t version;
+            uint8_t erased = 1u;
+            sys_cfg_t candidate;
+            if (nor_read(base + (uint32_t)index * SYS_CFG_RECORD_SIZE,
+                         raw, (uint32_t)sizeof(raw)) != 0) {
+                continue;
+            }
+            for (uint32_t b = 0u; b < sizeof(raw); b++) {
+                if (raw[b] != 0xFFu) { erased = 0u; break; }
+            }
+            if (erased) continue;
+            last_used = index;
+            have_used = 1u;
 
-        slot[i].magic = 0u;   /* invalid until proven below */
-        if (nor_read(off, buf, (uint32_t)sizeof(buf)) != 0) {
-            continue;         /* failed/partial read stays invalid */
-        }
-        version = (uint32_t)buf[4] | ((uint32_t)buf[5] << 8) |
-                  ((uint32_t)buf[6] << 16) | ((uint32_t)buf[7] << 24);
-        if (version == SYS_CFG_VERSION) {
-            memcpy(&slot[i], buf, sizeof(slot[i]));
-        } else if (version == SYS_CFG_V1_VERSION) {
-            /* Migrated in RAM to an equivalent valid v2 struct
-             * (cfg_slot_valid/pick then treat it like a v2 slot,
-             * competing by its preserved seq_num). A failed
-             * migration (bad magic/CRC) leaves slot[i] invalid. */
-            if (!cfg_migrate_v1(buf, &slot[i])) {
-                slot[i].magic = 0u;
+            version = (uint32_t)raw[4] | ((uint32_t)raw[5] << 8) |
+                      ((uint32_t)raw[6] << 16) | ((uint32_t)raw[7] << 24);
+            candidate.magic = 0u;
+            if (version == SYS_CFG_VERSION) {
+                memcpy(&candidate, raw, sizeof(candidate));
+            } else if (version == SYS_CFG_V1_VERSION) {
+                if (!cfg_migrate_v1(raw, &candidate)) candidate.magic = 0u;
+            }
+            if (!cfg_slot_valid(&candidate)) continue;
+            if (!found || cfg_seq_newer(candidate.seq_num, best_seq)) {
+                s_cfg = candidate;
+                best_seq = candidate.seq_num;
+                best_sector = sector;
+                found = 1u;
             }
         }
-        /* Any other version (incl. erased 0xFF..) stays invalid. */
+        s_next_record[sector] = have_used ? (uint16_t)(last_used + 1u) : 0u;
     }
 
-    /* v2-vs-v2 pick over native + migrated slots: newest seq
-     * wins, tie -> slot 0, exactly as before. */
-    best = cfg_slot_pick(slot);
-
-    if (best >= 0) {
-        cfg_sanitize(&slot[best]);
-        s_cfg       = slot[best];
-        s_last_seq  = slot[best].seq_num;
-        s_last_slot = best;
-        if (out != NULL) {
-            *out = slot[best];
-        }
+    if (found) {
+        cfg_sanitize(&s_cfg);
+        s_last_seq = best_seq;
+        s_last_sector = best_sector;
+        if (out != NULL) *out = s_cfg;
         return true;
     }
 
     ui_cfg_defaults(&s_cfg);
-    s_last_seq  = 0u;
-    s_last_slot = -1;
+    s_last_seq = 0u;
+    s_last_sector = -1;
     if (out != NULL) {
         *out = s_cfg;
     }
@@ -236,17 +244,28 @@ bool sys_cfg_save(const sys_cfg_t *cfg)
     /* RAM stays authoritative either way. */
     s_cfg          = rec;
 
-    target = (s_last_slot == 0) ? 1 : 0;
-    off    = NOR_POOL_OFF + (uint32_t)target * SYS_CFG_SLOT_SIZE;
+    target = (s_last_sector >= 0 &&
+              s_next_record[s_last_sector] < SYS_CFG_RECORDS_PER_SECTOR)
+           ? s_last_sector
+           : (s_last_sector == 0 ? 1 : 0);
+    off = NOR_POOL_OFF + (uint32_t)target * SYS_CFG_SECTOR_SIZE;
 
-    /* Erase target sector before programming when HAL NOR writes are enabled. */
-    rc = nor_sector_erase(off);
-    if (rc == 0) {
-        rc = nor_program(off, &rec, (uint32_t)sizeof(rec));
+    /* Append without erasing on ordinary changes. If the chosen backup
+     * sector is full, erase it only after the other sector has the newest
+     * valid config. A torn write consumes its record position. */
+    if (s_next_record[target] >= SYS_CFG_RECORDS_PER_SECTOR) {
+        rc = nor_sector_erase(off);
+        if (rc != 0) {
+            s_save_failed = true;
+            return false;
+        }
+        s_next_record[target] = 0u;
     }
+    off += (uint32_t)s_next_record[target]++ * SYS_CFG_RECORD_SIZE;
+    rc = nor_program(off, &rec, (uint32_t)sizeof(rec));
     if (rc == 0) {
         s_last_seq    = rec.seq_num;
-        s_last_slot   = target;
+        s_last_sector = target;
         s_save_failed = false;
         return true;
     }

@@ -5,6 +5,13 @@
 
 void usb_serial_init(void);
 void usb_service(void);
+
+enum { USB_FUNCTION_CHARGE = 0, USB_FUNCTION_STORAGE = 1, USB_FUNCTION_CDC = 2 };
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST) && !defined(DUMP_BUILD)
+void usb_set_function(uint8_t function);
+void usb_storage_poll(void);
+int usb_storage_active(void);
+#endif
 int  usb_is_connected(void);
 int  usb_is_configured(void);
 void usb_flush(void);

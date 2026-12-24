@@ -6,6 +6,29 @@
 
 /* Defined later in this file. */
 static uint32_t clus_to_lba(uint32_t clus);
+static uint32_t media_generation;
+static volatile uint8_t export_enabled;
+static volatile uint8_t copy_active;
+#ifndef SD_HOST_TEST
+static volatile uint8_t sd_io_busy;
+static int sd_io_try_lock(void)
+{
+    uint32_t cpsr = hal_irq_save();
+    if (sd_io_busy) {
+        hal_irq_restore(cpsr);
+        return 0;
+    }
+    sd_io_busy = 1u;
+    hal_irq_restore(cpsr);
+    return 1;
+}
+
+static void sd_io_unlock(void)
+{
+    sd_io_busy = 0u;
+}
+#endif
+static int copy_result;
 static int sd_name_eq(const char *a, const char *b);
 
 /* MT6261 MSDC0 Controller (verified @ 0xA0130000 in dump.bin) */
@@ -120,6 +143,7 @@ static int sdc_cmd(uint8_t cmd, uint32_t arg, uint8_t resp_type, uint16_t blk_le
 #define SD_GDMA_CHAN    2u
 #define GDMA_BASE       0xA0070000u
 
+#ifndef SD_HOST_TEST
 /* Stock RST pulse (MSDC_CFG bit1; 0x10037408 holds >2 32k ticks = ~61-100us). */
 static void msdc_rst_pulse(void) {
     MSDC_CFG |= (1u << 1);
@@ -127,13 +151,18 @@ static void msdc_rst_pulse(void) {
     MSDC_CFG &= ~(1u << 1);
 }
 
-/* Abort an incomplete/timed-out GDMA SD transfer cleanly so MSDC0 never
- * stays wedged in SDCBUSY/FIFO-full state for subsequent PIO/DMA reads. */
-static void msdc_dma_abort(volatile uint32_t *gd) {
+/* Empty the FIFO after a failed transfer. The bit is self-clearing. */
+static void msdc_fifo_clear(void)
+{
+    MSDC_STA = (1u << 14);
+    for (volatile uint32_t g = 0u; g < 64u && (MSDC_STA & (1u << 14)) != 0u; g++) {
+    }
+}
+
+static void msdc_recover_read(void)
+{
     uint32_t t0;
-    MSDC_CFG &= ~(1u << 17);
-    gd[0x18u / 4u] = 0u;
-    gd[0x20u / 4u] = 0x8000u;
+    MSDC_CFG &= ~((1u << 17) | (0xFu << 24)); /* PIO, one-word FIFO threshold */
     msdc_rst_pulse();
     (void)SDC_CMDSTA;
     (void)SDC_DATSTA;
@@ -158,9 +187,16 @@ static void msdc_dma_abort(volatile uint32_t *gd) {
         msdc_rst_pulse();
     }
     if ((SDC_STA & 0x01u) != 0u) {
-        os_log("SDDMA", "abort stuck sta=%08X", SDC_STA);
+        os_log("SD", "read recovery still busy sta=%08X", SDC_STA);
     }
-    msdc_clear_fifo();
+    msdc_fifo_clear();
+}
+
+static void msdc_dma_abort(volatile uint32_t *gd)
+{
+    gd[0x18u / 4u] = 0u;
+    gd[0x20u / 4u] = 0x8000u;
+    msdc_recover_read();
 }
 
 static int sd_read_sector_pio(uint32_t lba, uint8_t *buf512) {
@@ -275,7 +311,7 @@ int sd_read_sector_dma_ex(uint32_t lba, uint8_t *buf512, uint8_t chan, uint32_t 
         msdc_dma_abort(gd);
         return rc;
     }
-    MSDC_CFG &= ~(1u << 17);
+    MSDC_CFG &= ~((1u << 17) | (0xFu << 24));
     msdc_rst_pulse();
     while ((SDC_STA & 0x10u) != 0u &&
            (uint32_t)(GPT4_DAT - t0) < 50u * GPT4_TICKS_MS) {
@@ -283,19 +319,54 @@ int sd_read_sector_dma_ex(uint32_t lba, uint8_t *buf512, uint8_t chan, uint32_t 
     return 0;
 }
 
-int sd_read_sector(uint32_t lba, uint8_t *buf512) {
-    if (buf512 == NULL) return -2;
-    if (g_sd.present != 1u) return -1;
+#endif
+#ifdef SD_HOST_TEST
+extern int sd_host_read(uint32_t lba, uint8_t *data);
+extern int sd_host_write(uint32_t lba, const uint8_t *data);
+extern void sd_host_read_recover(void);
+#define sd_read_sector_pio sd_host_read
+#endif
+
+int sd_read_sector(uint32_t lba, uint8_t *buf512)
+{
+    if (!buf512) return -2;
+    if (!g_sd.present) return -1;
+#ifndef SD_HOST_TEST
+    /* USB has higher task priority than the UI. If USB preempts a UI SD
+     * transfer, it must not issue CMD17 on the same card until the UI's
+     * command/data phase completes. Try-lock so the higher priority USB
+     * task can NAK/retry instead of spinning and starving the lock owner. */
+    if (!sd_io_try_lock()) return SD_IO_BUSY;
+#endif
+#ifndef SD_HOST_TEST
     g_sd.sta = MSDC_STA;
-    /* Use HW-verified GDMA ch2 (ctrl=0x0004001A, match=1 on MBR/VBR/root)
-     * once mounted for 4-byte-aligned buffers. Stays PIO during sd_init()
-     * (no recursion) and falls back to PIO on unaligned buffers or DMA error. */
-    if (g_sd.mounted == 1u && (((uintptr_t)buf512 & 3u) == 0u)) {
-        if (sd_read_sector_dma_ex(lba, buf512, SD_GDMA_CHAN, 0x0004001Au) == 0) {
-            return 0;
-        }
+#endif
+    /* Keep filesystem traffic on the PIO path. The GDMA routine is still
+     * available to the explicit diagnostic, which reads only one sector. */
+    int rc = sd_read_sector_pio(lba, buf512);
+    if (rc == 0 || !g_sd.mounted) {
+#ifndef SD_HOST_TEST
+        sd_io_unlock();
+#endif
+        return rc;
     }
-    return sd_read_sector_pio(lba, buf512);
+
+#ifdef SD_HOST_TEST
+    sd_host_read_recover();
+#else
+    msdc_recover_read();
+    uint32_t divider = (MSDC_CFG >> 8) & 0xFFu;
+    if (divider < 64u) msdc_set_clock(divider < 32u ? 32u : 64u);
+#endif
+    rc = sd_read_sector_pio(lba, buf512);
+    if (rc != 0) {
+        sd_fat_cache_lba = 0xFFFFFFFFu;
+        os_log("SD", "read failed lba=%08X rc=%d", lba, rc);
+    }
+#ifndef SD_HOST_TEST
+    sd_io_unlock();
+#endif
+    return rc;
 }
 
 static uint16_t rd16(const uint8_t *p) {
@@ -384,7 +455,9 @@ static int sd_dir_walk(uint32_t first_clus, sd_dir_visit_fn visit, void *ctx) {
                 }
             }
         }
-        clus = sd_fat_next_clus(clus);
+        uint32_t next = sd_fat_next_clus(clus);
+        if (sd_fat_cache_lba == 0xFFFFFFFFu) return -2;
+        clus = next;
     }
     return 0;
 }
@@ -479,12 +552,25 @@ static void parse_fat32(void) {
     }
 }
 
+#ifdef SD_HOST_TEST
+int sd_host_mount(void)
+{
+    sd_boot_reset();
+    g_sd.present = 1u;
+    parse_fat32();
+    return g_sd.mounted ? 0 : -1;
+}
+#endif
+
 static void sd_power_down(void) {
     PMU_VMC_CON0 &= (uint16_t)~0x0001u;
     CLKGATE_CTL1_SET = CLKGATE_CTL1_MSDC;
 }
 
 void sd_boot_reset(void) {
+    media_generation++;
+    if (copy_active) copy_result = SD_FILE_ERROR;
+    copy_active = 0u;
     uint8_t *p = (uint8_t *)&g_sd;
     for (uint32_t i = 0u; i < (uint32_t)sizeof(g_sd); i++) p[i] = 0u;
     sd_fat_cache_lba = 0xFFFFFFFFu;
@@ -492,6 +578,7 @@ void sd_boot_reset(void) {
 }
 
 int sd_init(void) {
+    if (export_enabled || copy_active) return SD_FILE_READ_ONLY;
     /* sd_scratch32 lives in .psram_bss (PSRAM window at 0x00080000). */
     if ((EMI_REMAP & 3u) != 3u) {
         EMI_REMAP = (uint16_t)((EMI_REMAP & ~3u) | 3u);
@@ -686,19 +773,26 @@ static int sd_name_eq(const char *a, const char *b) {
     return *a == '\0' && *b == '\0';
 }
 
-static uint32_t clus_to_lba(uint32_t clus) {
-    if (clus < 2u || g_sd.sec_per_clus == 0u ||
-        (clus - 2u) > (0xFFFFFFFFu / g_sd.sec_per_clus)) return 0u;
+static uint32_t sd_data_clusters(void)
+{
+    if (g_sd.sec_per_clus == 0u || g_sd.data_lba < g_sd.part_lba ||
+        g_sd.part_lba > UINT32_MAX - g_sd.tot_secs) return 0u;
+    uint32_t overhead = g_sd.data_lba - g_sd.part_lba;
+    return overhead < g_sd.tot_secs ? (g_sd.tot_secs - overhead) / g_sd.sec_per_clus : 0u;
+}
+
+static uint32_t clus_to_lba(uint32_t clus)
+{
+    if (clus < 2u || clus >= 0x0FFFFFF0u || clus - 2u >= sd_data_clusters()) return 0u;
     return g_sd.data_lba + (clus - 2u) * g_sd.sec_per_clus;
 }
 
 uint32_t sd_fat_next_clus(uint32_t clus) {
-    if (!g_sd.mounted || clus < 2u) return 0u;
+    if (!g_sd.mounted || clus_to_lba(clus) == 0u || (clus >> 7) >= g_sd.fat_secs) return 0u;
     uint32_t fat_sec = g_sd.fat_lba + (clus >> 7);
     if (fat_sec != sd_fat_cache_lba) {
         if (sd_read_sector(fat_sec, (uint8_t *)sd_fat_cache32) != 0) {
             sd_fat_cache_lba = 0xFFFFFFFFu;
-    sd_nfats = 1u;
             return 0u;
         }
         sd_fat_cache_lba = fat_sec;
@@ -814,15 +908,7 @@ int sd_seek_sector(sd_open_file_t *f, uint32_t byte_off) {
  *  Write path: CMD24 single-block PIO + FAT allocation + directory entries
  * ======================================================================== */
 
-/* TX FIFO clear is MSDC_STA bit14 (datasheet). The read path's
- * msdc_clear_fifo() toggles MSDC_CFG bit2, which the datasheet names
- * NOCRC; that stays untouched for the HW-verified read path, but the
- * write path never relies on it (the card checks the write CRC). */
-static void msdc_fifo_clear(void) {
-    MSDC_STA = (1u << 14);
-    for (volatile uint32_t g = 0u; g < 64u && (MSDC_STA & (1u << 14)) != 0u; g++) {
-    }
-}
+#ifndef SD_HOST_TEST
 
 /* CMD24 single-block write. Pushes 128 words into the TX FIFO (waiting
  * while MSDC_STA.BF says full), then waits for DATSTA.BLKDONE and the
@@ -902,8 +988,18 @@ static int sd_write_sector_once(uint32_t lba, const uint8_t *buf512) {
  * SDCBUSY reads clear -- observed live on back-to-back writes. The
  * retry waits out the programming window; the FIFO is re-cleared by
  * the once-path on every attempt. */
+#endif
 int sd_write_sector(uint32_t lba, const uint8_t *buf512)
 {
+#ifdef SD_HOST_TEST
+    if (export_enabled) return SD_FILE_READ_ONLY;
+    return sd_host_write(lba, buf512);
+#else
+    if (!sd_io_try_lock()) return SD_IO_BUSY;
+    if (export_enabled) {
+        sd_io_unlock();
+        return SD_FILE_READ_ONLY;
+    }
     int rc = sd_write_sector_once(lba, buf512);
     int attempt;
     for (attempt = 0; rc != 0 && attempt < 2; attempt++) {
@@ -912,7 +1008,9 @@ int sd_write_sector(uint32_t lba, const uint8_t *buf512)
         }
         rc = sd_write_sector_once(lba, buf512);
     }
+    sd_io_unlock();
     return rc;
+#endif
 }
 
 /* ---- FAT allocation (kept coherent with the read cache) ---- */
@@ -922,7 +1020,6 @@ static int sd_fat_ensure(uint32_t fat_sec) {
     if (sd_fat_cache_lba == lba) return 0;
     if (sd_read_sector(lba, (uint8_t *)sd_fat_cache32) != 0) {
         sd_fat_cache_lba = 0xFFFFFFFFu;
-    sd_nfats = 1u;
         return -1;
     }
     sd_fat_cache_lba = lba;
@@ -952,25 +1049,30 @@ static int sd_fat_set(uint32_t clus, uint32_t val) {
     return sd_fat_write_cur(fs);
 }
 
-static uint32_t sd_alloc_cluster(void) {
-    uint32_t maxc = (g_sd.sec_per_clus != 0u)
-                        ? (g_sd.tot_secs / g_sd.sec_per_clus) + 2u : 0u;
-    for (uint32_t fs = 0u; fs < g_sd.fat_secs; fs++) {
+static uint32_t sd_alloc_from(uint32_t start)
+{
+    uint32_t clusters = sd_data_clusters();
+    uint32_t limit = clusters >= 0x0FFFFFEEu ? 0x0FFFFFF0u : clusters + 2u;
+    if (limit / 128u >= g_sd.fat_secs) limit = g_sd.fat_secs * 128u;
+    if (limit <= 2u) return 0u;
+    if (start < 2u || start >= limit) start = 2u;
+    uint32_t cl = start;
+    do {
+        uint32_t fs = cl >> 7;
         if (sd_fat_ensure(fs) != 0) return 0u;
-        for (uint32_t i = 0u; i < 128u; i++) {
-            uint32_t cl = fs * 128u + i;
-            if (cl < 2u || cl >= maxc) continue;
-            if ((sd_fat_cache32[i] & 0x0FFFFFFFu) == 0u) {
-                sd_fat_cache32[i] = 0x0FFFFFFFu;
-                if (sd_fat_write_cur(fs) != 0) {
-                    return 0u;
-                }
-                return cl;
+        if ((sd_fat_cache32[cl & 127u] & 0x0FFFFFFFu) == 0u) {
+            if (sd_fat_set(cl, 0x0FFFFFFFu) != 0) {
+                sd_fat_cache_lba = 0xFFFFFFFFu;
+                return 0u;
             }
+            return cl;
         }
-    }
+        if (++cl >= limit) cl = 2u;
+    } while (cl != start);
     return 0u;
 }
+
+static uint32_t sd_alloc_cluster(void) { return sd_alloc_from(2u); }
 
 static int sd_free_chain(uint32_t clus) {
     uint32_t guard = 0u;
@@ -1244,15 +1346,12 @@ static int sd_dirent_update(const sd_slot_t *slot, uint32_t first, uint32_t size
     return sd_write_sector(slot->lba, sec);
 }
 
-static int sd_dirent_new(const sd_slot_t *slot, const char *name,
-                         uint32_t first, uint32_t size) {
-    uint8_t ent[32];
-    uint8_t n11[11];
-    uint8_t *sec = (uint8_t *)sd_scratch32;
+static void sd_make_entry(uint8_t ent[32], const uint8_t name[11],
+                          uint8_t attr, uint32_t first, uint32_t size)
+{
     for (uint32_t i = 0u; i < 32u; i++) ent[i] = 0u;
-    sd_make83(name, n11);
-    for (uint32_t i = 0u; i < 11u; i++) ent[i] = n11[i];
-    ent[11] = 0x20u;   /* archive */
+    for (uint32_t i = 0u; i < 11u; i++) ent[i] = name[i];
+    ent[11] = attr;
     ent[20] = (uint8_t)((first >> 16) & 0xFFu);
     ent[21] = (uint8_t)((first >> 24) & 0x0Fu);
     ent[26] = (uint8_t)(first & 0xFFu);
@@ -1261,6 +1360,15 @@ static int sd_dirent_new(const sd_slot_t *slot, const char *name,
     ent[29] = (uint8_t)((size >> 8) & 0xFFu);
     ent[30] = (uint8_t)((size >> 16) & 0xFFu);
     ent[31] = (uint8_t)((size >> 24) & 0xFFu);
+}
+
+static int sd_dirent_new(const sd_slot_t *slot, const char *name,
+                         uint32_t first, uint32_t size, uint8_t attr)
+{
+    uint8_t ent[32], n11[11];
+    uint8_t *sec = (uint8_t *)sd_scratch32;
+    sd_make83(name, n11);
+    sd_make_entry(ent, n11, attr, first, size);
     if (!sd_slot_valid(slot)) return -1;
     if (sd_read_sector(slot->lba, sec) != 0) return -1;
     for (uint32_t i = 0u; i < 32u; i++) sec[slot->off + i] = ent[i];
@@ -1279,6 +1387,7 @@ int sd_create_file(uint32_t dir_clus, const char *name, const uint8_t *data,
     uint32_t csize;
     int found, rc;
 
+    if (export_enabled || copy_active) return SD_FILE_READ_ONLY;
     if (name == NULL || name[0] == '\0' || (len != 0u && data == NULL)) return -2;
     if (!g_sd.mounted || g_sd.sec_per_clus == 0u) return -1;
     csize = g_sd.sec_per_clus * 512u;
@@ -1308,8 +1417,12 @@ int sd_create_file(uint32_t dir_clus, const char *name, const uint8_t *data,
                (unsigned)first);
         return -6;
     }
-    rc = (found == 1) ? sd_dirent_update(&slot, first, len)
-                      : sd_dirent_new(&slot, name, first, len);
+    if (found == 1) {
+        rc = (slot.ent.first_clus == first && slot.ent.size == len)
+             ? 0 : sd_dirent_update(&slot, first, len);
+    } else {
+        rc = sd_dirent_new(&slot, name, first, len, 0x20u);
+    }
     if (rc != 0) {
         os_log("SDW", "create dirent fail rc=%d len=%u", rc, (unsigned)len);
         return -7;
@@ -1332,6 +1445,7 @@ int sd_create_file(uint32_t dir_clus, const char *name, const uint8_t *data,
 
 int sd_delete_file(const sd_file_t *ent) {
     uint8_t *sec = (uint8_t *)sd_scratch32;
+    if (export_enabled || copy_active) return SD_FILE_READ_ONLY;
     if (ent == NULL || ent->ent_off >= 512u) return -1;
     if (ent->ent_lba < g_sd.data_lba ||
         ent->ent_lba >= g_sd.data_lba + g_sd.tot_secs) return -1;
@@ -1355,6 +1469,7 @@ int sd_rename(uint32_t dir_clus, const char *old_name, const char *new_name) {
     sd_slot_t probe;
     uint8_t n11[11];
     uint8_t *sec = (uint8_t *)sd_scratch32;
+    if (export_enabled || copy_active) return SD_FILE_READ_ONLY;
     if (old_name == NULL || new_name == NULL || new_name[0] == '\0') return -2;
     if (!g_sd.mounted) return -1;
     if (sd_dir_locate(dir_clus, old_name, &slot) != 1) return -3;
@@ -1388,6 +1503,7 @@ static void sd_w32(uint8_t *p, uint32_t v) {
 }
 
 int sd_format(void) {
+    if (export_enabled || copy_active) return SD_FILE_READ_ONLY;
     uint8_t *sec = (uint8_t *)sd_scratch32;
     uint32_t tot, base, spc = 1u, clusters, fatsz, rsvd = 32u;
     uint32_t fat_lba, data_lba;
@@ -1463,3 +1579,166 @@ int sd_format(void) {
     }
     return 0;
 }
+
+uint32_t sd_media_generation(void) { return media_generation; }
+
+int sd_export_begin(void)
+{
+#ifdef SD_HOST_TEST
+    if (copy_active) return -1;
+    export_enabled = 1u;
+    return 0;
+#else
+    uint32_t cpsr = hal_irq_save();
+    if (copy_active || sd_io_busy) {
+        hal_irq_restore(cpsr);
+        return -1;
+    }
+    export_enabled = 1u;
+    hal_irq_restore(cpsr);
+    return 0;
+#endif
+}
+
+void sd_export_end(void) { export_enabled = 0u; }
+
+uint32_t sd_export_blocks(void)
+{
+    if (!export_enabled || !g_sd.mounted || g_sd.part_lba > UINT32_MAX - g_sd.tot_secs) return 0u;
+    return g_sd.part_lba + g_sd.tot_secs;
+}
+
+int sd_export_read(uint32_t lba, uint8_t *data)
+{
+    return lba < sd_export_blocks() ? sd_read_sector(lba, data) : -1;
+}
+
+
+static int sd_new_entry(uint32_t parent, const char *name, sd_slot_t *slot)
+{
+    if (export_enabled) return SD_FILE_READ_ONLY;
+    if (!g_sd.mounted) return SD_FILE_ERROR;
+    if (!sd_short_name_valid(name)) return SD_FILE_BAD_NAME;
+    int found = sd_dir_locate(parent, name, slot);
+    return found > 0 ? SD_FILE_EXISTS : (found < 0 ? SD_FILE_ERROR : 0);
+}
+
+int sd_make_dir(uint32_t parent, const char *name)
+{
+    if (copy_active) return SD_FILE_ERROR;
+    static sd_slot_t slot __attribute__((section(".psram_bss")));
+    static const uint8_t dot[] = ".          ";
+    static const uint8_t dot_dot[] = "..         ";
+    int rc = sd_new_entry(parent, name, &slot);
+    if (rc != 0) return rc;
+    uint32_t cluster = sd_alloc_cluster();
+    if (cluster == 0u) return SD_FILE_NO_SPACE;
+    uint32_t lba = clus_to_lba(cluster);
+    uint8_t *buf = sd_wr_bounce;
+    if (lba == 0u) rc = SD_FILE_ERROR;
+    else {
+        for (uint32_t i = 0u; i < 512u; i++) buf[i] = 0u;
+        sd_make_entry(buf, dot, 0x10u, cluster, 0u);
+        sd_make_entry(buf + 32u, dot_dot, 0x10u, parent == g_sd.root_clus ? 0u : parent, 0u);
+        rc = sd_write_sector(lba, buf);
+        for (uint32_t i = 0u; i < 64u; i++) buf[i] = 0u;
+        for (uint32_t i = 1u; rc == 0 && i < g_sd.sec_per_clus; i++) rc = sd_write_sector(lba + i, buf);
+    }
+    if (rc != 0) {
+        (void)sd_free_chain(cluster);
+        return SD_FILE_ERROR;
+    }
+    /* Once publication is attempted, a timeout may mean the entry reached
+     * the card. Leave the allocated cluster intact in that case. */
+    return sd_dirent_new(&slot, name, cluster, 0u, 0x10u);
+}
+
+static struct {
+    sd_open_file_t source;
+    uint32_t dest, first, tail, sector;
+    int failed;
+    char name[13];
+    sd_slot_t slot;
+} copy __attribute__((section(".psram_bss"), aligned(4)));
+
+int sd_copy_start(const sd_file_t *source, uint32_t dest, const char *name)
+{
+    if (copy_active || !source || source->is_dir) return SD_FILE_ERROR;
+    int rc = sd_new_entry(dest, name, &copy.slot);
+    if (rc != 0) return rc;
+    copy.source.size = 0u;
+    copy.source.pos = 0u;
+    if (source->size != 0u && sd_open_clus(&copy.source, source->first_clus, source->size) != 0) return SD_FILE_ERROR;
+    for (unsigned i = 0;; i++) {
+        copy.name[i] = name[i];
+        if (!name[i]) break;
+    }
+    copy.dest = dest;
+    copy.first = copy.tail = copy.sector = 0u;
+    copy.failed = 0;
+    copy_active = 1u;
+    copy_result = 1;
+    return 0;
+}
+
+void sd_copy_cancel(void)
+{
+    if (copy_active && !copy.failed) copy.failed = SD_FILE_ERROR;
+}
+
+uint32_t sd_copy_bytes(void) { return copy.source.pos; }
+
+static int sd_copy_step(void)
+{
+    if (!g_sd.mounted) { copy_active = 0u; return SD_FILE_ERROR; }
+    if (copy.failed) {
+        if (copy.first >= 2u && copy.first < 0x0FFFFFF8u) {
+            uint32_t next = sd_fat_next_clus(copy.first);
+            if (sd_fat_set(copy.first, 0u) == 0) {
+                copy.first = next;
+                return 1;
+            }
+        }
+        copy_active = 0u;
+        return copy.failed;
+    }
+    if (copy.source.pos == copy.source.size) {
+        int rc = sd_new_entry(copy.dest, copy.name, &copy.slot);
+        if (rc != 0) {
+            copy.failed = rc;
+            return 1;
+        }
+        rc = sd_dirent_new(&copy.slot, copy.name, copy.first, copy.source.size, 0x20u);
+        copy_active = 0u;
+        return rc;
+    }
+    if (copy.tail == 0u || copy.sector == g_sd.sec_per_clus) {
+        uint32_t cluster = sd_alloc_from(copy.tail + 1u);
+        if (cluster == 0u) {
+            copy.failed = SD_FILE_NO_SPACE;
+            return 1;
+        }
+        if (copy.tail != 0u && sd_fat_set(copy.tail, cluster) != 0) {
+            copy.failed = SD_FILE_ERROR;
+            return 1;
+        }
+        if (copy.first == 0u) copy.first = cluster;
+        copy.tail = cluster;
+        copy.sector = 0u;
+    }
+    int got = sd_read_next_sector(&copy.source, sd_wr_bounce);
+    uint32_t lba = clus_to_lba(copy.tail);
+    if (got <= 0 || lba == 0u) copy.failed = SD_FILE_ERROR;
+    else {
+        for (unsigned i = (unsigned)got; i < 512u; i++) sd_wr_bounce[i] = 0u;
+        if (sd_write_sector(lba + copy.sector++, sd_wr_bounce) != 0) copy.failed = SD_FILE_ERROR;
+    }
+    return 1;
+}
+
+void sd_copy_poll(void)
+{
+    if (copy_active) copy_result = sd_copy_step();
+}
+
+int sd_copy_status(void) { return copy_result; }

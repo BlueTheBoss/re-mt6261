@@ -28,21 +28,26 @@ SRCS    := main.c stubs.c \
            ../firmware/apps/app_music.c \
            ../firmware/apps/app_phonebook.c ../firmware/apps/app_notes.c \
            ../firmware/apps/app_meditation.c ../firmware/services/store.c \
+           ../firmware/services/store_sd.c \
            ../firmware/services/sha1.c ../firmware/services/auth2fa.c \
            ../firmware/services/alarm.c ../firmware/services/pomodoro.c \
            ../firmware/services/sci_math.c
 
 all: run_sim
 
-run_sim: $(SRCS) sim_harness.h
+HEADERS := $(wildcard *.h ../firmware/*.h ../firmware/hal/*.h ../firmware/services/*.h \
+                      ../firmware/apps/*.h ../firmware/kernel/include/*.h)
+
+run_sim: $(SRCS) $(HEADERS)
 	$(CC) $(CFLAGS) $(SRCS) -o run_sim
 
-run: run_sim
-	mkdir -p out
+check: run_sim
 	./run_sim
+
+run: check
 	python3 render.py out
 
 clean:
 	rm -f run_sim out/*.ppm out/*.json out/*.png out/index.html
 
-.PHONY: all run clean
+.PHONY: all check run clean

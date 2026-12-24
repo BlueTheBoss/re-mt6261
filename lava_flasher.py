@@ -266,17 +266,24 @@ def run_streaming_cmd(
     assert proc.stdout is not None
     fd = proc.stdout.fileno()
     buf = ""
+    output_closed = False
     try:
         while True:
             if cancel_event.is_set():
                 kill_proc_tree(proc)
                 log_cb("[!] Cancelled by user.")
                 return 130
+            if output_closed:
+                if proc.poll() is not None:
+                    break
+                cancel_event.wait(0.1)
+                continue
             rlist, _, _ = select.select([fd], [], [], 0.1)
             if rlist:
                 chunk = os.read(fd, 4096).decode("utf-8", errors="replace")
                 if not chunk:
-                    break
+                    output_closed = True
+                    continue
                 buf += chunk
                 while "\n" in buf:
                     line, buf = buf.split("\n", 1)

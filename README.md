@@ -75,6 +75,15 @@ when a persistent setting actually changed.
 
 ---
 
+To copy files from the phone over USB, select **Settings → Power → USB Mode → Mass Storage**.
+The mounted FAT32 SD card is exported read-only, and phone-side SD writes pause
+until you leave this mode. Select **CDC** to use the debug console again.
+
+In **Files → Options**, select **Copy**, browse to the destination folder, then
+select **Paste**. Use **New Folder** to create a directory. New names support 8.3
+format, and paste keeps existing files intact.
+
+
 ## What Is Fixed & Working
 
 ### Boot, Linker & Fault Handling (`firmware/boot/`)
@@ -112,10 +121,11 @@ Verified live via `python3 lava_dbg.py`:
 - **`fmprobe` (FSPI alive, tuner works):** `FM init=1 hs=1`, `r62=6261` (`HEALTHY`), `FMFINALS pass=11/19`. Registers `0x60..0xFF` match except `r60=008F`/`r70=0000`; `r21` reads `0000` (write-only regs). Tuning verified by hand: `reg65` tune word + `reg63` bit0 after a ramp-down; channel/RSSI read back from `0x6F`/`0x6C`.
 - **`btpatch` / `btnvr` (pending):** `BTNVR rc=-2` (matches RE2: `MP33_004` absent). `btpatch` with stock `ALICE_2` power-cycle + `0xA01C0108` EFUSE trim (`pdn0=00005D7E pdn2=0000F090 topsm=00002244 clk214=0000007C`) across default, `rxie`, `dma` (`rx_rem=448`), `reset` (`0x0C03`), and `nozero` still returns `acks=0 rxtot=0 sta=0060`.
 - **`audafe 1` / `0` (PASS):** DAC/AFE bits toggle cleanly (`dac=0C3C` ↔ `0C30`, `vmcu=003C/0028` ↔ `003C/0000`).
-- **`sddma` (PASS — promoted!) / `panel`:** **SD GDMA ch2 (`ctrl=0x0004001A`) is live in `sd_read_sector()`** for aligned mounted reads with PIO fallback (`sdinfo`/`sdls`/`audwav list` pass; default `sddma 0` `match=1` across MBR/VBR/root). `PANEL id=13C0 gpio47=0 dma_to=0`.
+- **`sddma` (PASS — promoted!) / `panel`:** SD GDMA ch2 (`ctrl=0x0004001A`) passed the single-sector `sddma` probe. Normal filesystem reads use PIO, with one retry at a conservative clock after a transfer failure. Reader offers **Retry** after an SD read error. `PANEL id=13C0 gpio47=0 dma_to=0`.
 
 ### 2. Unimplemented / Remaining Firmware Subsystems
 - **SPI NOR Erase / Program & settings persistence (`hal/nor.c`, `ui_power.c`):** **HW-PROVEN (`nortest match=1` on 2026-12-20).** Three root causes fixed: (1) `sfi_go()` cleared `MAC_SIO_SEL` bit 4 (single-SPI mode matching the BROM DA) and always unmasks AHB ch2 on timeout; (2) `nor_sector_erase()`, `nor_program()`, and `nor_sr_volatile_unlock()` run wholly from `.psram_text` so no XIP flash fetch/veneer executes during `WIP=1`; (3) `NOR_POOL_OFF` relocated from PSL-locked `0x2B0000` to `0x1FC000–0x200000` (16 KB below `0x200000`) and `nor_program()` chunked to `SFI_PROG_CHUNK=64u` (`68 B` per `0x02` cmd, fitting MT6261 GPRAM / 8-bit `MAC_OUTL`). Override read-only with `make NOR_WRITE=0`. (Alarm/Authenticator SD `.TXT` persistence is separate SD text I/O.)
+- **Settings write safety:** `sys_cfg_save()` appends CRC-protected records in the first two 4 KB sectors of the NOR settings pool. Ordinary changes program one 40-byte record without a sector erase; after a journal fills, rotation preserves the latest valid record while reclaiming the other sector. Startup skips torn records and chooses the newest wrap-safe sequence. The append journal has been exercised in the simulator. The earlier A/B write path was verified on the handset.
 - **Bluetooth Host Stack (`firmware/bt/`):** Patch payload (`bt_patch_blob.h`) is already bundled in firmware; vendoring Classic-only BTstack from `refs/btstack/` and wiring L2CAP/RFCOMM/HFP/A2DP/pairing/`@BT` persistence are blocked on resolving the BT core `acks=0` hardware response.
 - **FM Tuning & Audio Routing:** the tune/seek/RSSI procedure is HW-proven (see P13 in `docs/HW_PROBES.md`) but not yet implemented as firmware commands; FM audio routing (AFE/headset/speaker) is still open and shares the DSP PCM path.
 - **Camera Sensor Driver (`hal/camera.c`):** GC6133/GC6153 register init tables, CAM DMA capture, and viewfinder scene depend on `cam10` passing.

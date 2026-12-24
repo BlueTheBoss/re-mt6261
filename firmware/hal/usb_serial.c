@@ -3,6 +3,32 @@
 #include "hal/mt6261.h"
 #include "hal/usb_serial.h"
 
+#if defined(FLASH_BUILD) && !defined(RAM_SCHED_TEST) && !defined(DUMP_BUILD)
+#include "hal/sd.h"
+#include "hal/usb_msc.h"
+
+static volatile uint8_t usb_function = USB_FUNCTION_CDC;
+static volatile uint8_t usb_requested = USB_FUNCTION_CDC;
+static volatile uint8_t usb_switching;
+static volatile uint8_t msc_reset_pending;
+static uint32_t usb_detached_at;
+
+static const uint8_t msc_device[] = {
+    18, 1, 0x10, 1, 0, 0, 0, 64, 0x8D, 0x0E, 0x03, 0, 1, 1, 1, 2, 3, 1
+};
+static const uint8_t msc_config[] = {
+    9, 2, 32, 0, 1, 1, 0, 0x80, 50,
+    9, 4, 0, 0, 2, 8, 6, 0x50, 0,
+    7, 5, 0x81, 2, 64, 0, 0,
+    7, 5, 0x01, 2, 64, 0, 0
+};
+
+void usb_set_function(uint8_t function)
+{
+    if (function <= USB_FUNCTION_CDC) usb_requested = function;
+}
+#endif
+
 #define USB_MODE_OUT 0
 #define USB_MODE_IN  1
 
@@ -164,6 +190,15 @@ static const uint8_t str2_desc[24] = {
     24, 0x03, 'M',0,'T',0,'6',0,'2',0,'6',0,'1',0,' ',0,'U',0,'S',0,'B',0,'0',0
 };
 static const uint8_t str3_desc[10] = { 10, 0x03, '0',0, '0',0, '0',0, '1',0 };
+#if USB_ASYNC_TX
+static const uint8_t msc_product[] = {
+    20, 0x03, 'L',0,'a',0,'v',0,'a',0,' ',0,'S',0,'D',0,' ',0,'R',0
+};
+/* Distinguish the storage instance from the console in host driver caches. */
+static const uint8_t msc_serial[] = {
+    26, 0x03, '0',0,'0',0,'0',0,'0',0,'0',0,'0',0,'0',0,'0',0,'0',0,'0',0,'0',0,'2',0
+};
+#endif
 #endif /* FLASH_BUILD */
 
 static void usb_set_mode(uint8_t epnum, int in) {
@@ -181,6 +216,9 @@ static void usb_set_mode(uint8_t epnum, int in) {
 }
 
 static int usb_link_ready_locked(void) {
+#if USB_ASYNC_TX
+    if (usb_switching || usb_function != USB_FUNCTION_CDC) return 0;
+#endif
 #if defined(FLASH_BUILD)
     return (tx_online && usb_configured && USB_CTRL_FADDR != 0u) ? 1 : 0;
 #else
@@ -191,6 +229,10 @@ static int usb_link_ready_locked(void) {
 /* Flush both FIFOs of EP1 + EP2 cleanly (only for reset/config/clear-halt). */
 static void usb_flush_ep1_in_locked(void) {
     USB_CTRL_INDEX = 1u;
+    /* EP1 is a shared IN/OUT FIFO. CSR1 aliases the selected direction,
+     * so select IN before touching INCSR1 or this can flush the OUT side
+     * while leaving a pending IN packet/FIFO intact. */
+    USB_CTRL_EP_INCSR2 |= USB_EP_INCSR2_MODE;
     USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_CLRDATATOG;
 #if USB_ASYNC_TX
     if (USB_CTRL_EP_INCSR1 & USB_EP_INCSR1_INPKTRDY) {
@@ -264,7 +306,11 @@ static void usb_bus_reset(void) {
 
     usb_init_ep1();
 
-    USB_CTRL_CON |= USB_CTRL_CON_DPPULLUP | USB_CTRL_CON_NULLPKT_FIX;
+#if USB_ASYNC_TX
+    msc_reset_pending = 1u;
+    if (!usb_switching && usb_function != USB_FUNCTION_CHARGE)
+#endif
+        USB_CTRL_CON |= USB_CTRL_CON_DPPULLUP | USB_CTRL_CON_NULLPKT_FIX;
     USB_CTRL_POWER = 0x10u; /* SWRSTENAB (avoid autonomous SUSPEND during boot) */
     USB_CTRL_INTRUSBE = USB_INTRUSB_SUSPEND | USB_INTRUSB_RESUME | USB_INTRUSB_RESET;
     USB_CTRL_INDEX = 1u;
@@ -375,12 +421,26 @@ static void usb_ep0_service_inner(void) {
             uint8_t didx  = (uint8_t)(wVal & 0xFFu);
             USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY;
             if (dtype == 0x01u) {
-                ep0_start_tx(dev_desc, sizeof(dev_desc), wLen);
+#if USB_ASYNC_TX
+                if (usb_function == USB_FUNCTION_STORAGE) ep0_start_tx(msc_device, sizeof(msc_device), wLen);
+                else
+#endif
+                    ep0_start_tx(dev_desc, sizeof(dev_desc), wLen);
                 return;
             } else if (dtype == 0x02u) {
-                ep0_start_tx(cfg_desc, sizeof(cfg_desc), wLen);
+#if USB_ASYNC_TX
+                if (usb_function == USB_FUNCTION_STORAGE) ep0_start_tx(msc_config, sizeof(msc_config), wLen);
+                else
+#endif
+                    ep0_start_tx(cfg_desc, sizeof(cfg_desc), wLen);
                 return;
             } else if (dtype == 0x03u) {
+#if USB_ASYNC_TX
+                if (usb_function == USB_FUNCTION_STORAGE) {
+                    if (didx == 2u) { ep0_start_tx(msc_product, sizeof(msc_product), wLen); return; }
+                    if (didx == 3u) { ep0_start_tx(msc_serial, sizeof(msc_serial), wLen); return; }
+                }
+#endif
                 if (didx == 0u)      { ep0_start_tx(str0_desc, sizeof(str0_desc), wLen); return; }
                 else if (didx == 1u) { ep0_start_tx(str1_desc, sizeof(str1_desc), wLen); return; }
                 else if (didx == 2u) { ep0_start_tx(str2_desc, sizeof(str2_desc), wLen); return; }
@@ -397,6 +457,9 @@ static void usb_ep0_service_inner(void) {
             rx_ring_reset_locked();
             tx_state_reset_locked();
             usb_init_ep1();
+#if USB_ASYNC_TX
+            msc_reset_pending = 1u;
+#endif
             tx_online = usb_configured ? 1u : 0u;
             USB_CTRL_INDEX = 0u;
             USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY | USB_EP0_CSR_DATAEND;
@@ -438,6 +501,25 @@ static void usb_ep0_service_inner(void) {
             return;
         }
     } else if ((bmReq & 0x60u) == 0x20u) {
+#if USB_ASYNC_TX
+        if (usb_function == USB_FUNCTION_STORAGE) {
+            static const uint8_t max_lun = 0u;
+            if (bmReq == 0xA1u && bReq == 0xFEu && wVal == 0u && wIdx == 0u && wLen == 1u) {
+                USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY;
+                ep0_start_tx(&max_lun, 1u, wLen);
+                return;
+            }
+            if (bmReq == 0x21u && bReq == 0xFFu && wVal == 0u && wIdx == 0u && wLen == 0u) {
+                msc_reset_pending = 1u;
+                usb_init_ep1();
+                USB_CTRL_INDEX = 0u;
+                USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY | USB_EP0_CSR_DATAEND;
+                return;
+            }
+            USB_CTRL_EP_INCSR1 = USB_EP0_CSR_SOUTPKTRDY | USB_EP0_CSR_SENDSTALL;
+            return;
+        }
+#endif
         /* CDC Class Requests */
         if (bReq == 0x20u && wLen > 0u) { /* SET_LINE_CODING */
             ep0_state = 2u;
@@ -600,6 +682,7 @@ static int usb_service_core_locked(void) {
 
     USB_CTRL_INDEX = 1u;
 #if USB_ASYNC_TX
+    if (usb_function != USB_FUNCTION_CDC || usb_switching) return 0;
     for (uint8_t k = 0u; k < 8u; k++) {
         if (!(USB_CTRL_EP_OUTCSR1 & USB_EP_OUTCSR1_RXPKTRDY)) {
             break;
@@ -734,6 +817,89 @@ void usb_service(void) {
             }
         }
         tx_pumping = 0u;
+    }
+    hal_irq_restore(cpsr);
+}
+
+int usb_storage_active(void) { return usb_function == USB_FUNCTION_STORAGE; }
+
+void usb_storage_poll(void)
+{
+    unsigned out_size = 0u;
+    uint8_t packet[64];
+    uint32_t cpsr = hal_irq_save();
+    if (usb_requested != usb_function) {
+        if (usb_requested == USB_FUNCTION_STORAGE && sd_export_begin() != 0) {
+            hal_irq_restore(cpsr);
+            return;
+        }
+        USB_CTRL_CON &= ~USB_CTRL_CON_DPPULLUP;
+        if (usb_function == USB_FUNCTION_STORAGE) sd_export_end();
+        usb_function = usb_requested;
+        usb_switching = 1u;
+        usb_detached_at = GPT4_DAT;
+        USB_CTRL_INTROUTE = 0u;
+        USB_CTRL_INTRINE = USB_INTRINE_EP0;
+        USB_CTRL_INDEX = 1u;
+        USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_FLUSHFIFO | USB_EP_INCSR1_CLRDATATOG;
+        USB_CTRL_EP_OUTCSR1 = USB_EP_OUTCSR1_FLUSHFIFO | USB_EP_OUTCSR1_CLRDATATOG;
+        usb_bus_reset();
+    }
+    if (usb_switching &&
+        (uint32_t)(GPT4_DAT - usb_detached_at) >= 250u * GPT4_TICKS_MS) {
+        usb_switching = 0u;
+        USB_CTRL_INTROUTE = 0u;
+        USB_CTRL_INTRINE = USB_INTRINE_EP0;
+        if (usb_function != USB_FUNCTION_CHARGE) {
+            usb_init_ep1();
+        }
+        if (usb_function == USB_FUNCTION_CDC) {
+            USB_CTRL_INTROUTE = USB_INTROUTE_EP1_OUT;
+            USB_CTRL_INTRINE = USB_INTRINE_EP1_IN | USB_INTRINE_EP0;
+        }
+        if (usb_function != USB_FUNCTION_CHARGE) USB_CTRL_CON |= USB_CTRL_CON_DPPULLUP;
+    }
+    if (usb_switching || usb_function != USB_FUNCTION_STORAGE || !usb_configured) {
+        hal_irq_restore(cpsr);
+        return;
+    }
+
+    if (msc_reset_pending) {
+        msc_reset_pending = 0u;
+        usb_msc_reset();
+    }
+    USB_CTRL_INDEX = 1u;
+    if (USB_CTRL_EP_INCSR1 & USB_EP_INCSR1_INPKTRDY) {
+        hal_irq_restore(cpsr);
+        return;
+    }
+    int had_out = (USB_CTRL_EP_OUTCSR1 & USB_EP_OUTCSR1_RXPKTRDY) != 0u;
+    if (had_out) {
+        out_size = USB_CTRL_EP_COUNT1 | ((unsigned)(USB_CTRL_EP_COUNT2 & 3u) << 8);
+        for (unsigned i = 0; i < out_size; i++) {
+            uint8_t byte = REG8(USB_CTRL_EP1_FIFO_DB0);
+            if (i < sizeof(packet)) packet[i] = byte;
+        }
+        USB_CTRL_EP_OUTCSR1 = 0u;
+    }
+    hal_irq_restore(cpsr);
+
+    /* This poll runs in task/superloop context. SD I/O must leave IRQs
+     * enabled so EP0 and scheduler ticks are serviced during a read. */
+    int bad_out = had_out && usb_msc_out(packet, out_size) < 0;
+    int size = bad_out ? -1 : usb_msc_in(packet);
+    cpsr = hal_irq_save();
+    if (!msc_reset_pending && usb_configured) {
+        USB_CTRL_INDEX = 1u;
+        if (bad_out) {
+            USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_SENDSTALL;
+            USB_CTRL_EP_OUTCSR1 = USB_EP_OUTCSR1_SENDSTALL;
+        } else if (size >= 0) {
+            usb_set_mode(1u, USB_MODE_IN);
+            for (int i = 0; i < size; i++) REG8(USB_CTRL_EP1_FIFO_DB0) = packet[i];
+            USB_CTRL_EP_INCSR1 = USB_EP_INCSR1_INPKTRDY;
+            usb_set_mode(1u, USB_MODE_OUT);
+        }
     }
     hal_irq_restore(cpsr);
 }

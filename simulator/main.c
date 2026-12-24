@@ -17,6 +17,9 @@
 #include "hal/sd.h"
 #include "hal/audio_pcm.h"
 #include "services/audio_wav.h"
+#include "services/bus.h"
+#include "services/store.h"
+#include "services/store_sd.h"
 #include "hal/mt6261.h"
 #include "services/scene.h"
 #include "apps/apps.h"
@@ -34,8 +37,15 @@ extern uint32_t ui_sim_reader_win_base(void);
 extern uint16_t ui_sim_auth_count(void);
 extern uint32_t ui_sim_auth_code0(void);
 extern uint16_t ui_sim_alarm_count(void);
+extern uint8_t ui_sim_stopwatch_running(void);
 extern uint8_t ui_sim_alarm_ringing(void); /* matches ui_shell.c definition */
 extern uint32_t sim_nor_erase_count(void);
+extern uint32_t sim_nor_program_count(void);
+extern int sim_store_find(const char *name);
+extern void sim_sd_tear_next_write(void);
+extern void sim_sd_fail_next_scan(void);
+extern void sim_sd_fail_next_file_read(uint32_t cluster);
+extern void sim_nor_tear_next_program(void);
 
 uint32_t sim_now_ms = 0;
 
@@ -60,6 +70,7 @@ void sim_advance(uint32_t ms)
         GPT4_DAT = sim_now_ms * GPT4_TICKS_MS;
         audio_pcm_sim_advance_ms(step);
         ui_app_tick();
+        bus_pump();
         ms -= step;
     }
 }
@@ -199,9 +210,61 @@ int main(void)
     sim_set_battery(3940u, 0u);
     sim_set_rtc(19u, 7u, 0u, 8u, 12u, 26u);
 
+    bus_init();
     scene_init();
     apps_register_all();
+
+    /* Seed a prior boot's records, then reset only the mounted-card state. */
+    if (sd_init() != 0) return 1;
+    store_sd_bind();
+    if (store_init() != 0) return 1;
+    store_record_t note = { .data = { 'A' } };
+    uint16_t note_id = store_put(STORE_TYPE_NOTE, &note);
+    if (note_id == 0u || store_save() != 0) return 1;
+    /* Strip the footer to reproduce the legacy single-file format. */
+    sd_file_t previous;
+    uint8_t legacy_blob[STORE_BLOB_SIZE];
+    if (sd_find_entry(0u, "STORE.DAT", &previous) != 0 ||
+        sd_read_clus_range(previous.first_clus, previous.size, 0u,
+                           legacy_blob, sizeof(legacy_blob)) != (int)sizeof(legacy_blob) ||
+        sd_create_file(0u, "STORE.DAT", legacy_blob, sizeof(legacy_blob), NULL) != 0) {
+        puts("FAIL: legacy record-store fixture could not be created");
+        return 1;
+    }
+    sd_boot_reset();
     ui_app_init();
+    if (svc_init_all() != 0 || !store_find(STORE_TYPE_NOTE, note_id, &note) ||
+        note.data[0] != 'A') {
+        puts("FAIL: UI boot did not load the saved record");
+        return 1;
+    }
+    note.data[0] = 'B';
+    store_put(STORE_TYPE_NOTE, &note);
+    sim_sd_tear_next_write();
+    if (store_save() == 0 || store_init() != 1 ||
+        !store_find(STORE_TYPE_NOTE, note_id, &note) || note.data[0] != 'A') {
+        puts("FAIL: torn SD write did not preserve the previous record");
+        return 1;
+    }
+    note.data[0] = 'C';
+    store_put(STORE_TYPE_NOTE, &note);
+    if (store_save() != 0 || store_init() != 1 ||
+        !store_find(STORE_TYPE_NOTE, note_id, &note) || note.data[0] != 'C') {
+        puts("FAIL: a later SD write did not recover");
+        return 1;
+    }
+    puts("PASS: boot restores records and torn SD writes preserve the prior copy");
+
+    static const uint8_t wav8[364] = {
+        'R','I','F','F', 100,1,0,0, 'W','A','V','E',
+        'f','m','t',' ', 16,0,0,0, 1,0,1,0, 64,31,0,0, 64,31,0,0, 1,0,8,0,
+        'd','a','t','a', 64,1,0,0
+    };
+    if (audio_wav_play_mem(wav8, sizeof(wav8), "SAMPLE.WAV") != 0) {
+        puts("FAIL: 8-bit WAV could not start");
+        return 1;
+    }
+    audio_wav_stop();
     /* LFN fixture: the stub root carries a name longer than 8.3, so the
      * 64-byte name field is proven to flow into the UI list. */
     if (g_sd.file_cnt < 6u || strlen(g_sd.files[5].name) <= 12u) {
@@ -245,11 +308,17 @@ int main(void)
     sim_tap(KPD_KEY_END); /* go home */
     sim_advance(300);
 
-    /* Apps via Home digit launch (deterministic):
-     * 1=Files 2=Signal 3=Settings 4=Stopwatch 5=About */
+    /* Open Files and select the explicit HEX action. */
     sim_open_app(0);
     sim_shot("09_files");
+    sim_tap(KPD_KEY_LSK);
+    sim_tap(KPD_KEY_UP);
+    sim_tap(KPD_KEY_UP);
     sim_tap(KPD_KEY_OK);
+    if (!strstr(ui_app_debug_dump(), ">HEX cur=")) {
+        puts("FAIL: Files did not open the HEX inspector");
+        return 1;
+    }
     sim_shot("10_hex_inspector");
     sim_tap(KPD_KEY_RSK);
     sim_tap(KPD_KEY_RSK); /* -> Home */
@@ -298,11 +367,16 @@ int main(void)
     sim_advance(300);
 
     sim_open_app(2);          /* Clock */
+    sim_tap(KPD_KEY_RIGHT); /* Alarm -> World */
+    sim_tap(KPD_KEY_RIGHT); /* World -> Stopwatch */
     sim_tap(KPD_KEY_OK); /* start */
     sim_advance(1600);
+    if (!ui_sim_stopwatch_running()) {
+        puts("FAIL: Stopwatch scenario did not start the stopwatch");
+        return 1;
+    }
     sim_shot("13_stopwatch");
-    sim_tap(KPD_KEY_RSK); /* pop stopwatch -> launcher */
-    sim_tap(KPD_KEY_END); /* -> Home (service keeps running) */
+    sim_go_home(); /* service keeps running */
     sim_advance(300);
     sim_shot("14_home_svc_strip");
 
@@ -326,17 +400,55 @@ int main(void)
     }
     printf("PASS: untouched Quick Settings close performs no NOR erase\n");
     quick_nor_before = sim_nor_erase_count();
+    uint32_t quick_nor_program_before = sim_nor_program_count();
     sim_hold(KPD_KEY_LSK, 750);
     sim_tap(KPD_KEY_RIGHT); /* Bright +1: exactly one deferred save */
     sim_tap(KPD_KEY_RSK);
     sim_advance(300);
-    if (sim_nor_erase_count() != quick_nor_before + 1u) {
-        printf("FAIL: changed Quick Settings save count (%u -> %u)\n",
-               (unsigned)quick_nor_before,
-               (unsigned)sim_nor_erase_count());
+    if (sim_nor_erase_count() != quick_nor_before ||
+        sim_nor_program_count() != quick_nor_program_before + 1u) {
+        printf("FAIL: changed Quick Settings NOR ops erase=%u->%u program=%u->%u\n",
+               (unsigned)quick_nor_before, (unsigned)sim_nor_erase_count(),
+               (unsigned)quick_nor_program_before,
+               (unsigned)sim_nor_program_count());
         return 1;
     }
-    printf("PASS: changed Quick Settings performs one deferred NOR save\n");
+    printf("PASS: changed Quick Settings appends one NOR record without erase\n");
+    sys_cfg_t cfg_reload;
+    uint8_t quick_brightness = ui_cfg()->brightness;
+    if (!sys_cfg_load(&cfg_reload) || cfg_reload.brightness != quick_brightness) {
+        printf("FAIL: appended settings record did not survive reload\n");
+        return 1;
+    }
+    printf("PASS: appended settings record reloads with valid CRC\n");
+
+    /* Exercise sector rotation: each journal holds 102 records. The
+     * first sector already has the Quick Settings record, so 204 more
+     * saves fill both journals and require one safe erase of the old one. */
+    quick_nor_before = sim_nor_erase_count();
+    for (uint16_t i = 0u; i < 204u; i++) {
+        if (!sys_cfg_save(ui_cfg())) {
+            printf("FAIL: settings journal rotation save %u failed\n", (unsigned)i);
+            return 1;
+        }
+    }
+    if (sim_nor_erase_count() != quick_nor_before + 1u ||
+        !sys_cfg_load(&cfg_reload) || cfg_reload.brightness != quick_brightness) {
+        printf("FAIL: journal rotation/recovery failed (erase %u -> %u)\n",
+               (unsigned)quick_nor_before, (unsigned)sim_nor_erase_count());
+        return 1;
+    }
+    printf("PASS: full settings journals rotate and recover after one erase\n");
+
+    sys_cfg_t torn_cfg = cfg_reload;
+    torn_cfg.brightness = (uint8_t)(quick_brightness > 1u ? quick_brightness - 1u : 2u);
+    sim_nor_tear_next_program();
+    if (sys_cfg_save(&torn_cfg) || !sys_cfg_load(&cfg_reload) ||
+        cfg_reload.brightness != quick_brightness) {
+        puts("FAIL: torn NOR write replaced the latest valid settings");
+        return 1;
+    }
+    puts("PASS: torn settings writes preserve the previous record");
 
     /* Power menu: END held >=5000 ms. */
     sim_key_down(KPD_KEY_END);
@@ -480,6 +592,40 @@ int main(void)
     for (int i = 0; i < 5; i++) sim_tap(KPD_KEY_UP);
     for (int i = 0; i < 17; i++) sim_tap(KPD_KEY_DOWN); /* to Set Time row area */
     sim_shot("37_settings_time_row");
+    sim_tap(KPD_KEY_END);
+
+    /* Opening clock/date editors must push the numeric text scene, not
+     * route into Files or the log saver. Both editors start prefilled. */
+    sim_open_app(9);
+    sim_tap(KPD_KEY_DOWN); /* Power */
+    sim_tap(KPD_KEY_DOWN); /* Sound */
+    sim_tap(KPD_KEY_DOWN); /* Clock */
+    sim_tap(KPD_KEY_OK);   /* enter Clock category */
+    sim_tap(KPD_KEY_OK);   /* Set Time */
+    sim_advance(220);
+    const char *text_dump = ui_app_debug_dump();
+    const char *time_value = text_dump ? strstr(text_dump, "target=0 value=") : NULL;
+    if (!time_value || time_value[strlen("target=0 value=")] == '\0' ||
+        !strstr(text_dump, ">TEXT") || sim_store_find("LOG.TXT") >= 0) {
+        printf("FAIL: Set Time opened wrong/empty scene: %s\n",
+               text_dump ? text_dump : "(no dump)");
+        return 1;
+    }
+    printf("PASS: Set Time opens prefilled numeric editor, no Files/log route\n");
+    sim_tap(KPD_KEY_END);
+    sim_tap(KPD_KEY_DOWN); /* Set Date */
+    sim_tap(KPD_KEY_OK);
+    sim_advance(220);
+    text_dump = ui_app_debug_dump();
+    const char *date_value = text_dump ? strstr(text_dump, "target=1 value=") : NULL;
+    if (!date_value || date_value[strlen("target=1 value=")] == '\0' ||
+        !strstr(text_dump, ">TEXT") || sim_store_find("LOG.TXT") >= 0) {
+        printf("FAIL: Set Date opened wrong/empty scene: %s\n",
+               text_dump ? text_dump : "(no dump)");
+        return 1;
+    }
+    printf("PASS: Set Date opens prefilled numeric editor, no Files/log route\n");
+    sim_tap(KPD_KEY_END);
     sim_tap(KPD_KEY_END);
 
     /* Confirm modal (Format SD): navigate near bottom then ACT */
@@ -693,8 +839,15 @@ int main(void)
     sim_tap(KPD_KEY_OK);       /* enter /SD/AUDIO */
     sim_advance(300);
     sim_shot("69_files_audio_dir");
-    sim_tap(KPD_KEY_OK);       /* SONG.WAV -> HEX */
+    sim_tap(KPD_KEY_LSK);
+    sim_tap(KPD_KEY_UP);
+    sim_tap(KPD_KEY_UP);
+    sim_tap(KPD_KEY_OK);       /* View HEX for SONG.WAV */
     sim_advance(300);
+    if (!strstr(ui_app_debug_dump(), ">HEX cur=")) {
+        puts("FAIL: Files did not open the WAV in the HEX inspector");
+        return 1;
+    }
     sim_shot("70_hex_audio_wav");
     sim_tap(KPD_KEY_RSK);      /* back to /SD/AUDIO */
     sim_tap(KPD_KEY_RSK);      /* back to /SD */
@@ -843,23 +996,26 @@ int main(void)
         printf("FAIL: alarm count %u != 2\n", ui_sim_alarm_count());
         return 1;
     }
-    sim_tap(KPD_KEY_OK); /* edit alarm 0 */
-    sim_advance(300);
+    sim_tap(KPD_KEY_LSK); /* edit alarm 0 */
+    sim_tap(KPD_KEY_UP); /* hour 7 -> 8 */
     sim_shot("78c_alarm_edit");
-    sim_tap(KPD_KEY_RIGHT); /* hour 7 -> 8 */
-    sim_tap(KPD_KEY_DOWN); /* field: time -> label */
-    sim_advance(300);
-    sim_shot("78c_alarm_edit"); /* re-shot: frame now shows 8:00, label field */
     sim_tap(KPD_KEY_END); /* discard edit */
-    sim_advance(200);
-    sim_open_app(3); /* reopen list: discard must not change the count */
+    sim_tap(KPD_KEY_RSK); /* add a draft */
+    sim_tap(KPD_KEY_END); /* discard the draft without reopening */
     if (ui_sim_alarm_count() != 2u) {
-        printf("FAIL: alarm count after edit discard %u != 2\n", ui_sim_alarm_count());
+        printf("FAIL: alarm count after discarding drafts %u != 2\n", ui_sim_alarm_count());
         return 1;
     }
-    sim_tap(KPD_KEY_LEFT); /* toggle first alarm off (saves file) */
+    sim_tap(KPD_KEY_OK); /* toggle first alarm off and save */
     sim_advance(300);
     sim_shot("78b_alarm_toggled");
+    sim_set_rtc(7u, 0u, 0u, 8u, 12u, 26u);
+    sim_advance(30);
+    if (ui_sim_alarm_ringing()) {
+        puts("FAIL: disabled alarm remained in the running schedule");
+        return 1;
+    }
+    sim_set_rtc(19u, 7u, 0u, 8u, 12u, 26u);
     sim_tap(KPD_KEY_END);
     sim_open_app(6); /* Authenticator */
     sim_shot("79_auth_list");
@@ -923,12 +1079,24 @@ int main(void)
         return 1;
     }
     sim_shot("82b_alarm_after_ring");
+    RTC_TC_SEC = 1u;
+    sim_advance(30);
+    if (ui_sim_alarm_ringing()) {
+        puts("FAIL: dismissed alarm rang again in the same minute");
+        return 1;
+    }
 
     /* --- Settings restructure: Diagnostics subscene + Controls --- */
     sim_open_app(9); /* Settings */
-    for (int i = 0; i < 10; i++) sim_tap(KPD_KEY_DOWN); /* -> Diagnostics row */
+    sim_tap(KPD_KEY_DOWN); /* POWER category */
+    sim_tap(KPD_KEY_OK);
+    for (int i = 0; i < 4; i++) sim_tap(KPD_KEY_DOWN); /* Diagnostics row */
     sim_tap(KPD_KEY_OK);
     sim_advance(300);
+    if (!strstr(ui_app_debug_dump(), ">DIAG cur=")) {
+        puts("FAIL: Settings did not open Diagnostics");
+        return 1;
+    }
     sim_shot("83_diag");
     sim_tap(KPD_KEY_END); /* -> home */
     sim_open_app(14); /* About */
@@ -964,6 +1132,73 @@ int main(void)
     sim_shot("88_last_crash_empty");
     sim_tap(KPD_KEY_END);
     sim_tap(KPD_KEY_END);
+
+    /* Create a folder and paste the selected file into it without leaving Files. */
+    sim_go_home();
+    sim_open_app(0);
+    sim_tap(KPD_KEY_LSK);
+    for (int i = 0; i < 5; i++) sim_tap(KPD_KEY_DOWN); /* Copy */
+    sim_tap(KPD_KEY_OK);
+    sim_tap(KPD_KEY_LSK);
+    for (int i = 0; i < 3; i++) sim_tap(KPD_KEY_UP); /* New Folder */
+    sim_tap(KPD_KEY_OK);
+    sim_tap(KPD_KEY_2); /* A */
+    sim_advance(1000);
+    sim_tap(KPD_KEY_OK);
+    sd_file_t folder, pasted;
+    if (sd_find_entry(0u, "A", &folder) != 0 || !folder.is_dir) {
+        puts("FAIL: Files did not create the new folder");
+        return 1;
+    }
+    for (int i = 0; i < 16; i++) sim_tap(KPD_KEY_DOWN); /* Last root entry */
+    sim_tap(KPD_KEY_OK); /* Open new folder */
+    sim_tap(KPD_KEY_LSK); /* Options is available in an empty folder */
+    for (int i = 0; i < 4; i++) sim_tap(KPD_KEY_UP); /* Paste */
+    sim_tap(KPD_KEY_OK);
+    sim_tap(KPD_KEY_OK); /* Keep the original name */
+    sim_advance(1500);
+    if (sd_find_entry(folder.first_clus, "DEMO.TXT", &pasted) != 0 || pasted.size != 20000u) {
+        puts("FAIL: Files did not paste the copied file into the new folder");
+        return 1;
+    }
+    puts("PASS: Files created a folder and copied a file into it");
+
+    sim_go_home();
+    sim_sd_fail_next_scan();
+    sim_open_app(5); /* Reader */
+    const scene_ops_t *reader = scene_find(SCENE_READER);
+    if (!reader || strcmp(reader->soft(0), "RETRY") != 0) {
+        puts("FAIL: Reader did not expose a retry after an SD scan error");
+        return 1;
+    }
+    sim_tap(KPD_KEY_LSK);
+    if (strcmp(reader->soft(0), "OPEN") != 0 || !g_sd.mounted) {
+        puts("FAIL: Reader did not recover from the SD scan error");
+        return 1;
+    }
+    puts("PASS: Reader recovered from an SD scan error without rebooting");
+    sd_file_t demo;
+    if (sd_find_entry(0u, "DEMO.TXT", &demo) != 0) return 1;
+    sim_sd_fail_next_file_read(demo.first_clus);
+    uint32_t writes_before = sim_store_creates + sim_store_updates;
+    sim_tap(KPD_KEY_OK);
+    if (reader->soft(0) != NULL) {
+        puts("FAIL: Reader offered to bookmark an unreadable file");
+        return 1;
+    }
+    sim_tap(KPD_KEY_RSK);
+    if (strcmp(reader->soft(0), "RETRY") != 0 ||
+        sim_store_creates + sim_store_updates != writes_before) {
+        puts("FAIL: Reader did not preserve bookmarks after a file read error");
+        return 1;
+    }
+    sim_tap(KPD_KEY_LSK);
+    sim_tap(KPD_KEY_OK);
+    if (!reader->soft(0) || strcmp(reader->soft(0), "BM") != 0) {
+        puts("FAIL: Reader did not reopen the file after retry");
+        return 1;
+    }
+    puts("PASS: Reader recovered from a file read error without changing bookmarks");
 
     printf("done: t=%ums beeps=%d dpram_writes=%u usb_capture=%u bytes "
            "range_reads=%u audio_dir_lists=%u store_c=%u store_u=%u store_d=%u "

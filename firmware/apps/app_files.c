@@ -54,7 +54,12 @@ extern void ui_toast(const char *msg, uint16_t dur_ms);
 #define FILES_UI_DEL_CONF   4u
 #define FILES_UI_LOG_CONF   5u
 
-#define FILES_MENU_COUNT    7u
+#define FILES_UI_MKDIR      6u
+#define FILES_UI_PASTE      7u
+#define FILES_UI_COPYING    8u
+
+#define FILES_MENU_COUNT    10u
+#define FILES_MENU_VISIBLE  7u
 
 #define HEX_BUF_SZ          4096u
 #define HEX_ROW_BYTES       8u
@@ -82,6 +87,12 @@ typedef struct {
     uint8_t         sd_free_valid;
     uint32_t        sd_free_mb;
     ui_text_input_t t9;
+    sd_file_t       copy_source;
+    uint32_t        copy_parent;
+    uint32_t        copy_generation;
+    uint8_t         clipboard;
+    uint8_t         copy_cancelled;
+    uint8_t         dir_error;
 
     /* Hex viewer state */
     uint32_t        hex_clus;
@@ -412,9 +423,11 @@ static void fs_reload_dir(void)
     int n;
     g_fs.raw_cnt = 0u;
     g_fs.view_cnt = 0u;
+    g_fs.dir_error = 0u;
     if (!g_sd.mounted) return;
     n = sd_list_dir(g_fs.dir_clus[g_fs.depth], g_fs.raw, FILES_MAX_ENTRIES);
-    if (n > 0) g_fs.raw_cnt = (uint8_t)n;
+    if (n < 0) g_fs.dir_error = 1u;
+    else if (n > 0) g_fs.raw_cnt = (uint8_t)n;
     fs_rebuild_view();
 }
 
@@ -561,6 +574,11 @@ static void fs_draw_list(const ui_theme_t *th)
         ui_txt_cx(64, 88, FONT_MICRO, "INSERT CARD", th->muted, 100);
         return;
     }
+    if (g_fs.dir_error) {
+        ui_txt_cx(64, 72, FONT_BODY, "SD READ ERROR", th->err, 112);
+        ui_txt_cx(64, 88, FONT_MICRO, "RETRY", th->muted, 72);
+        return;
+    }
     if (g_fs.view_cnt == 0u) {
         ui_txt_cx(64, 72, FONT_BODY, "EMPTY", th->fg, 80);
         ui_txt_cx(64, 88, FONT_MICRO, "NO MATCHES", th->muted, 96);
@@ -616,23 +634,27 @@ static void fs_draw_list(const ui_theme_t *th)
 static void fs_draw_menu(const ui_theme_t *th)
 {
     static const char *const items[FILES_MENU_COUNT] = {
-        "OPEN", "FILE INFO", "DELETE", "RENAME", "SAVE LOG", "VIEW HEX", "VIEW TEXT"
+        "OPEN", "FILE INFO", "DELETE", "RENAME", "SAVE LOG",
+        "COPY", "PASTE", "NEW FOLDER", "VIEW HEX", "VIEW TEXT"
     };
     const sd_file_t *e = fs_selected();
     uint8_t i;
+    uint8_t first = g_fs.menu_cursor >= FILES_MENU_VISIBLE
+                    ? (uint8_t)(g_fs.menu_cursor + 1u - FILES_MENU_VISIBLE) : 0u;
 
     ui_dim_bayer2x2(0, UI_VIEW_Y, UI_W, UI_VIEW_H, th->bg);
     ui_draw_card_elev(12, 20, 104, 114, th->surface);
     fs_txt_trunc_ext(18, 24, FONT_MICRO, e ? e->name : "ACTIONS", th->accent, 92);
     ui_fill_rect(16, 34, 96, 1, th->border);
 
-    for (i = 0u; i < FILES_MENU_COUNT; i++) {
+    for (i = 0u; i < FILES_MENU_VISIBLE; i++) {
+        uint8_t item = (uint8_t)(first + i);
         int16_t ry = (int16_t)(37 + (int16_t)i * 13);
-        bool sel = (i == g_fs.menu_cursor);
+        bool sel = (item == g_fs.menu_cursor);
         if (sel) {
             ui_fill_rect(16, ry, 96, 12, th->accent);
         }
-        ui_txt(22, (int16_t)(ry + 2), FONT_MICRO, items[i],
+        ui_txt(22, (int16_t)(ry + 2), FONT_MICRO, items[item],
                sel ? th->accent_fg : th->fg, 84);
     }
 }
@@ -681,7 +703,9 @@ static void fs_draw_rename(uint32_t now, const ui_theme_t *th)
 
     ui_dim_bayer2x2(0, UI_VIEW_Y, UI_W, UI_VIEW_H, th->bg);
     ui_draw_card_elev(8, 36, 112, 76, th->surface);
-    ui_txt(14, 42, FONT_BODY, "RENAME", th->accent, 60);
+    const char *title = g_fs.ui_mode == FILES_UI_MKDIR ? "NEW FOLDER" :
+                        g_fs.ui_mode == FILES_UI_PASTE ? "PASTE AS" : "RENAME";
+    ui_txt(14, 42, FONT_BODY, title, th->accent, 75);
     ui_txt_right(114, 44, FONT_MICRO, modes[ui_text_mode(&g_fs.t9) & 3u],
                  th->accent2, 30);
 
@@ -697,7 +721,8 @@ static void fs_draw_rename(uint32_t now, const ui_theme_t *th)
     pos = (len > 15u) ? (uint8_t)(len - 15u) : 0u;
     ui_txt(18, 63, FONT_MICRO, disp + pos, th->fg, 92);
 
-    ui_txt(14, 84, FONT_MICRO, "*:MODE  #:SYM", th->muted, 100);
+    ui_txt(14, 84, FONT_MICRO, g_fs.ui_mode == FILES_UI_RENAME
+           ? "*:MODE  #:SYM" : "8.3 NAME  *:MODE", th->muted, 100);
     ui_txt(14, 96, FONT_MICRO, "OK:SAVE RSK:BACK", th->muted, 100);
 }
 
@@ -738,7 +763,16 @@ static void files_draw(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
     fs_draw_list(th);
     if (g_fs.ui_mode == FILES_UI_MENU) fs_draw_menu(th);
     else if (g_fs.ui_mode == FILES_UI_INFO) fs_draw_info(th);
-    else if (g_fs.ui_mode == FILES_UI_RENAME) fs_draw_rename(now, th);
+    else if (g_fs.ui_mode == FILES_UI_RENAME || g_fs.ui_mode == FILES_UI_MKDIR ||
+             g_fs.ui_mode == FILES_UI_PASTE) fs_draw_rename(now, th);
+    else if (g_fs.ui_mode == FILES_UI_COPYING) {
+        char progress[24];
+        fs_fmt_size(progress, (uint8_t)sizeof(progress), sd_copy_bytes());
+        ui_dim_bayer2x2(0, UI_VIEW_Y, UI_W, UI_VIEW_H, th->bg);
+        ui_draw_card_elev(12, 48, 104, 52, th->surface);
+        ui_txt_cx(64, 55, FONT_BODY, g_fs.copy_cancelled ? "CANCELLING" : "COPYING", th->fg, 96);
+        ui_txt_cx(64, 74, FONT_MICRO, progress, th->accent2, 96);
+    }
     else if (g_fs.ui_mode == FILES_UI_DEL_CONF) fs_draw_del_conf(th);
     else if (g_fs.ui_mode == FILES_UI_LOG_CONF) {
         ui_dim_bayer2x2(0, UI_VIEW_Y, UI_W, UI_VIEW_H, th->bg);
@@ -754,7 +788,11 @@ static void files_draw(uint32_t now, const ui_theme_t *th, sys_cfg_t *cfg)
 static void fs_exec_menu(uint32_t now)
 {
     const sd_file_t *e = fs_selected();
-    if (e == NULL) { g_fs.ui_mode = FILES_UI_LIST; return; }
+    if (e == NULL && (g_fs.menu_cursor < 4u || g_fs.menu_cursor == 5u ||
+                      g_fs.menu_cursor >= 8u)) {
+        ui_feedback(FB_BUMP);
+        return;
+    }
 
     switch (g_fs.menu_cursor) {
     case 0u: /* OPEN */
@@ -782,13 +820,38 @@ static void fs_exec_menu(uint32_t now)
         ui_feedback(FB_CLICK);
         ui_request_redraw();
         break;
-    case 5u: /* VIEW HEX */
+    case 5u: /* COPY */
+        if (e->is_dir) { ui_toast("SELECT A FILE", 1100u); break; }
+        g_fs.copy_source = *e;
+        g_fs.copy_parent = g_fs.dir_clus[g_fs.depth];
+        g_fs.copy_generation = sd_media_generation();
+        g_fs.clipboard = 1u;
+        g_fs.ui_mode = FILES_UI_LIST;
+        ui_toast("CHOOSE FOLDER, PASTE", 1400u);
+        ui_request_redraw();
+        break;
+    case 6u: /* PASTE */
+        if (!g_fs.clipboard || g_fs.copy_generation != sd_media_generation()) {
+            ui_toast("COPY A FILE FIRST", 1100u);
+            break;
+        }
+        ui_text_begin(&g_fs.t9, sd_short_name_valid(g_fs.copy_source.name)
+                      ? g_fs.copy_source.name : "", 12u);
+        g_fs.ui_mode = FILES_UI_PASTE;
+        ui_request_redraw();
+        break;
+    case 7u: /* NEW FOLDER */
+        ui_text_begin(&g_fs.t9, "", 12u);
+        g_fs.ui_mode = FILES_UI_MKDIR;
+        ui_request_redraw();
+        break;
+    case 8u: /* VIEW HEX */
         if (e->is_dir) { ui_toast("IS A DIR", 900u); ui_feedback(FB_BUMP); break; }
         g_fs.ui_mode = FILES_UI_LIST;
         hex_open_clus(e->first_clus, e->size, e->name);
         ui_scene_push(SCENE_HEX, 0xFFFFFFFEu, now);
         break;
-    case 6u: /* VIEW TEXT */
+    case 9u: /* VIEW TEXT */
         if (e->is_dir) { ui_toast("IS A DIR", 900u); ui_feedback(FB_BUMP); break; }
         g_fs.ui_mode = FILES_UI_LIST;
         text_open_clus(e->first_clus, e->size, e->name);
@@ -804,19 +867,53 @@ static void files_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
 {
     fs_ensure_init();
 
-    if (g_fs.ui_mode == FILES_UI_RENAME) {
+    if (g_fs.ui_mode == FILES_UI_COPYING) {
+        if (ev == EV_PRESS && (key == KEY_RSK || key == KEY_END)) {
+            g_fs.copy_cancelled = 1u;
+            sd_copy_cancel();
+        }
+        return;
+    }
+
+    if (g_fs.ui_mode == FILES_UI_RENAME || g_fs.ui_mode == FILES_UI_MKDIR ||
+        g_fs.ui_mode == FILES_UI_PASTE) {
         if (ui_text_key(&g_fs.t9, key, ev, now)) {
-            if (g_fs.t9.submitted) {
-                const sd_file_t *e = fs_selected();
-                const char *nn = ui_text_value(&g_fs.t9);
-                if (e != NULL && nn[0] != '\0') {
-                    int rc = sd_rename(g_fs.dir_clus[g_fs.depth], e->name, nn);
-                    ui_toast(rc == 0 ? "RENAMED" : "RENAME ERR", 1100u);
-                    ui_feedback(rc == 0 ? FB_CLICK : FB_BUMP);
-                    if (rc == 0) fs_reload_dir();
-                }
-            }
+            uint8_t mode = g_fs.ui_mode;
             g_fs.ui_mode = FILES_UI_LIST;
+            if (g_fs.t9.submitted) {
+                const char *name = ui_text_value(&g_fs.t9);
+                uint32_t dest = g_fs.dir_clus[g_fs.depth];
+                int rc = SD_FILE_ERROR;
+                if (mode == FILES_UI_MKDIR) rc = sd_make_dir(dest, name);
+                else if (mode == FILES_UI_RENAME) {
+                    const sd_file_t *e = fs_selected();
+                    if (e && name[0]) rc = sd_rename(dest, e->name, name);
+                } else {
+                    sd_file_t source;
+                    if (g_fs.copy_generation == sd_media_generation() &&
+                        sd_find_entry(g_fs.copy_parent, g_fs.copy_source.name, &source) == 0 &&
+                        source.first_clus == g_fs.copy_source.first_clus &&
+                        source.ent_lba == g_fs.copy_source.ent_lba &&
+                        source.ent_off == g_fs.copy_source.ent_off &&
+                        source.size == g_fs.copy_source.size) {
+                        rc = sd_copy_start(&source, dest, name);
+                    }
+                }
+                if (!rc && mode == FILES_UI_PASTE) {
+                    g_fs.copy_cancelled = 0u;
+                    g_fs.ui_mode = FILES_UI_COPYING;
+                } else if (!rc) {
+                    ui_toast(mode == FILES_UI_MKDIR ? "FOLDER CREATED" : "RENAMED", 1100u);
+                    fs_reload_dir();
+                } else {
+                    ui_toast(mode == FILES_UI_RENAME ? "RENAME ERR" :
+                             rc == SD_FILE_BAD_NAME ? "USE AN 8.3 NAME" :
+                             rc == SD_FILE_EXISTS ? "NAME EXISTS" :
+                             rc == SD_FILE_READ_ONLY ? "SD USB READ ONLY" :
+                             rc == SD_FILE_NO_SPACE ? "SD FULL" : "SD WRITE ERR", 1400u);
+                }
+                ui_feedback(rc == 0 ? FB_CLICK : FB_BUMP);
+            }
         }
         ui_request_redraw();
         return;
@@ -940,8 +1037,6 @@ static void files_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
         return;
     }
 
-    if (g_fs.view_cnt == 0u) return;
-
     if (ev == EV_PRESS && key == KEY_LSK) {
         g_fs.ui_mode = FILES_UI_MENU;
         g_fs.menu_cursor = 0u;
@@ -949,6 +1044,7 @@ static void files_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
         ui_request_redraw();
         return;
     }
+    if (g_fs.view_cnt == 0u) return;
     if (ev == EV_PRESS && (key == KEY_OK || key == KEY_CALL)) {
         const sd_file_t *e = fs_selected();
         if (e != NULL && e->is_dir) {
@@ -1002,7 +1098,9 @@ static void files_key(ui_key_t key, ui_key_ev_t ev, uint32_t now)
 static const char *files_soft(uint8_t which)
 {
     fs_ensure_init();
-    if (g_fs.ui_mode == FILES_UI_RENAME) {
+    if (g_fs.ui_mode == FILES_UI_COPYING) return which == 2u ? "CANCEL" : NULL;
+    if (g_fs.ui_mode == FILES_UI_RENAME || g_fs.ui_mode == FILES_UI_MKDIR ||
+        g_fs.ui_mode == FILES_UI_PASTE) {
         if (which == 0u) return "OK";
         if (which == 1u) return "SAVE";
         if (which == 2u) return "DEL";
@@ -1432,16 +1530,38 @@ static const char *text_soft(uint8_t which)
     return NULL;
 }
 
+static uint8_t files_animating(uint32_t now)
+{
+    (void)now;
+    if (g_fs.ui_mode != FILES_UI_COPYING) return 0u;
+    int rc = sd_copy_status();
+    if (rc != 1) {
+        g_fs.ui_mode = FILES_UI_LIST;
+        fs_reload_dir();
+        ui_toast(rc == 0 ? "FILE COPIED" :
+                 g_fs.copy_cancelled ? "COPY CANCELLED" :
+                 rc == SD_FILE_NO_SPACE ? "SD FULL" :
+                 rc == SD_FILE_EXISTS ? "NAME EXISTS" : "COPY FAILED", 1400u);
+    }
+    return 1u;
+}
+
+static void files_leave(void)
+{
+    if (g_fs.ui_mode == FILES_UI_COPYING) sd_copy_cancel();
+}
+
 /* ---- Scene descriptors ---- */
 
 static const scene_ops_t g_files_ops = {
     .id    = SCENE_FILES,
     .name  = "Files",
     .enter = files_enter,
-    .leave = NULL,
+    .leave = files_leave,
     .draw  = files_draw,
     .key   = files_key,
     .soft  = files_soft,
+    .animating = files_animating,
 };
 
 static const scene_ops_t g_hex_ops = {
